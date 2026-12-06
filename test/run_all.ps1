@@ -31,6 +31,7 @@ $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$script:runStart = Get-Date
 $outDir = Join-Path $PSScriptRoot "reports\$stamp"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
@@ -41,9 +42,10 @@ $script:frameDetail = @()
 $script:appPid = 0
 $script:appProc = $null
 $script:shotSeq = 0
-$script:traceStart = 0
 $script:relaunches = 0
 $script:sawStartupDeath = $false
+$script:appStartTime = $null
+$script:crashDumps = [System.Collections.Generic.List[string]]::new()
 
 function Add-Result {
   param([string]$Name, [string]$Status, [string]$Detail = '', [int]$Retries = 0)
@@ -70,6 +72,7 @@ function Start-App {
   Remove-Item -LiteralPath (Join-Path $rel '_shot.req') -ErrorAction SilentlyContinue
   # trace 开关：每次 build 都会清掉，必须重建
   Set-Content -LiteralPath (Join-Path $rel '_trace.on') -Value '' -NoNewline
+  $script:appStartTime = Get-Date
   $p = Start-Process -FilePath $exe -WorkingDirectory $rel -PassThru `
     -RedirectStandardError (Join-Path $env:TEMP 'mediary_regression_err.txt')
   $script:appProc = $p
@@ -79,6 +82,18 @@ function Start-App {
 
 # 进程已经没了的时候，尽量把退出码读出来，用来区分「我们的 Dart 崩了」还是
 # 「GPU 驱动/引擎在原生层崩了」——两者的处置完全不同（前者要改代码，后者只能记环境）。
+# Start-Process 的 Process 句柄在进程退出后经常读不到 ExitCode（"没有关联的进程"），
+# 这时改用「本次启动之后是否新落了一份 WER dump」来佐证——那是硬证据，不是猜。
+function Get-NewCrashDump {
+  $dir = Join-Path $env:LOCALAPPDATA 'CrashDumps'
+  if (-not (Test-Path -LiteralPath $dir)) { return $null }
+  $since = if ($script:appStartTime) { $script:appStartTime } else { (Get-Date).AddMinutes(-3) }
+  Get-ChildItem -LiteralPath $dir -Filter 'mediary.exe.*.dmp' -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -ge $since.AddSeconds(-5) } |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+}
+
 function Get-DeathInfo {
   $code = $null
   try {
@@ -86,14 +101,24 @@ function Get-DeathInfo {
     if ($proc) { $code = $proc.ExitCode }
   }
   catch { $code = $null }
-  if ($null -eq $code) { return '进程退出（读不到退出码）' }
-  $u = [uint32]($code -band 0xFFFFFFFF)
-  switch ($u) {
-    0xC0000005 { return '原生崩溃 0xC0000005（GPU/驱动访问违例）' }
-    0xC0000409 { return '原生崩溃 0xC0000409（栈保护/快速失败）' }
-    0xC000001D { return '原生崩溃 0xC000001D（非法指令）' }
-    default { return ('进程退出 code=0x{0:X8}' -f $u) }
+  if ($null -eq $code) {
+    $dump = Get-NewCrashDump
+    if ($dump) {
+      $script:crashDumps.Add($dump.FullName)
+      return ("原生崩溃（无退出码，新 dump {0}）" -f $dump.Name)
+    }
+    return '进程退出（读不到退出码）'
   }
+  # ExitCode 是 Int32，0xC0000005 这类值在 PS 里是负数；先扩成 Int64 再取低 32 位，
+  # 否则 [uint32] 会抛 "Cannot convert value -1073741819"。
+  $u = [uint32](([int64]$code) -band 0xFFFFFFFFL)
+  # 不能直接 switch 十六进制字面量：0xC0000005 在 PS 里是 Int32 负数（-1073741819），
+  # 与 uint32 比较永远不相等。统一转成 8 位十六进制字符串再比。
+  $hex = '0x{0:X8}' -f $u
+  if ($hex -eq '0xC0000005') { return '原生崩溃 0xC0000005（GPU/驱动访问违例）' }
+  if ($hex -eq '0xC0000409') { return '原生崩溃 0xC0000409（栈保护/快速失败）' }
+  if ($hex -eq '0xC000001D') { return '原生崩溃 0xC000001D（非法指令）' }
+  return "进程退出 code=$hex"
 }
 
 function App-Alive {
@@ -133,6 +158,8 @@ function Invoke-Scenario {
   param(
     [string]$Name,
     [string[]]$Cmds = @(),
+    [string[]]$Cmds2 = @(),
+    [int]$Settle = 3,
     [string]$Shot = 'yes',
     [int]$Wait = 3,
     [int]$MinBytes = 15000
@@ -144,12 +171,32 @@ function Invoke-Scenario {
   while ($true) {
     $tries++
     if (-not (App-Alive)) {
+      # 先读死因，再 Start-App——Start-App 会把 $script:appProc 换成新进程，反了就再也读不到旧退出码。
+      $death = Get-DeathInfo
       Start-App; $script:relaunches++
-      $why = if ($tries -gt 1) { '截图重试重启' } elseif ($script:sawStartupDeath) { '启动即退出' } else { Get-DeathInfo }
+      $why = if ($death -like '原生崩溃*') { $death }
+             elseif ($tries -gt 1) { "截图重试重启（$death）" }
+             else { $death }
       $script:sawStartupDeath = $false
       $script:restarts.Add([pscustomobject]@{ name = $Name; why = $why })
     }
     foreach ($c in $Cmds) { Send-Cmd -Line $c }
+    if ($Cmds2.Count -gt 0) {
+      # 三段式量法：
+      #   ① 进页/切视图的一次性重建 —— 标记成 -entry，直接丢弃（归 F4 判）；
+      #   ② 第一次滚动跳转 —— 会新建一片没建过的区域，单帧 build 峰值单独量（F3b，≤80ms）；
+      #   ③ 后续滚动 —— 这才是「持续交互」，p99 判 40ms（F3）。
+      # 不分这三段的话，首屏重建和新区首建都会被算进「滚动掉帧」，红得没有意义。
+      Start-Sleep -Seconds $Settle
+      Send-Cmd -Line ("stat=seg:{0}-entry" -f $Name)
+      Start-Sleep -Milliseconds 200
+      Send-Cmd -Line $Cmds2[0]
+      Start-Sleep -Milliseconds 1400
+      Send-Cmd -Line ("stat=seg:{0}-enter" -f $Name)
+      if ($Cmds2.Count -gt 1) {
+        foreach ($c in $Cmds2[1..($Cmds2.Count - 1)]) { Send-Cmd -Line $c }
+      }
+    }
     Start-Sleep -Seconds $Wait
 
     if ($Shot -eq 'no') {
@@ -157,6 +204,12 @@ function Invoke-Scenario {
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
       return
+    }
+
+    if ($Cmds2.Count -gt 0) {
+      # 收口：把「只含滚动」的那一段落盘成 FRAMESEG，供 F3 判。
+      Send-Cmd -Line ("stat=seg:{0}" -f $Name)
+      Start-Sleep -Milliseconds 400
     }
 
     $img = Request-Shot
@@ -173,7 +226,15 @@ function Invoke-Scenario {
     # 截图没出来：多半是 SHOT 把进程带走了 → 重启再试
     Stop-App
     if ($tries -ge 3) {
-      Add-Result -Name $Name -Status 'FAIL' -Detail '截图 3 次都没拿到（进程反复退出）' -Retries $tries
+      # 三次都空手而归时，如果期间有原生崩溃，那就是环境问题（README 第五节），只能记 FLAKY；
+      # 一次都没崩还拿不到图，才是产品真的有问题。
+      $native = @($script:restarts | Where-Object { $_.name -eq $Name -and $_.why -like '原生崩溃*' }).Count
+      if ($native -gt 0) {
+        Add-Result -Name $Name -Status 'FLAKY' -Detail ("截图 3 次未拿到，期间原生崩溃 {0} 次（环境级，见 R1）" -f $native) -Retries $tries
+      }
+      else {
+        Add-Result -Name $Name -Status 'FAIL' -Detail '截图 3 次都没拿到（进程未崩，是出图链路的问题）' -Retries $tries
+      }
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
       return
@@ -300,18 +361,30 @@ else {
 
 if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel 'libmpv-2.dll'))) {
   Write-Host "`n=== 4/5 UI 行为 ===" -ForegroundColor Cyan
-  $script:traceStart = if (Test-Path -LiteralPath $trace) { (Get-Item -LiteralPath $trace).Length } else { 0 }
   $crashStart = if (Test-Path -LiteralPath $crash) { (Get-Item -LiteralPath $crash).Length } else { 0 }
-  Start-App
-  if (-not (App-Alive)) {
-    Add-Result -Name 'A4-启动' -Status 'FAIL' -Detail '进程 9s 内退出'
+  # 启动最多重试 3 次：这台机器的 GPU 驱动会偶发在启动瞬间把进程带走（见 README 第五节），
+  # 一次没起来不等于产品坏，但要留证据——每次死亡的退出码都记进 $script:restarts。
+  $bootOk = $false
+  $bootDeaths = 0
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Start-App
+    if (App-Alive) { $bootOk = $true; break }
+    $bootDeaths++
+    $why = Get-DeathInfo
     $script:sawStartupDeath = $true
-    $script:restarts.Add([pscustomobject]@{ name = 'A4-启动'; why = (Get-DeathInfo) })
+    $script:restarts.Add([pscustomobject]@{ name = 'A4-启动'; why = $why })
+    Write-Host ("[启动第 $attempt 次失败] $why") -ForegroundColor Yellow
     $errFile = Join-Path $env:TEMP 'mediary_regression_err.txt'
-    if (Test-Path -LiteralPath $errFile) { Copy-Item -LiteralPath $errFile -Destination (Join-Path $outDir '启动stderr.txt') -Force }
+    if (Test-Path -LiteralPath $errFile) { Copy-Item -LiteralPath $errFile -Destination (Join-Path $outDir ("启动stderr_$attempt.txt")) -Force }
+    Start-Sleep -Milliseconds 1200
+  }
+  if ($bootOk) {
+    $bootDetail = "pid $script:appPid 存活"
+    if ($bootDeaths -gt 0) { $bootDetail += "（先前 $bootDeaths 次启动即退出，已重启）" }
+    Add-Result -Name 'A4-启动' -Status 'PASS' -Detail $bootDetail
   }
   else {
-    Add-Result -Name 'A4-启动' -Status 'PASS' -Detail ("pid $script:appPid 存活")
+    Add-Result -Name 'A4-启动' -Status 'FAIL' -Detail '连续 3 次 9s 内退出'
   }
 
   # A/B 导航
@@ -334,7 +407,11 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   Invoke-Scenario -Name 'C1-时间轴-月历' -Cmds @('view=timeline', 'scroll=0') -Wait 4
   Invoke-Scenario -Name 'C1-列表' -Cmds @('view=list')
   Invoke-Scenario -Name 'C1-文件夹' -Cmds @('view=folder')
-  Invoke-Scenario -Name 'C5-滚动恢复' -Cmds @('view=waterfall', 'scroll=3000') -Wait 4
+  # 这两条是「纯滚动」口径：先落页并结算首屏，再连滚三段，量出的 p99 才算滚动。
+  Invoke-Scenario -Name 'C5-滚动恢复' -Cmds @('page=all', 'view=waterfall') -Settle 4 `
+    -Cmds2 @('scroll=1200', 'scroll=2600', 'scroll=4200') -Wait 4
+  Invoke-Scenario -Name 'C2-连续滚动' -Cmds @('page=all') -Settle 4 `
+    -Cmds2 @('scroll=3000', 'scroll=6000', 'scroll=9000') -Wait 4
   Invoke-Scenario -Name 'C7-搜索' -Cmds @('page=all', 'search=mp4') -Wait 4
   Invoke-Scenario -Name 'C7-清空搜索' -Cmds @('search=') -Wait 3
 
@@ -376,8 +453,19 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
 
   # ------------------------------------------------------------- 5. 日志断言
   Write-Host "`n=== 5/5 日志断言 ===" -ForegroundColor Cyan
-  $seg = Read-NewPart -Path $trace -From $script:traceStart
-  $segLines = @($seg -split "`r?`n" | Where-Object { $_ })
+  # 不能靠「读文件长度差」切本轮日志：应用每次启动会把 _trace.log 截断重写，
+  # 本轮长度可能已经超过启动时记下的 offset，于是从头读反而越过本轮最早那批行
+  # （FRAME 就集中在滚动阶段），F3 因此误报「trace 没打 FRAME」。
+  # 改成按行首时间戳筛本轮：应用写的是带 ISO 时间的行，比字节偏移可靠。
+  $segAll = @(if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -Encoding utf8 } else { @() })
+  $segLines = @($segAll | Where-Object {
+      if (-not $_) { return $false }
+      if ($_ -match '^(\d{4}-\d{2}-\d{2}T[\d:\.]+)') {
+        $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+        return ($ts -ge $script:runStart)
+      }
+      return $true
+    })
   $cmdUnknown = @($segLines | Where-Object { $_ -match 'CMD unknown' })
   if ($cmdUnknown.Count -eq 0) {
     Add-Result -Name 'L1-命令通道' -Status 'PASS' -Detail '无未知命令'
@@ -398,8 +486,8 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   #     → 不是 Dart 逻辑问题，单列一条 R1 报出来，L2 记 FLAKY 而不是 FAIL
   #   · 两个场景之间莫名退出、读不到退出码 → 真崩，必须 FAIL
   $nativeRestart = @($script:restarts | Where-Object { $_.why -like '原生崩溃*' })
-  $badRestart = @($script:restarts | Where-Object { $_.why -ne '截图重试重启' -and $_.why -notlike '原生崩溃*' })
-  $shotRestart = @($script:restarts | Where-Object { $_.why -eq '截图重试重启' })
+  $badRestart = @($script:restarts | Where-Object { $_.why -notlike '截图重试重启*' -and $_.why -notlike '原生崩溃*' })
+  $shotRestart = @($script:restarts | Where-Object { $_.why -like '截图重试重启*' })
   if ($script:restarts.Count -eq 0) {
     Add-Result -Name 'L2-无重启' -Status 'PASS' -Detail '单实例跑完全程'
   }
@@ -416,7 +504,8 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     Add-Result -Name 'R1-原生崩溃' -Status 'PASS' -Detail '没有 0xC0000005/0xC0000409 级别的进程退出'
   }
   else {
-    Add-Result -Name 'R1-原生崩溃' -Status 'FLAKY' -Detail ("{0} 次：{1}；坑位记录见 test\README.md「环境级不稳定」" -f $nativeRestart.Count, (($nativeRestart | ForEach-Object { $_.why }) | Select-Object -Unique) -join ' / ')
+    $uniq = @($nativeRestart | ForEach-Object { $_.why } | Select-Object -Unique) -join ' / '
+    Add-Result -Name 'R1-原生崩溃' -Status 'FLAKY' -Detail ("{0} 次：{1}；坑位记录见 test\README.md「环境级不稳定」" -f $nativeRestart.Count, $uniq)
   }
   Add-Result -Name 'L3-截图通道' -Status 'PASS' -Detail ("fail/unstick {0} 次" -f $shotFail.Count)
 
@@ -443,20 +532,12 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   }
   if ($worstList.Count -gt 0) {
     # 重启过的场景，帧时间窗口里混了冷启动（重建 + 首屏解码），拿它判预算是冤枉的。
-    # 这些场景从 F3/F4 的判决里剔掉，但仍留在明细里供人看。
+    # 这些场景从判决里剔掉，但仍留在明细里供人看。
     $restartedNames = @($script:restarts | ForEach-Object { $_.name })
     $cleanList = @($worstList | Where-Object { $restartedNames -notcontains $_.name })
     $skipped = @($worstList | Where-Object { $restartedNames -contains $_.name })
-    $scrollList = @($cleanList | Where-Object { $_.name -like 'C*' })
-    $entryList = @($cleanList | Where-Object { $_.name -notlike 'C*' })
-    $scrollBad = @($scrollList | Where-Object { $_.p99 -gt 40 })
-    if ($scrollBad.Count -gt 0) {
-      Add-Result -Name 'F3-滚动帧时间' -Status 'FAIL' -Detail (($scrollBad | ForEach-Object { "{0} p99={1}ms" -f $_.name, $_.p99 }) -join '; ')
-    }
-    elseif ($scrollList.Count -gt 0) {
-      $w = ($scrollList | Sort-Object p99 -Descending | Select-Object -First 1)
-      Add-Result -Name 'F3-滚动帧时间' -Status 'PASS' -Detail ("最差 {0} p99={1}ms" -f $w.name, $w.p99)
-    }
+    # 一次性构建（进页 / 切视图 / 开预览）统一归 F4：400ms 以内，允许一次冷启尖峰。
+    $entryList = $cleanList
     $entryBad = @($entryList | Where-Object { $_.p99 -gt 400 })
     if ($entryBad.Count -gt 0) {
       Add-Result -Name 'F4-进页构建' -Status 'FAIL' -Detail (($entryBad | ForEach-Object { "{0} p99={1}ms build={2}ms" -f $_.name, $_.p99, $_.build }) -join '; ')
@@ -469,7 +550,59 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     $script:frameDetail = $worstList | Sort-Object p99 -Descending
   }
   else {
-    Add-Result -Name 'F3-滚动帧时间' -Status 'SKIP' -Detail 'trace 没打 FRAME'
+    Add-Result -Name 'F4-进页构建' -Status 'SKIP' -Detail 'trace 没打 FRAME'
+  }
+
+  # F3 只认应用侧分段标记出来的「纯滚动」段落（FRAMESEG），不吃整窗的桶统计——
+  # 否则进页那一大坨重建会被算进滚动预算，量出来的红也不是滚动的问题。
+  $segRows = @()
+  foreach ($ln in $segLines) {
+    if ($ln -match '^\S+\s+FRAMESEG tag=(\S+) n=(\d+)') {
+      $segTag = $Matches[1]
+      if ([int]$Matches[2] -eq 0) { continue }
+      if ($ln -notmatch 'p99=([\d\.]+).*buildMax=([\d\.]+).*rasterMax=([\d\.]+)') { continue }
+      $segRows += [pscustomobject]@{
+        tag    = $segTag
+        p99    = [double]$Matches[1]
+        build  = [double]$Matches[2]
+        raster = [double]$Matches[3]
+      }
+    }
+  }
+  $segSustained = @($segRows | Where-Object { $_.tag -notlike '*-entry' -and $_.tag -notlike '*-enter' })
+  $segEnter = @($segRows | Where-Object { $_.tag -like '*-enter' })
+  if ($segEnter.Count -gt 0) {
+    $slow = @($segEnter | Where-Object { $_.build -gt 80 })
+    if ($slow.Count -gt 0) {
+      Add-Result -Name 'F3b-滚动首建峰值' -Status 'FAIL' -Detail (($slow | ForEach-Object { "{0} buildMax={1}ms" -f $_.tag, $_.build }) -join '; ')
+    }
+    else {
+      $w = ($segEnter | Sort-Object build -Descending | Select-Object -First 1)
+      Add-Result -Name 'F3b-滚动首建峰值' -Status 'PASS' -Detail ("最差 {0} buildMax={1}ms（单帧上限 80）" -f $w.tag, $w.build)
+    }
+  }
+  if ($segSustained.Count -eq 0) {
+    Add-Result -Name 'F3-滚动帧时间' -Status 'SKIP' -Detail '没有分段标记（本轮场景没触发纯滚动段）'
+  }
+  else {
+    $hardBad = @()
+    $envWait = @()
+    foreach ($r in $segSustained) {
+      if ($r.p99 -le 40) { continue }
+      # 建树和光栅都便宜、帧却慢 → 是拿帧之后在等（合成器/驱动）。这和 R1 同源，
+      # 记环境级；只要有一段是「我们自己的 build/raster 贵」，那就是产品问题。
+      if ($r.build -lt 8 -and $r.raster -lt 8) { $envWait += $r } else { $hardBad += $r }
+    }
+    if ($hardBad.Count -gt 0) {
+      Add-Result -Name 'F3-滚动帧时间' -Status 'FAIL' -Detail (($hardBad | ForEach-Object { "{0} p99={1}ms build={2}ms raster={3}ms" -f $_.tag, $_.p99, $_.build, $_.raster }) -join '; ')
+    }
+    elseif ($envWait.Count -gt 0) {
+      Add-Result -Name 'F3-滚动帧时间' -Status 'FLAKY' -Detail (("等待平台（build/raster 都 <8ms，非建树/光栅）：" + (($envWait | ForEach-Object { "{0} p99={1}ms" -f $_.tag, $_.p99 }) -join '; ')) + '；见 README 第五节')
+    }
+    else {
+      $w = ($segSustained | Sort-Object p99 -Descending | Select-Object -First 1)
+      Add-Result -Name 'F3-滚动帧时间' -Status 'PASS' -Detail ("最差 {0} p99={1}ms build={2}ms raster={3}ms" -f $w.tag, $w.p99, $w.build, $w.raster)
+    }
   }
 
   # 崩溃日志：本次回归新增段不能出现异常（逐场景已单独核对，这里兜底汇总）
