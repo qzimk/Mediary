@@ -12,6 +12,7 @@ class Toolbar extends StatelessWidget {
     required this.showInspector,
     required this.onToggleInspector,
     required this.onSearchChanged,
+    required this.onBack,
   });
 
   final Library lib;
@@ -20,6 +21,9 @@ class Toolbar extends StatelessWidget {
   final bool showInspector;
   final VoidCallback onToggleInspector;
   final void Function(String) onSearchChanged;
+
+  /// 回退一步（页 / 搜索 / 灯箱由外壳按顺序处理）。
+  final VoidCallback onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +41,10 @@ class Toolbar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
+                // 回退常驻在最左，不随导航状态隐藏或消失：一隐藏标题就会
+                // 左右跳一格，读起来像整个顶栏在晃。没得退的时候只变灰。
+                _BackArrow(enabled: lib.canGoBack, onTap: onBack),
+                const SizedBox(width: 8),
                 // Pixtale 的顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
                 // 标题一变大，整块顶栏就被读成「应用外壳」，照片墙退成内容区。
                 // 这里压到 14/600、灰色，只做定位用。
@@ -482,3 +490,45 @@ class _ViewGlyph extends StatelessWidget {
 
 
 
+
+/// 顶栏最左的回退箭头。
+///
+/// 常驻不隐藏：导航状态一变就藏/现，标题会跟着左右跳一格。
+/// 没得退的时候只变灰、点不动，形状照样在。
+class _BackArrow extends StatelessWidget {
+  const _BackArrow({required this.enabled, required this.onTap});
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '返回（Alt+← / 鼠标侧键）',
+      waitDuration: const Duration(milliseconds: 520),
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: enabled ? onTap : null,
+          child: Padding(
+            // 顶栏这一行是按基线排的，箭头自己往下压 2px 才和页名对齐。
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Container(
+              width: 24,
+              height: 24,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: enabled ? const Color(0x0FFFFFFF) : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.chip),
+              ),
+              child: Icon(
+                Icons.arrow_back_rounded,
+                size: 15,
+                color: enabled ? Pal.text2 : Pal.text4,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

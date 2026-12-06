@@ -182,6 +182,18 @@ class _ShellState extends State<Shell> {
     _rootFocus.requestFocus();
   }
 
+  /// 回退（三个入口共用）：灯箱 → 搜索 → 上一页。
+  ///
+  /// 顺序就是用户的撤销直觉：先关掉盖在最上面的灯箱，再退掉搜索，
+  /// 最后才退页面。没有可退的东西时什么也不做，不弹提示。
+  void _goBack() {
+    if (_preview.value != null) {
+      _closePreview();
+      return;
+    }
+    widget.lib.goBack();
+  }
+
   void _stepPreview(int delta) {
     final s = _preview.value;
     if (s == null) return;
@@ -221,6 +233,13 @@ class _ShellState extends State<Shell> {
 
     if (key == LogicalKeyboardKey.slash) {
       _searchFocus.requestFocus();
+      return true;
+    }
+    // Alt+← / Alt+→：Windows 上人人都按的组合。没有前进栈，前进忽略。
+    if (key == LogicalKeyboardKey.arrowLeft &&
+        (HardwareKeyboard.instance.isAltPressed ||
+            HardwareKeyboard.instance.isMetaPressed)) {
+      _goBack();
       return true;
     }
     if (key == LogicalKeyboardKey.escape) {
@@ -263,7 +282,12 @@ class _ShellState extends State<Shell> {
     final out = perfSpan('shell', () => Focus(
       focusNode: _rootFocus,
       autofocus: true,
-      child: Scaffold(
+      child: Listener(
+        // 鼠标侧键（后退）也走同一个回退：Windows 上这是最自然的一下。
+        onPointerDown: (e) {
+          if (e.buttons == kBackMouseButton) _goBack();
+        },
+        child: Scaffold(
         backgroundColor: Pal.bg,
         body: Stack(
           children: [
@@ -297,6 +321,7 @@ class _ShellState extends State<Shell> {
                             lsSet('mediary.ui.inspector', _showInspector ? 'open' : 'closed');
                           }),
                           onSearchChanged: lib.setQuery,
+                          onBack: _goBack,
                         ),
                         if (lib.page == 'recent') _RecentModes(lib: lib),
                         // 「重复图片」页本身就是一个结果列表，不受类型显隐、
@@ -413,6 +438,7 @@ class _ShellState extends State<Shell> {
               ),
             ),
           ],
+        ),
         ),
       ),
     ));

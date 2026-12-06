@@ -171,30 +171,57 @@ class _MonthBlock extends StatelessWidget {
                   if (n > 0) Text('$n', style: Tx.faint),
                 ],
               ),
-              const Spacer(),
-              if (preview.isNotEmpty)
-                Row(
-                  children: [
-                    for (final item in preview)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: SizedBox(
-                          // 18 → 32：一眼能认出是哪几张图。
-                          width: 32,
-                          height: 32,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(Radii.chip),
-                            child: MiniThumb(item: item, thumbs: thumbs),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+              const SizedBox(height: 3),
+              // 日期行以外的整块地方全给预览图：32px 的小方块在 2K 屏上只够
+              // 看出「有个颜色」，认不出是哪张图。日历的用处是「扫一眼定位素材」，
+              // 那就让图占满，1 张铺满、2 张对半、3 张以上左大右二。
+              Expanded(
+                child: preview.isEmpty
+                    ? const SizedBox.shrink()
+                    : _strip(preview),
+              ),
             ],
           ),
         ),
       ),
     );
   }
+
+  Widget _strip(List<MediaItem> preview) {
+    Widget one(MediaItem item) => MiniThumb(item: item, thumbs: thumbs);
+    if (preview.length == 1) {
+      return _round(one(preview[0]));
+    }
+    if (preview.length == 2) {
+      return Row(
+        children: [
+          Expanded(child: _round(one(preview[0]))),
+          const SizedBox(width: 3),
+          Expanded(child: _round(one(preview[1]))),
+        ],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(flex: 3, child: _round(one(preview[0]))),
+        const SizedBox(width: 3),
+        Expanded(
+          flex: 2,
+          child: Column(
+            children: [
+              Expanded(child: _round(one(preview[1]))),
+              const SizedBox(height: 3),
+              Expanded(child: _round(one(preview[2]))),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _round(Widget child) => ClipRRect(
+        borderRadius: BorderRadius.circular(Radii.chip),
+        child: SizedBox.expand(child: child),
+      );
 }
 

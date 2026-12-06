@@ -433,6 +433,9 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   Invoke-Scenario -Name 'B4-视觉' -Cmds @('page=center:visual')
   Invoke-Scenario -Name 'B4-听觉' -Cmds @('page=center:audio')
   Invoke-Scenario -Name 'B4-其它可预览' -Cmds @('page=center:other')
+  # 页面回退：跳两页再连退两次，必须回到 all。日志里要有两次真实落点，
+  # 截图只能证明「最后停在哪」，退得对不对靠这条日志断言（见第 5 节）。
+  Invoke-Scenario -Name 'B8-页面回退' -Cmds @('page=all', 'page=drive:C', 'page=collections', 'back', 'back') -Wait 3
 
   # C 视图
   Invoke-Scenario -Name 'C1-列宽瀑布流' -Cmds @('view=waterfall')
@@ -549,6 +552,26 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     Add-Result -Name 'R1-原生崩溃' -Status 'FLAKY' -Detail ("{0} 次：{1}；坑位记录见 test\README.md「环境级不稳定」" -f $nativeRestart.Count, $uniq)
   }
   Add-Result -Name 'L3-截图通道' -Status 'PASS' -Detail ("fail/unstick {0} 次" -f $shotFail.Count)
+
+  # 页面回退：验的是「一步步退」，不是「最后停在 all」。场景是
+  # all → C 盘 → 内容集合 → 退 → 退，中间必须真实落到 C 盘（一次退两格会被抓出来），
+  # 最后回 all；任何一次退不动（ok=false）都算失败。
+  $backStep = @($segLines | Where-Object { $_ -match 'DBG back -> page=drive:C ' })
+  $backEnd = @($segLines | Where-Object { $_ -match 'DBG back -> page=all ' })
+  $backMiss = @($segLines | Where-Object { $_ -match 'DBG back cmd ok=false' })
+  if ($backStep.Count -eq 0 -and $backEnd.Count -eq 0 -and $Only) {
+    Add-Result -Name 'L4-页面回退' -Status 'SKIP' -Detail '本轮按 -Only 筛过场景，没跑 B8'
+  }
+  elseif ($backStep.Count -gt 0 -and $backEnd.Count -gt 0 -and $backMiss.Count -eq 0) {
+    Add-Result -Name 'L4-页面回退' -Status 'PASS' -Detail '内容集合 → C 盘 → all 两步都落对（page/视图/查询一并还原）'
+  }
+  else {
+    $bits = @()
+    if ($backMiss.Count -gt 0) { $bits += ("出现 {0} 次退不动（ok=false）" -f $backMiss.Count) }
+    if ($backStep.Count -eq 0) { $bits += '没有落到 C 盘这一步（可能一次退了两格）' }
+    if ($backEnd.Count -eq 0) { $bits += '没有退到 all' }
+    Add-Result -Name 'L4-页面回退' -Status 'FAIL' -Detail ($bits -join '；')
+  }
 
   # 帧时间按场景归因：整段里最慢的那一帧说不清是谁造成的，必须落到具体行为上。
   # 两种预算分开算，混在一起只会互相掩盖：

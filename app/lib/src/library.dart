@@ -15,11 +15,20 @@ import 'models.dart';
 import 'perf.dart';
 import 'perf/frames.dart' show traceSpan;
 import 'plat/dom.dart';
+import 'plat/trace.dart';
 import 'thumbs.dart';
 
 
 part 'core/library/models.dart';
 part 'core/library/demo_files.dart';
+
+/// 一次页面回退的落点：页 + 视图 + 查询。
+class NavPoint {
+  const NavPoint({required this.page, required this.view, required this.query});
+  final String page;
+  final LibraryView view;
+  final String query;
+}
 
 class Library extends ChangeNotifier {
   Library(this.thumbs);
@@ -1931,12 +1940,57 @@ class Library extends ChangeNotifier {
   void setPage(String id) {
     // 单类型入口属于某个中心，换页时必须失效，否则会把上一个中心的
     // 类型条件带到新页面，出现空列表。
-    if (id != page) filterGroup = null;
+    if (id != page) {
+      filterGroup = null;
+      _pushNav();
+    }
     page = id;
     selected.clear();
     anchorId = null;
     _bumpSelection();
     notifyListeners();
+  }
+
+  /* ---------------- 页面回退 ----------------
+     只记「页 / 视图 / 查询」三件状态：滚动偏移本来就有独立槽位存档
+     （[scrollKey] = page|view），回退时窗口自己会回到原位，不用重复记。
+     推栈只发生在真正换页的地方（setPage），所以点侧栏、点盘符、进集合
+     都会留下一步；在同页里换视图不会把栈撑满。 */
+  final List<NavPoint> _nav = [];
+
+  /// 有地方可退：要么还有上一页，要么当前有查询（回退先把搜索退掉）。
+  bool get canGoBack => _nav.isNotEmpty || query.isNotEmpty;
+  int get navDepth => _nav.length;
+
+  void _pushNav() {
+    _nav.add(NavPoint(page: page, view: view, query: query));
+    // 栈不是日志，40 步足够，再深也没人会按那么多次。
+    if (_nav.length > 40) _nav.removeAt(0);
+  }
+
+  /// 回退一步。返回 false 表示已经在起点。
+  bool goBack() {
+    if (query.isNotEmpty) {
+      // 搜索不是「另一页」，但用户按回退时最先想退掉的就是它。
+      setQuery('');
+      if (traceEnabled) traceLog('DBG back -> query cleared');
+      return true;
+    }
+    if (_nav.isEmpty) return false;
+    final p = _nav.removeLast();
+    page = p.page;
+    view = p.view;
+    query = p.query;
+    filterGroup = null;
+    selected.clear();
+    anchorId = null;
+    _bumpSelection();
+    notifyListeners();
+    if (query.trim().isNotEmpty && localOnline) _searchLocal(query.trim());
+    if (traceEnabled) {
+      traceLog('DBG back -> page=$page view=${view.name} depth=${_nav.length}');
+    }
+    return true;
   }
 
   /// 只看中心内的某一类型；再次点同一类型回到整个中心。
