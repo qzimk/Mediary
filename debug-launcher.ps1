@@ -46,7 +46,9 @@ Write-Host '  Mediary · Debug' -ForegroundColor Yellow
 Write-Host '  ---------------------------------------------------'
 Write-Host "  项目目录  $root"
 if ($Web) {
-  Write-Host '  运行形态  Web 调试（浏览器内，非产品形态）' -ForegroundColor DarkYellow
+  Write-Host '  运行形态  Web 调试（已边缘化，仅留作界面预览）' -ForegroundColor DarkYellow
+  Write-Host '            Web 下没有整机文件、内嵌视频与音频播放，倍速跟随浏览器；' -ForegroundColor DarkYellow
+  Write-Host '            产品形态只有原生 desktop，见 WEB-LEGACY.md' -ForegroundColor DarkYellow
 } else {
   Write-Host '  运行形态  原生 Windows 调试（Flutter Windows）' -ForegroundColor Green
 }

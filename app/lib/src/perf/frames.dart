@@ -43,6 +43,11 @@ class FrameSampler {
       _total.add(t.totalSpan.inMicroseconds);
       _build.add(t.buildDuration.inMicroseconds);
       _raster.add(t.rasterDuration.inMicroseconds);
+      if (_segTotal.length < _cap) {
+        _segTotal.add(t.totalSpan.inMicroseconds);
+        _segBuild.add(t.buildDuration.inMicroseconds);
+        _segRaster.add(t.rasterDuration.inMicroseconds);
+      }
       final rasterMs = t.rasterDuration.inMicroseconds / 1000;
       // 光栅超过 30ms 就单独记一行：帧的 `wait` 变大，往往是**上一帧**的
       // 光栅还没交付（纹理上传 / 大图绘制），而不是这一帧 build 慢。没有
@@ -67,6 +72,37 @@ class FrameSampler {
   }
 
   static double _lastRasterMs = 0;
+
+  /// 分段统计：定时 `_flush()` 每 2 秒把缓冲清空并写一行，跨场景归因就会串味
+  /// （进页那一大坨重建会被算进"滚动"）。这里另存一份只由标记命令清空的累计，
+  /// 让测试可以精确问"刚才这段交互到底掉没掉帧"。
+  static final List<int> _segTotal = <int>[];
+  static final List<int> _segBuild = <int>[];
+  static final List<int> _segRaster = <int>[];
+
+  /// 结束当前分段，写一行 `FRAMESEG tag=<tag> n= p50= p90= p99= max= buildMax= rasterMax=`。
+  ///
+  /// `buildMax` / `rasterMax` 是判责的关键：两个都小、`p99` 却大，说明这一帧
+  /// 建树和光栅都不慢，是拿帧之后在**等**（合成器/驱动），不是产品逻辑。
+  static void markSegment(String tag) {
+    if (_segTotal.isEmpty) {
+      traceLog('FRAMESEG tag=$tag n=0');
+      return;
+    }
+    final total = List<int>.of(_segTotal)..sort();
+    final buildMax = _segBuild.fold<int>(0, (a, b) => a > b ? a : b);
+    final rasterMax = _segRaster.fold<int>(0, (a, b) => a > b ? a : b);
+    traceLog(
+      'FRAMESEG tag=$tag n=${total.length}'
+      ' p50=${_ms(total, 0.50)} p90=${_ms(total, 0.90)} p99=${_ms(total, 0.99)}'
+      ' max=${(total.last / 1000).toStringAsFixed(1)}'
+      ' buildMax=${(buildMax / 1000).toStringAsFixed(1)}'
+      ' rasterMax=${(rasterMax / 1000).toStringAsFixed(1)}',
+    );
+    _segTotal.clear();
+    _segBuild.clear();
+    _segRaster.clear();
+  }
 
   static void _flush() {
     if (_total.isEmpty) return;

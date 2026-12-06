@@ -162,6 +162,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           Shell.debugExpandSidebar?.call();
         } else if (line == 'close') {
           Shell.debugClosePreview?.call();
+        } else if (line.startsWith('stat=')) {
+          // 分段帧统计：测试用「先标记、只做滚动、再标记」把进页重建和
+          // 持续交互分开量，避免一次性重建被算进滚动预算。
+          FrameSampler.markSegment(line.substring(5).trim());
         } else if (line.startsWith('scroll=')) {
           final dy = double.tryParse(line.substring(7).trim());
           if (dy != null) debugScrollJump?.call(dy);

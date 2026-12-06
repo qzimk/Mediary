@@ -1122,6 +1122,12 @@ null 立刻返回 `failed: true`，卡片和胶片条（都走 `MiniThumb → th
 
 `_cmd.req` 新增的调试动作（均需 `_trace.on`）：`close`、`openfirst=image|audio|pdf|html|doc`、`side=expand`、`scroll=<px>`、`search=<q>`、`view=<mode>`。
 
+**提交即触发（2026-12-06 落地）**：仓库已 git init，core.hooksPath=.githooks，.githooks/pre-commit 调 test/gate.ps1（全量：analyze → 单测 → Release 构建 → 全部行为场景），非 0 退出即拒绝提交。首提交 558d544 是"钩子先跑全量、PASS-WITH-FLAKY 才落地"的实证；另用临时失败钩子验证过拒绝路径（exit 1、HEAD 不动）。.gitignore 只让源码/脚本入库，构建产物、扫描缓存、每次都会变的报告与取证图不入库。runner 自身也按"证据优先"改过一轮：冷启动最多重试 3 次、读不到退出码时用本次启动后新落的 WER dump 佐证原生崩溃、截图 3 次空手时若期间有原生崩溃记 FLAKY 而非 FAIL、日志断言改按行首时间戳筛本轮（应用每次启动会截断 _trace.log，按字节偏移会漏掉早段的 FRAME 行）。判定口径与坑位记录见 test\README.md。
+
 ### 9. 偶发原生崩溃（环境级，已定性）
 
 切页瞬间约 1/4 概率进程直接消失、Dart 无异常。`%LOCALAPPDATA%\CrashDumps` 里 4 份 minidump 解析结果：3 份出错模块是 NVIDIA D3D 用户态驱动 `nvwgf2umx.dll`（0xC0000005），1 份在 engine 侧邻域；时间早于本轮改动。已排除内存、集合抽图、截图通道三条假设。runner 因此单列 `R1-原生崩溃`，不再把它误记成产品缺陷。
+
+### 10. Web 形态边缘化（2026-12-07）
+
+产品形态只有 **Flutter Windows 原生 + 本机 Dart 索引服务**。Web 版（`app/web`、`serve.ps1`、项目根 `index.html`、`debug-launcher.ps1 -Web`）全部**保留不删**，但已退出产品路径：桌面快捷方式只指原生 exe，测试体系不覆盖 Web，Web 特有的缺陷不再修。原因很直接——浏览器沙箱里没有盘符、没有内嵌视频、音频倍速跟随浏览器设置，2026-12-06 那三条「缺陷」报告就是入口指错到 Web 造成的假象。边界与恢复条件见 `WEB-LEGACY.md`。

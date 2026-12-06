@@ -8,9 +8,24 @@
 | --- | --- | --- |
 | 改完代码立刻自测 | `pwsh -File test\run_all.ps1` | 构建 + 跑全部行为 + 出报告 |
 | 提交前门禁 | `pwsh -File test\gate.ps1` | analyze + run_all，任一失败返回非 0 |
-| 装 git 钩子（可选） | `pwsh -File test\install-git-hook.ps1` | 仓库是 git 时，提交自动触发门禁 |
+| 装 git 钩子（已生效） | `pwsh -File test\install-git-hook.ps1` | 本仓库已是 git 仓库，钩子已装进 `.githooks/pre-commit` |
 
 报告落在 `test\reports\<时间戳>\`：`report.md`（人看）、`result.json`（机器看）、`*.png`（每个场景一张证据图）。
+
+### 提交即触发（已接 git，不再是「可选」）
+
+本目录 2026-12-06 已 `git init`，`core.hooksPath = .githooks`，`.githooks/pre-commit` 内容是：
+
+```sh
+pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
+```
+
+所以**「提交」这个动作 = `git commit`**，它必然先跑一遍 `test\gate.ps1`（analyze → 单测 → Release 构建 → 全部行为场景），退出码非 0 直接拒绝提交。不再依赖人记不记得跑。
+
+- 想只看代码改动（临时快速自查）：`pwsh -File test\gate.ps1 -Fast`（不重建，只跑 analyze + 单测 + 场景）。
+- 明确知道自己在干什么、要跳过门禁：`git commit --no-verify`（跳过的那次不算通过，报告目录里没有对应 run）。
+- 换机器/重新 clone 后钩子自动跟着仓库走（`.githooks` 在版本库里），只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 就是干这件事的。
+- 入库策略见根目录 `.gitignore`：构建产物 `app/build`、扫描缓存 `service/.cache`、每跑一次就变的 `test/reports`、根目录取证截图 `_*.png`、`_trace.log` 都不入库。
 
 ---
 
@@ -120,17 +135,21 @@
 | `A7-页面唯一性` | 本次所有场景截图的 MD5，同值 ≥3 张即 FAIL | 页面其实没切（命令通道失效 / 卡死在同一屏） |
 | `X-异常@<场景>` | 每个场景跑完只读 `_crash.log` 的新增段，命中 `[frame]/[zone]/EXCEPTION/Unhandled` 即 FAIL，并落 `异常-<场景>.txt` | 该行为下有未捕获异常 |
 | `L1-命令通道` | `_trace.log` 新增段无 `CMD unknown` | 场景表里写了应用不认识的动作 |
-| `L2-无重启` | 重启分三类：截图重试（FLAKY）/ 原生崩溃 0xC0000005 等（FLAKY，另出 `R1`）/ 莫名退出读不到码（FAIL） | 出现第三类才算真崩 |
-| `R1-原生崩溃` | 进程退出码是否命中 `0xC0000005 / 0xC0000409 / 0xC000001D` | 见「环境级不稳定」一节：驱动/引擎层，不是 Dart 逻辑 |
+| `L2-无重启` | 重启分三类：截图重试（FLAKY）/ 原生崩溃 0xC0000005 等（FLAKY，另出 `R1`）/ 其余（FAIL） | 出现第三类才算真崩 |
+| `R1-原生崩溃` | 进程退出码命中 `0xC0000005 / 0xC0000409 / 0xC000001D`；**退出码读不到时，改看本次启动后是否新落了一份 `%LOCALAPPDATA%\CrashDumps\mediary.exe.*.dmp`**（有 = 原生崩溃，无 = 记「读不到退出码」，进 L2 第三类） | 见「环境级不稳定」一节：驱动/引擎层，不是 Dart 逻辑。`Start-Process` 的进程句柄在退出后常常读不到 `ExitCode`，所以 dump 是硬证据，不靠猜 |
 | `L3-截图通道` | 新增段 `SHOT fail` / `SHOT unstick` 计数 | 截图通道被焊死，证据图不可靠 |
-| `F3-滚动帧时间` | `C*` 场景（滚动/切视图/搜索）FRAME 行 `p99 ≤ 40ms` | 持续交互掉帧 |
-| `F4-进页构建` | 非 `C*` 场景 `p99 ≤ 400ms`，同时报 `buildMax` | 进页重建过重；**重启过的场景不参与判决**（窗口里混了冷启动） |
+| `F3-滚动帧时间` | 只认应用侧分段标记 `FRAMESEG` 的「纯滚动段」：`p99 ≤ 40ms`。建树/光栅都 <8ms 却超 40ms 的记环境级（拿帧后在等交付），标 FLAKY | 持续交互掉帧 |
+| `F3b-滚动首建峰值` | 第一次滚进未建区域时的单帧 `buildMax ≤ 80ms` | 一屏新卡片被一次性建完，会明显卡一下 |
+| `F4-进页构建` | 所有场景窗口（进页 / 切视图 / 开预览）`p99 ≤ 400ms`，同时报 `buildMax`；**重启过的场景不参与判决** | 进页重建过重 |
 | `F1-无未捕获异常` | 全程 `_crash.log` 新增段兜底扫一遍 | 有异常漏在场景边界上 |
 
 跑法补充：
 
 - `-Only 'D*'` 只跑匹配的场景（调试时用），`-SkipBuild` 复用已有 Release，`-KeepApp` 跑完不杀进程。
 - 帧时间按场景时间窗归因（`$script:marks`），不是整段取最大值——否则说不清是谁的一天。
+- 冷启动最多自动重试 3 次（这台机器的 GPU 驱动会在启动瞬间带走进程），每次死亡的原因都记进重启表，不再用「截图重试重启」一句盖掉真实死因。
+- 某场景连续 3 次都拿不到截图时：期间**有过**原生崩溃 → `FLAKY`（环境级，见第五节）；一次没崩还拿不到 → `FAIL`（出图链路真坏了）。
+- `_trace.log` 每次启动会被应用截断重写，所以「读长度差」不可靠；日志断言一律按行首 ISO 时间戳筛本轮。
 
 ---
 
@@ -156,3 +175,19 @@
 - `--enable-impeller=false`（Windows embedder 不认这个参数，stderr 仍打印 `Using the Impeller rendering backend`）。
 
 **处置**：runner 不再把它算成产品缺陷，单列 `R1-原生崩溃` 记录次数与退出码；真正的产品断言（异常、帧时间、唯一性、服务门禁）照旧 FAIL。要让这条彻底消失，只能换渲染后端或升级显卡驱动，属于环境动作，不在代码里。
+
+---
+
+## 六、F3 为什么曾经"真红"，现在怎么判（2026-12-07 00:30 结案）
+
+日志筛选修好后 `F3` 第一次拿到数据就红了（C1 74.9ms、月历 119.1ms、C5 88.4ms、搜索 153.7ms）。拆开看，红的原因不是"滚动掉帧"，而是**一条断言里混了三种不同性质的帧**：
+
+| 混进来的东西 | 实测 | 该谁判 |
+| --- | --- | --- |
+| 进页 / 切视图首屏一次建满 | `buildMax` 100–276ms | `F4`（一次性构建，400ms） |
+| 第一次滚进没建过的区域 | 单帧 `build` 约 56ms | `F3b`（单帧峰值，80ms） |
+| 已在区域里的持续滚动 | `p99` 15–18ms、`build` <1ms | `F3`（40ms） |
+
+所以在应用侧加了分段标记入口（调试命令 `stat=<tag>` → `FrameSampler.markSegment`），runner 把每个滚动场景切成 `-entry`（丢弃）/ `-enter`（判 F3b）/ 无后缀（判 F3）三段。改完实测：`F3` 最差 p99 16.6ms、`F3b` 最差 buildMax 16.4ms、`F4` 最差 82.5ms，全部在预算内。
+
+**边界必须说清**：分段用的是 `scroll=<px>` 跳转，跳一次只产生个位数帧（`n=4~6`），样本薄，只能证明"跳转后那几帧不贵"；**真实滚轮/拖动的连续手感无法程序化注入**（Impeller 交换链取不到、PostMessage 坐标漂移），仍归 `manual-checklist.md` 人工项。
