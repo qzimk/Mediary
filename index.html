@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mediary · 通用数字媒体库</title>
+<link rel="stylesheet" href="assets/vendor/highlight.css">
+<link rel="stylesheet" href="assets/css/app.css">
+</head>
+<body class="is-booting">
+
+<div class="boot" id="boot">
+  <div class="boot-logo">M</div>
+  <div class="boot-text">Mediary</div>
+  <div class="boot-bar"><i></i></div>
+</div>
+
+<div class="shell" id="shell">
+
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">M</div>
+      <div class="brand-text">
+        <b>Mediary</b>
+        <span>One Library. Every Format.</span>
+      </div>
+    </div>
+
+    <div class="nav-scroll">
+      <div class="nav-group" id="nav-library"></div>
+      <div class="nav-group" id="nav-smart"></div>
+      <div class="nav-group" id="nav-sources"></div>
+    </div>
+
+    <div class="sidebar-foot" id="sidebar-foot"></div>
+  </aside>
+
+  <main class="main">
+    <header class="toolbar">
+      <div class="crumb">
+        <h1 id="page-title">全部文件</h1>
+        <span class="crumb-count" id="page-count"></span>
+      </div>
+
+      <div class="tools">
+        <label class="search" id="search-box">
+          <span class="search-icon" data-icon="search"></span>
+          <input id="search-input" type="text" placeholder="搜索文件名、路径、标签…" spellcheck="false" autocomplete="off">
+          <button class="search-clear" id="search-clear" title="清除" data-icon="x"></button>
+        </label>
+
+        <button class="tool-btn" id="btn-filter" title="筛选">
+          <span data-icon="filter"></span><b>筛选</b><em id="filter-dot" class="dot"></em>
+        </button>
+
+        <button class="tool-btn" id="btn-sort" title="排序">
+          <span data-icon="sort"></span><b id="sort-label">修改时间</b>
+        </button>
+
+        <div class="seg" id="view-switch">
+          <button data-view="masonry" title="相册瀑布流" data-icon="masonry"></button>
+          <button data-view="grid" title="整齐网格" data-icon="grid"></button>
+          <button data-view="list" title="列表" data-icon="list"></button>
+        </div>
+
+        <button class="tool-btn icon-only" id="btn-inspector" title="信息面板">
+          <span data-icon="panel"></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="chips" id="chips"></div>
+
+    <section class="content" id="content">
+      <div class="gallery" id="gallery"></div>
+      <div class="sentinel" id="sentinel"></div>
+    </section>
+
+    <footer class="statusbar" id="statusbar"></footer>
+  </main>
+
+  <aside class="inspector" id="inspector"></aside>
+</div>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="ov-backdrop"><div class="ov-blur" id="ov-blur"></div><div class="ov-veil"></div></div>
+  <div class="ov-chrome">
+    <div class="ov-head">
+      <div class="ov-title">
+        <div class="ov-name" id="ov-name"></div>
+        <div class="ov-meta" id="ov-meta"></div>
+      </div>
+      <div class="ov-actions" id="ov-actions"></div>
+    </div>
+    <div class="ov-stage" id="ov-stage"></div>
+    <div class="ov-foot">
+      <button class="ov-nav" id="ov-prev" title="上一个" data-icon="chev-l"></button>
+      <div class="ov-counter" id="ov-counter"></div>
+      <button class="ov-nav" id="ov-next" title="下一个" data-icon="chev-r"></button>
+    </div>
+  </div>
+</div>
+
+<div class="menu" id="menu" hidden></div>
+<div class="toasts" id="toasts"></div>
+<input type="file" id="folder-input" webkitdirectory directory multiple hidden>
+<input type="file" id="file-input" multiple hidden>
+
+<script src="assets/js/core.js"></script>
+<script src="assets/js/thumbs.js"></script>
+<script src="assets/js/scanner.js"></script>
+<script src="assets/js/store.js"></script>
+<script src="assets/js/gallery.js"></script>
+<script src="assets/js/preview.js"></script>
+<script src="assets/js/app.js"></script>
+</body>
+</html>

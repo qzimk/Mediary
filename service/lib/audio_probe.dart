@@ -1,0 +1,292 @@
+// Mediary · 音频探针
+//
+// 为什么音频也要在索引侧解码：和图片完全同一个道理。
+//
+// 1. 浏览器的 <audio> 只在文件被播放时才解码，索引里就没有「这首歌多长」
+//    「多大码率」这些信息，任何按属性找歌的操作都无从谈起；
+// 2. 音频卡片现在显示波形，如果波形要靠前端播放来生成，就等于把「理解」
+//    压在用户先点一下之上；而 WAV 的 PCM 在索引期就能算出包络与响度，
+//    一次算完写进索引，之后任何视图都能直接用。
+//
+// 依赖分工：
+// - `audio_metadata_reader` 负责容器与标签（mp3 / m4a / flac / ogg / wav /
+//   aiff / ape / webm）：时长、码率、采样率、标题、艺人、专辑、流派、年份。
+//   它只是解析头与 ID3，不解 PCM，所以很快。
+// - WAV 额外自己解 PCM：算 RMS 响度与 32 段包络。其他有损格式要有损解码器
+//   才能拿到 PCM（纯 Dart 里没有可靠的 mp3 解码实现），这一步先不做——
+//   宁可少一个字段，也不引一个跑不动的依赖。
+
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:audio_metadata_reader/audio_metadata_reader.dart';
+
+/// 探针认识的音频扩展名。和扫描器的 `_mediaExts` 对齐，避免「能扫到但不理解」。
+const Set<String> kAudioExts = {
+  'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif', 'ape',
+};
+
+/// 超过这个大小不解析标签：库里有整轨 FLAC，`readMetadata` 会把文件读进内存。
+const int kAudioMaxBytes = 160 * 1024 * 1024;
+
+class AudioMeta {
+  const AudioMeta({
+    this.durationMs,
+    this.sampleRate,
+    this.bitrateKbps,
+    this.channels,
+    this.title,
+    this.artist,
+    this.album,
+    this.year,
+    this.loudness,
+    this.wave,
+  });
+
+  /// 只有容器信息、没有标签时的最小结果。
+  const AudioMeta.durationOnly(this.durationMs)
+      : sampleRate = null,
+        bitrateKbps = null,
+        channels = null,
+        title = null,
+        artist = null,
+        album = null,
+        year = null,
+        loudness = null,
+        wave = null;
+
+  final int? durationMs;
+  final int? sampleRate;
+  final int? bitrateKbps;
+  final int? channels;
+  final String? title;
+  final String? artist;
+  final String? album;
+  final int? year;
+
+  /// 响度 0–100（dBFS 映射，-60dB 以上才有意义）。目前只有 WAV 算得出来。
+  final int? loudness;
+
+  /// 32 段峰值包络，每段一个十六进制字符（0–f）。目前只有 WAV 有。
+  final String? wave;
+
+  bool get hasWave => wave != null;
+
+  Map<String, Object?> toJson() => {
+        if (durationMs != null) 'd': durationMs,
+        if (sampleRate != null) 'sr': sampleRate,
+        if (bitrateKbps != null) 'br': bitrateKbps,
+        if (channels != null) 'ch': channels,
+        if (title != null) 'ti': title,
+        if (artist != null) 'ar': artist,
+        if (album != null) 'al': album,
+        if (year != null) 'yr': year,
+        if (loudness != null) 'lo': loudness,
+        if (wave != null) 'wv': wave,
+      };
+
+  static AudioMeta fromJson(Map<String, Object?> m) => AudioMeta(
+        durationMs: (m['d'] as num?)?.toInt(),
+        sampleRate: (m['sr'] as num?)?.toInt(),
+        bitrateKbps: (m['br'] as num?)?.toInt(),
+        channels: (m['ch'] as num?)?.toInt(),
+        title: m['ti'] as String?,
+        artist: m['ar'] as String?,
+        album: m['al'] as String?,
+        year: (m['yr'] as num?)?.toInt(),
+        loudness: (m['lo'] as num?)?.toInt(),
+        wave: m['wv'] as String?,
+      );
+}
+
+/// 探测一个音频文件。失败一律返回 null——扫描不该因为一个坏文件停下。
+Future<AudioMeta?> probeAudio(String path, {int? size}) async {
+  final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (!kAudioExts.contains(ext)) return null;
+  if (size != null && size > kAudioMaxBytes) return null;
+
+  AudioMeta? meta;
+  try {
+    final m = readMetadata(File(path), getImage: false);
+    meta = AudioMeta(
+      durationMs: m.duration?.inMilliseconds,
+      sampleRate: m.sampleRate,
+      // 包里给的是 bps（PCM 直接报 705600），索引里统一存 kbps。
+      bitrateKbps: m.bitrate == null ? null : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
+      title: _clean(m.title),
+      artist: _clean(m.artist),
+      album: _clean(m.album),
+      year: (m.year != null && m.year!.year > 1900) ? m.year!.year : null,
+    );
+  } catch (_) {
+    // 标签坏了不代表文件坏了：WAV 仍可以从头自己算。
+    meta = null;
+  }
+
+  if (ext == 'wav') {
+    final pcm = await _probeWavPcm(path);
+    if (pcm != null) {
+      meta ??= AudioMeta.durationOnly(pcm.durationMs);
+      // WAV 的时长由头里的字节数算，比标签可靠，直接覆盖。
+      meta = AudioMeta(
+        durationMs: pcm.durationMs ?? meta.durationMs,
+        sampleRate: meta.sampleRate ?? pcm.sampleRate,
+        bitrateKbps: meta.bitrateKbps,
+        channels: meta.channels ?? pcm.channels,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
+        year: meta.year,
+        loudness: pcm.loudness,
+        wave: pcm.wave,
+      );
+    }
+  }
+  return meta;
+}
+
+String? _clean(String? s) {
+  if (s == null) return null;
+  final t = s.trim();
+  if (t.isEmpty) return null;
+  // 标签里的换行会把索引 JSON 撑成多行日志，也会污染搜索高亮。
+  return t.replaceAll(RegExp(r'\s+'), ' ').substring(0, math.min(120, t.replaceAll(RegExp(r'\s+'), ' ').length));
+}
+
+class _WavInfo {
+  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave});
+  final int? durationMs;
+  final int? sampleRate;
+  final int? channels;
+  final int? loudness;
+  final String? wave;
+}
+
+/// 手解 WAV：RIFF 结构简单到不值得引依赖，而 PCM 恰好是唯一
+/// 能「真的听懂一点」的部分（响度、包络、是否几乎静音）。
+Future<_WavInfo?> _probeWavPcm(String path) async {
+  RandomAccessFile? raf;
+  try {
+    raf = await File(path).open();
+    final head = await raf.read(12);
+    if (head.length < 12) return null;
+    final riff = String.fromCharCodes(head.sublist(0, 4));
+    final wave = String.fromCharCodes(head.sublist(8, 12));
+    if (riff != 'RIFF' || wave != 'WAVE') return null;
+
+    int? fmtTag, channels, sampleRate, bits, blockAlign;
+    int? dataOffset, dataLength;
+    var at = 12;
+    final len = await raf.length();
+    while (at + 8 <= len) {
+      await raf.setPosition(at);
+      final hdr = await raf.read(8);
+      if (hdr.length < 8) break;
+      final id = String.fromCharCodes(hdr.sublist(0, 4));
+      final size = hdr[4] | (hdr[5] << 8) | (hdr[6] << 16) | (hdr[7] << 24);
+      if (id == 'fmt ') {
+        final f = await raf.read(math.min(size, 40));
+        if (f.length < 16) return null;
+        fmtTag = f[0] | (f[1] << 8);
+        channels = f[2] | (f[3] << 8);
+        sampleRate = f[4] | (f[5] << 8) | (f[6] << 16) | (f[7] << 24);
+        blockAlign = f[12] | (f[13] << 8);
+        bits = f[14] | (f[15] << 8);
+      } else if (id == 'data') {
+        dataOffset = at + 8;
+        dataLength = math.min(size, len - dataOffset);
+        // data 之后可能还有 LIST 等块，但拿包络不需要继续往下看。
+        if (fmtTag != null) break;
+      }
+      at += 8 + size + (size.isOdd ? 1 : 0);
+    }
+    if (fmtTag == null || channels == null || sampleRate == null || dataOffset == null || dataLength == null) {
+      return null;
+    }
+    // 提成不可空的局部量：Dart 的流程分析不认 `== null` 之后的跨语句提升，
+    // 后面每一处都得再补 `!`，不如在这里一次性拿干净。
+    final fmt = fmtTag;
+    final ch = channels;
+    final sr = sampleRate;
+    final dataAt = dataOffset;
+    final dataLen = dataLength;
+    final bitDepth = bits ?? 0;
+    // 只认 PCM（1）与 IEEE float（3）；其他（ADPCM 等）跳过响度计算。
+    final pcmOk = (fmt == 1 || fmt == 3) && (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32);
+    final bytesPerSample = bitDepth ~/ 8;
+    final frameBytes = (blockAlign != null && blockAlign > 0) ? blockAlign : bytesPerSample * ch;
+    final frames = frameBytes > 0 ? dataLen ~/ frameBytes : 0;
+    final durationMs = sr > 0 ? (frames * 1000 / sr).round() : null;
+    if (!pcmOk || frames == 0) {
+      return _WavInfo(durationMs: durationMs, sampleRate: sr, channels: ch);
+    }
+
+    // 采样点很多（一小时的立体声 44.1k 就是 3 亿个），不做全量扫描：
+    // 按「每段取 512 帧」等距抽样，32 段一共约 1.6 万个采样点，
+    // 既能反映包络，也不会把扫描拖慢。
+    const segs = 32;
+    const perSeg = 512;
+    final peaks = List<int>.filled(segs, 0);
+    var sumSq = 0.0;
+    var count = 0;
+    for (var s = 0; s < segs; s++) {
+      final startFrame = (frames * s / segs).floor();
+      final byteAt = dataAt + startFrame * frameBytes;
+      // 一段只做一次 seek + 一次 read。之前是「每个采样点都 seek+read」，
+      // 32×512 次系统调用让一个 5 秒的 wav 走了 1.4 秒；改成整段读完后
+      // 在内存里拆，同一个文件降到十几毫秒。
+      final want = math.min(perSeg * frameBytes, dataAt + dataLen - byteAt);
+      if (want <= 0) break;
+      await raf.setPosition(byteAt);
+      final block = await raf.read(want);
+      var peak = 0.0;
+      for (var k = 0; k + bytesPerSample <= block.length; k += frameBytes) {
+        final v = _sample(block.sublist(k, k + bytesPerSample), bitDepth, fmt);
+        final a = v.abs();
+        if (a > peak) peak = a;
+        sumSq += v * v;
+        count++;
+      }
+      peaks[s] = (peak * 15).round().clamp(0, 15);
+    }
+    final rms = count > 0 ? math.sqrt(sumSq / count) : 0.0;
+    final dbfs = rms <= 0.000001 ? -100.0 : 20 * (math.log(rms) / math.ln10);
+    final loudness = ((dbfs + 60) / 60 * 100).round().clamp(0, 100);
+    return _WavInfo(
+      durationMs: durationMs,
+      sampleRate: sampleRate,
+      channels: channels,
+      loudness: loudness,
+      wave: peaks.map((e) => e.toRadixString(16)).join(),
+    );
+  } catch (_) {
+    return null;
+  } finally {
+    await raf?.close();
+  }
+}
+
+/// 把一帧的单声道样本归一化到 -1..1。
+double _sample(Uint8List b, int bits, int fmtTag) {
+  switch (bits) {
+    case 8:
+      return (b[0] - 128) / 128.0; // WAV 的 8bit 是无符号
+    case 16:
+      final v = (b[1] << 8) | b[0];
+      return ((v ^ 0x8000) - 0x8000) / 32768.0;
+    case 24:
+      var v = b[0] | (b[1] << 8) | (b[2] << 16);
+      if (v & 0x800000 != 0) v -= 0x1000000;
+      return v / 8388608.0;
+    case 32:
+      if (fmtTag == 3) {
+        final f = Float32List.view(Uint8List.fromList(b).buffer)[0];
+        return f.isFinite ? f.clamp(-1.0, 1.0) : 0.0;
+      }
+      final v = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+      return v / 2147483648.0;
+    default:
+      return 0.0;
+  }
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mediary 提交前门禁：跑全量回归，失败则拒绝提交。
+# 快速自查可用：pwsh -File test\gate.ps1 -Fast
+echo "[Mediary] pre-commit: 跑 test/gate.ps1 ..."
+pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
+if [ $? -ne 0 ]; then
+  echo "[Mediary] 门禁未通过，提交已拒绝。"
+  exit 1
+fi
+exit 0

@@ -1,0 +1,292 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+
+import '../design/tokens.dart';
+import '../theme.dart';
+
+/// 缩放档位。
+enum ViewFit {
+  /// 整张图塞进窗口（默认）。
+  fit,
+
+  /// 一个图像像素对一个物理像素。修图/查细节时唯一可信的档位。
+  actual,
+
+  /// 铺满窗口，超出的部分可以拖着看。
+  fill,
+}
+
+/// 一个最小的「看片内核」：图像/矢量共用。
+///
+/// 2026-12-06 重写平移/缩放。
+///
+/// 之前这一层包着 `InteractiveViewer`，用 `constrained: false` + 初始矩阵
+/// 居中。它在第一下拖动时会把矩阵重新夹到「边界矩形」里：内容比视口小时
+/// 直接被吸附到左上角，用户看到的就是「一按住往左拖，图片整张跳到左边」，
+/// 而且位移不是 1:1 跟手，像被放大过一样灵敏。这个夹取在 InteractiveViewer
+/// 里没有开关，所以这里自己接管：
+///
+/// * 位移严格等于指针位移（1:1 跟手，不放任何系数）。
+/// * 缩放只夹比例，不夹位置；图片可以被拖到任意位置，但至少留 96px 在
+///   视口里，不会「拖丢」。
+/// * 滚轮以光标为锚点缩放（鼠标指着哪就放大哪），指数曲线。
+class ViewerSurface extends StatefulWidget {
+  const ViewerSurface({
+    super.key,
+    required this.contentSize,
+    required this.content,
+    this.minScale = 0.02,
+    this.maxScale = 12,
+    this.initial = ViewFit.fit,
+  });
+
+  /// 内容在 scale=1 时的逻辑尺寸。图像传 `像素 / dpr`，矢量传设计尺寸。
+  final Size contentSize;
+  final Widget content;
+  final double minScale;
+  final double maxScale;
+  final ViewFit initial;
+
+  @override
+  State<ViewerSurface> createState() => _ViewerSurfaceState();
+}
+
+class _ViewerSurfaceState extends State<ViewerSurface> {
+  /// 当前缩放。
+  double _s = 1;
+
+  /// 内容左上角在视口坐标系里的位置。
+  Offset _o = Offset.zero;
+
+  ViewFit _fit = ViewFit.fit;
+
+  Size _viewport = Size.zero;
+  Size _content = Size.zero;
+  bool _placed = false;
+  bool _dragging = false;
+  double _dragScaleStart = 1;
+
+  /// 缩放后的内容尺寸。
+  Size get _scaled => Size(_content.width * _s, _content.height * _s);
+
+  /// 给底部胶囊显示的百分比（相对 1:1）。
+  double get _pct => _s;
+
+  @override
+  void didUpdateWidget(ViewerSurface old) {
+    super.didUpdateWidget(old);
+    if (old.contentSize != widget.contentSize) {
+      // 换了一张图：回到「适应」，位置重算。
+      _content = widget.contentSize;
+      _fit = widget.initial;
+      _placed = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _apply(_fit);
+      });
+    }
+  }
+
+  double _scaleFor(ViewFit f) {
+    final v = _viewport, c = _content;
+    if (c.width <= 0 || c.height <= 0 || v.width <= 0 || v.height <= 0) return 1;
+    switch (f) {
+      case ViewFit.fit:
+        return math.min(v.width / c.width, v.height / c.height);
+      case ViewFit.fill:
+        return math.max(v.width / c.width, v.height / c.height);
+      case ViewFit.actual:
+        return 1;
+    }
+  }
+
+  void _apply(ViewFit f) {
+    if (_content.isEmpty || _viewport.isEmpty) return;
+    _fit = f;
+    _s = _scaleFor(f).clamp(widget.minScale, widget.maxScale);
+    // 居中：内容比视口小时居中，比视口大时从左上开始（可拖）。
+    final sc = _scaled;
+    _o = Offset(
+      sc.width <= _viewport.width ? (_viewport.width - sc.width) / 2 : 0,
+      sc.height <= _viewport.height ? (_viewport.height - sc.height) / 2 : 0,
+    );
+    _clampOffset();
+    setState(() {});
+  }
+
+  /// 至少留 96px 内容在视口里，避免整张图被拖出可见区域。
+  void _clampOffset() {
+    final sc = _scaled;
+    const keep = 96.0;
+    final minX = -sc.width + keep;
+    final maxX = _viewport.width - keep;
+    final minY = -sc.height + keep;
+    final maxY = _viewport.height - keep;
+    double x = _o.dx, y = _o.dy;
+    if (sc.width <= keep * 2) {
+      x = ((_viewport.width - sc.width) / 2);
+    } else {
+      x = x.clamp(minX, maxX);
+    }
+    if (sc.height <= keep * 2) {
+      y = ((_viewport.height - sc.height) / 2);
+    } else {
+      y = y.clamp(minY, maxY);
+    }
+    _o = Offset(x, y);
+  }
+
+  /// 以 [anchor]（视口坐标）为不动点缩放到 [ns]。
+  void _scaleTo(double ns, Offset anchor) {
+    final s2 = ns.clamp(widget.minScale, widget.maxScale);
+    if ((s2 - _s).abs() < 1e-6) return;
+    final k = s2 / _s;
+    // 锚点在内容坐标系里的位置缩放前后保持一致。
+    _o = Offset(
+      anchor.dx - (anchor.dx - _o.dx) * k,
+      anchor.dy - (anchor.dy - _o.dy) * k,
+    );
+    _s = s2;
+    _clampOffset();
+    setState(() {});
+  }
+
+  void _onSignal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    // 不同鼠标一格滚 53 或 120 单位，线性步进会一格跳太狠，用指数曲线。
+    final factor = math.exp(-e.scrollDelta.dy * 0.0022).clamp(0.5, 2.0);
+    _scaleTo(_s * factor, e.localPosition);
+  }
+
+  void _onDoubleTap() {
+    _apply(_fit == ViewFit.actual ? ViewFit.fit : ViewFit.actual);
+  }
+
+  void _onScaleStart(ScaleStartDetails d) {
+    _dragScaleStart = _s;
+    if (!_dragging) setState(() => _dragging = true);
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails d) {
+    // 捏合（触控板双指 / 触摸屏）才改比例；鼠标拖动 pointerCount 恒为 1，
+    // 这里就走纯平移，位移和指针完全一致。
+    if (d.pointerCount >= 2 && d.scale != 1.0) {
+      _scaleTo(_dragScaleStart * d.scale, d.localFocalPoint);
+      return;
+    }
+    final next = _o + d.focalPointDelta;
+    _o = next;
+    _clampOffset();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final v = Size(box.maxWidth, box.maxHeight);
+        final sizeChanged = v != _viewport;
+        _viewport = v;
+        if (widget.contentSize != _content) _content = widget.contentSize;
+        if (!_placed || sizeChanged) {
+          _placed = true;
+          // 布局完成后才能算位置：首帧时 viewport 还是 0。
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _apply(_fit);
+          });
+        }
+        final sc = _scaled;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRect(
+                child: MouseRegion(
+                  cursor: _dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                  child: Listener(
+                    onPointerSignal: _onSignal,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onDoubleTap: _onDoubleTap,
+                      onScaleStart: _onScaleStart,
+                      onScaleUpdate: _onScaleUpdate,
+                      onScaleEnd: (_) => setState(() => _dragging = false),
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            left: _o.dx,
+                            top: _o.dy,
+                            width: sc.width,
+                            height: sc.height,
+                            child: RepaintBoundary(child: widget.content),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(right: 20, bottom: 12, child: _bar()),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _bar() {
+    final pct = (_pct * 100).round();
+    return Row(
+      children: [
+        _VChip(label: '适应', active: _fit == ViewFit.fit, onTap: () => _apply(ViewFit.fit)),
+        const SizedBox(width: 4),
+        _VChip(label: '1:1', active: _fit == ViewFit.actual, onTap: () => _apply(ViewFit.actual)),
+        const SizedBox(width: 4),
+        _VChip(label: '填充', active: _fit == ViewFit.fill, onTap: () => _apply(ViewFit.fill)),
+        const SizedBox(width: 8),
+        Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: const Color(0x14FFFFFF),
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: const Color(0x1AFFFFFF)),
+          ),
+          child: Text(
+            '$pct%',
+            style: const TextStyle(fontSize: 11, color: Color(0xE6FFFFFF), fontFeatures: [FontFeature.tabularFigures()]),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _VChip extends StatelessWidget {
+  const _VChip({required this.label, required this.active, required this.onTap});
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? const Color(0x33E8B473) : const Color(0x14FFFFFF),
+          borderRadius: BorderRadius.circular(Radii.control),
+          border: Border.all(color: active ? Pal.accentLine : const Color(0x1AFFFFFF)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 11, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
+        ),
+      ),
+    );
+  }
+}

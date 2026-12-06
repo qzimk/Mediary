@@ -1,0 +1,26 @@
+{
+  "name": "mediary-dark",
+  "version": "1.0.0",
+  "description": "暖金 + 深灰的媒体库配色，暗环境长时间浏览不刺眼",
+  "tokens": {
+    "bg": "#0B0D10",
+    "surface": "#14181E",
+    "line": "rgba(255,255,255,0.08)",
+    "text": "#EEF1F6",
+    "textMuted": "#8B93A1",
+    "accent": "#E8B473",
+    "accentSoft": "rgba(232,180,115,0.14)",
+    "success": "#9FE2B8",
+    "danger": "#E0776B"
+  },
+  "typography": {
+    "display": { "size": 19, "weight": 600, "tracking": -0.3 },
+    "body": { "size": 13, "lineHeight": 1.5 },
+    "caption": { "size": 10.5, "lineHeight": 1.4 }
+  },
+  "usage": [
+    "accent 只用于选中、收藏和关键按钮，面积不超过屏幕的 5%",
+    "卡片圆角 12，缩略图圆角 8，按钮圆角 9",
+    "分隔线一律 1px，透明度 8%"
+  ]
+}

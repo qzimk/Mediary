@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Mediary 是「全盘索引器」：索引服务要遍历 /Users、/Volumes，应用要读任意
+	     路径下的原文件。App Sandbox 一旦打开，这些路径全部被拒，只能读用户逐次
+	     授权的目录，产品语义直接不成立。所以这里显式关掉沙盒——不通过 App Store
+	     分发的桌面工具都这么做。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+
+	<!-- 应用是本机索引服务的 HTTP 客户端（http://127.0.0.1:879x）。沙盒关掉后
+	     这一条其实不再必需，留着是为了将来若重新开沙盒不用回查。 -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

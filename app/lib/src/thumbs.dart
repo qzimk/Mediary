@@ -1,0 +1,1108 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/painting.dart' show HSLColor;
+
+import 'models.dart';
+import 'classify.dart';
+import 'design/shimmer.dart';
+import 'imps/audition.dart';
+import 'imps/cover.dart';
+import 'imps/local_service.dart';
+import 'imps/mesh.dart';
+import 'imps/zip.dart';
+import 'perf.dart';
+import 'perf/tasks.dart';
+import 'plat/files.dart';
+import 'plat/thumbs.dart';
+import 'plat/trace.dart';
+
+class ThumbResult {
+  ThumbResult({
+    this.bytes,
+    required this.aspect,
+    this.color,
+    this.duration,
+    this.width,
+    this.height,
+    this.failed = false,
+    this.direct = false,
+    this.deferred = false,
+  });
+
+  final Uint8List? bytes;
+  final double aspect;
+  final String? color;
+  final double? duration;
+  final int? width;
+  final int? height;
+  final bool failed;
+
+  /// 小图直接复用原文件字节，没有经过解码 → 重编码，和微信的做法一致。
+  final bool direct;
+
+  /// 因为正在滚动而没有真正生成；滚动停止后卡片会重新请求。
+  final bool deferred;
+}
+
+/// 缩略图管线里的重型渲染（PPT / 模型 / PDF / 视频首帧）走 [TaskTier.bulk]：
+/// 串行 + 节流，绝不和「用户正看着的那一屏」抢名额。
+
+/// Called when a preview changes a file's *classification* (e.g. an HTML page
+/// that turns out to render nothing). Wired to the library so centre counts and
+/// grouping stay truthful without the thumb engine depending on the library.
+void Function()? onDerivedChange;
+
+Timer? _derivedTimer;
+
+/// Classification changes arrive in bursts while previews warm up. Coalesce
+/// them into one library refresh so counts and grouping settle without
+/// rebuilding the grid on every file.
+void markDerivedChanged() {
+  _derivedTimer?.cancel();
+  _derivedTimer = Timer(const Duration(milliseconds: 400), () {
+    onDerivedChange?.call();
+  });
+}
+
+/// Thumbnail pipeline: decode once, keep a small JPEG/PNG, cache in memory.
+class ThumbEngine {
+  final Map<String, ThumbResult> _cache = {};
+  final Map<String, Future<ThumbResult>> _pending = {};
+  final List<String> _lru = [];
+  int _bytesUsed = 0;
+  static const int _byteBudget = 96 * 1024 * 1024;
+
+  int get cachedCount => _cache.length;
+  int get cachedBytes => _bytesUsed;
+  int _okCount = 0;
+  int _failCount = 0;
+  int _hitCount = 0;
+  int _missCount = 0;
+
+  /// 冷解码启动次数（累计，供取证用）：静止界面里它必须停止增长。
+  static int decodeStarts = 0;
+  int get okCount => _okCount;
+  int get failCount => _failCount;
+  int get cacheHits => _hitCount;
+  int get cacheMisses => _missCount;
+  double get cacheHitRate => (_hitCount + _missCount) == 0 ? 0 : _hitCount / (_hitCount + _missCount);
+
+  /* ---------------- 滚动期暂停解码 ----------------
+     快速滚动时一屏一屏的卡片都会请求缩略图，真正留在屏幕上的却只有最后那
+     一屏。滚动期间只发缓存命中，冷请求立刻返回“占位”并登记为延后；停止
+     滚动后统一唤醒一次，只有还活着的卡片会重新请求，替用户省掉大量白算。 */
+  static final ValueNotifier<int> scrollSignal = ValueNotifier<int>(0);
+  // 用「截止时间」而不是布尔开关：即使 ScrollEnd 漏发，窗口也会自己过期，
+  // 不会把解码永久锁死（这是最初那版的坑）。
+  //
+  // 静态：拖动滚动条滞留时要由 [endScrub]（静态）把这个暂停一并解除，
+  // 否则 jumpTo 每帧重设的 800ms 窗口会让「停下来的那一屏」一直等不到图。
+  static DateTime? _pausedUntil;
+
+  bool get scrollPaused {
+    if (_scrubbing) return true;
+    final until = _pausedUntil;
+    return until != null && DateTime.now().isBefore(until);
+  }
+
+  void beginScroll() {
+    _pausedUntil = DateTime.now().add(const Duration(milliseconds: 800));
+    // 整面都是占位的时候把扫光停掉：快速位移里看不清，但每帧仍在重画。
+    setShimmerQuiet(true);
+    // 新的滚动打断上一次的"停手"倒计时；同时留一个看门狗，
+    // 万一 ScrollEnd 漏发，900ms 后也会自己醒来（不会把解码永久锁死）。
+    _wakeTimer?.cancel();
+    _wakeTimer = Timer(const Duration(milliseconds: 900), _wake);
+  }
+
+  void endScroll() {
+    // 拖动滚动条时，每一帧的 jumpTo 都会发一次 ScrollStart/ScrollEnd；
+    // 如果照常在这里唤醒，等于每帧都把视口里几十张卡片重新排一次冷解码，
+    // 大跨度拖动卡顿的主因就是这个。拖动期间保持静默，松手统一唤醒。
+    if (_scrubbing) return;
+    _wakeTimer?.cancel();
+    _wakeTimer = Timer(_wakeDelay, _wake);
+  }
+
+  /// 拖动滚动条（一次跨很多屏）的起止。
+  ///
+  /// 拖动期间：整段都算「正在滚动」——冷解码一律返回占位，不会因为某个
+  /// jumpTo 间隙就抢跑一次解码；同时 ScrollEnd 不再唤醒卡片。松手时唤醒
+  /// 一次，只有最终留在屏上的卡片真正开跑。
+  static bool _scrubbing = false;
+  static int _scrubDecodeStarts = 0;
+  static int _scrubLoadMore = 0;
+  static bool get scrubbing => _scrubbing;
+
+  /* ---------------- 停手才唤醒 ----------------
+     滚轮是一格一格滚的：每一格都派发一对 ScrollStart/ScrollEnd。以前在
+     ScrollEnd 里立刻清掉暂停并唤醒，于是"慢慢滚"变成每一格都把整屏占位
+     重新排一次冷解码——这就是"普通滚动也被图片拖住"的机制。现在统一在
+     「最后一次滚动之后 180ms」才唤醒一次。 */
+  static Timer? _wakeTimer;
+  static const Duration _wakeDelay = Duration(milliseconds: 180);
+
+  static void _wake() {
+    _wakeTimer = null;
+    if (_scrubbing) return; // 拖动条期间保持静默，松手由 endScrub 唤醒
+    _pausedUntil = null;
+    setShimmerQuiet(false);
+    scrollSignal.value++;
+  }
+
+  /// 滚动条正在程序化跳转（jumpTo）的同步标志。
+  ///
+  /// jumpTo 会同步派发 ScrollStart/Update/End，且 Update 带非空 scrollDelta，
+  /// 和滚轮产生的通知无法从字段上区分。滚动条在 jumpTo 前后置位/复位这个
+  /// 标志，列表的「触底自动展开」见到它就跳过——于是拖滚动条（无论跨度大小）
+  /// 永远不展开，只有滚轮 / 中键 / 按住内容拖动这类真实滚动才展开。
+  static bool scrollbarSeek = false;
+
+  /// 拖动滚动条的开始 / 结束，供列表切换「轻量卡片」形态。
+  static final ValueNotifier<bool> scrubSignal = ValueNotifier<bool>(false);
+
+  static void beginScrub() {
+    if (_scrubbing) return;
+    _scrubbing = true;
+    _scrubDecodeStarts = 0;
+    _scrubLoadMore = 0;
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    setShimmerQuiet(true);
+    scrubSignal.value = true;
+  }
+
+  static void endScrub() {
+    if (!_scrubbing) return;
+    _scrubbing = false;
+    // 滞留揭示 / 松手时，跳转期间积下的「滚动暂停」必须一起清掉：
+    // jumpTo 的 ScrollStart 每帧都把窗口推到 800ms 之后，留着它，
+    // 那一屏卡片就算挂回真卡也只会拿到 deferred 占位。
+    _pausedUntil = null;
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    setShimmerQuiet(false);
+    scrubSignal.value = false;
+    perfMark('scrub', data: {
+      'decodeStarts': _scrubDecodeStarts,
+      'loadMore': _scrubLoadMore,
+    });
+    scrollSignal.value++;
+  }
+
+  /// 供 gallery 的展开逻辑打点：拖动期间被拦下的增量载入次数。
+  static void noteScrubLoadMore() => _scrubLoadMore++;
+
+  void clear() {
+    _cache.clear();
+    _pending.clear();
+    _lru.clear();
+    _bytesUsed = 0;
+    _okCount = 0;
+    _failCount = 0;
+    _hitCount = 0;
+    _missCount = 0;
+  }
+
+  /// PRD 2.1 §6.3: a changed or removed file must not keep serving its old
+  /// preview from cache.
+  void invalidate(MediaItem item) {
+    final key = item.cacheKey;
+    final result = _cache.remove(key);
+    if (result != null) _bytesUsed -= result.bytes?.length ?? 0;
+    _lru.remove(key);
+    _pending.remove(key);
+  }
+
+  Future<ThumbResult> request(MediaItem item) {
+    final key = item.cacheKey;
+    final hit = _cache[key];
+    if (hit != null) {
+      _hitCount++;
+      _touch(key);
+      return Future.value(hit);
+    }
+    final pending = _pending[key];
+    if (pending != null) return pending;
+    // 滚动中不做冷解码：返回占位，等在屏的卡片于滚动停止后重新请求。
+    if (scrollPaused) {
+      if (_scrubbing) _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
+      return Future.value(ThumbResult(
+        aspect: item.aspect ?? _defaultAspect(item.kind),
+        color: _hueColor(item),
+        width: item.width,
+        height: item.height,
+        deferred: true,
+      ));
+    }
+    _missCount++;
+
+    final future = _build(item).then((result) {
+      _cache[key] = result;
+      _touch(key);
+      _bytesUsed += result.bytes?.length ?? 0;
+      item.thumbFailed = result.failed;
+      // The dominant colour is part of the classification inputs (PRD §8.2),
+      // so publish it back onto the item once the thumbnail exists.
+      final color = result.color;
+      if (!result.failed && color != null && color.startsWith('#') && color.length == 7) {
+        item.dominant = color;
+      }
+      if (result.failed) {
+        _failCount++;
+      } else {
+        _okCount++;
+      }
+      _trim();
+      return result;
+    }).whenComplete(() {
+      _pending.remove(key);
+    });
+
+    _pending[key] = future;
+    return future;
+  }
+
+  /// 同步取「已经有画面」的缓存字节。
+  ///
+  /// 拖动滚动条时卡片退成轻量块，不能走 [request]（会排队解码、计 miss、
+  /// 抢拖动帧）。但已经解出来的图不该跟着一起消失——用户拉到一个位置，
+  /// 那里本来就有图，就该立刻看见。这里只查表、不计统计、不发请求。
+  Uint8List? peekBytes(MediaItem item) {
+    final hit = _cache[item.cacheKey];
+    final bytes = hit?.bytes;
+    if (bytes == null || bytes.isEmpty) return null;
+    _touch(item.cacheKey);
+    return bytes;
+  }
+
+  void _touch(String key) {
+    _lru.remove(key);
+    _lru.add(key);
+  }
+
+  void _trim() {
+    while (_lru.length > 500 || _bytesUsed > _byteBudget) {
+      if (_lru.isEmpty) break;
+      final key = _lru.removeAt(0);
+      final result = _cache.remove(key);
+      _bytesUsed -= result?.bytes?.length ?? 0;
+    }
+  }
+
+  Future<ThumbResult> _build(MediaItem item) async {
+    // 走哪一档不是看「谁先来」，而是看「这东西有多贵、用户有多需要它」：
+    // 图片/文本这类轻活按屏幕上的可见度跑（visible，2 并发）；
+    // PPT/模型/PDF/视频首帧这类重活一律挪到 bulk（串行 + 40ms 间隔），
+    // 免得几张大图同时解码把内存顶到天花板——闪退多半就出在这里。
+    final tier = _isHeavy(item) ? TaskTier.bulk : TaskTier.visible;
+    return TaskScheduler.instance.run(tier, () async {
+      decodeStarts++;
+      try {
+        switch (item.kind) {
+          case MediaKind.image:
+            return await _imageThumb(item);
+          // 矢量图走 canvas：浏览器的 <img> 认得 svg，Flutter 的编解码器不认。
+          case MediaKind.svg:
+            return await _rasterThumb(item) ?? _noThumb(item);
+          case MediaKind.video:
+            return await _videoThumb(item);
+          case MediaKind.audio:
+            return await _audioThumb(item);
+          case MediaKind.pdf:
+            return await _pdfThumb(item);
+          case MediaKind.model:
+            return await _modelThumb(item);
+          case MediaKind.office:
+            if (kPresentationExts.contains(item.ext)) {
+              return await _deckThumb(item);
+            }
+            if (item.isTextLike) return await _textThumb(item);
+            return _placeholder(item);
+          default:
+            if (item.isTextLike) return await _textThumb(item);
+            return _placeholder(item);
+        }
+      } catch (e) {
+        perfMark('thumbThrow', data: {'n': item.name, 'k': '${item.kind}', 'e': '$e'});
+        return ThumbResult(
+          aspect: _defaultAspect(item.kind),
+          color: _hueColor(item),
+          failed: true,
+        );
+      }
+    });
+  }
+
+  /// 需要单独占一大块内存/一次长同步渲染的类型。
+  static bool _isHeavy(MediaItem item) {
+    switch (item.kind) {
+      case MediaKind.model:
+      case MediaKind.pdf:
+      case MediaKind.video:
+        return true;
+      case MediaKind.office:
+        return kPresentationExts.contains(item.ext);
+      default:
+        return false;
+    }
+  }
+
+  /* ---------------- images ---------------- */
+  /// Cooperative yield between expensive thumbnail stages.
+  ///
+  /// 这里以前等的是 `Priority.idle`：想表达「有动画在跑就先让位」。问题是
+  /// 扫光占位本身就是一个常驻 Ticker，只要一屏里还有没出图的卡片，它就
+  /// 一直在出帧，idle 回调永远排在后面，于是每次 `_breathe()` 都靠 200ms
+  /// 的兜底超时结束——一张图两次，白等 400ms。分段计时显示「解码 250ms」
+  /// 里有一大半是这段空等，而不是解码本身。
+  ///
+  /// 现在改成「让出一轮事件循环」：解码/编码本来就在引擎侧异步线程上，
+  /// 真正的重活不会压在 UI 线程，UI 侧只需要保证不是同步串行地跑完几十张。
+  Future<void> _breathe() {
+    return Future<void>.delayed(Duration.zero);
+  }
+
+  /// 缩略图解码宽度：640，但不放大。
+  ///
+  /// `targetWidth: 640` 对 96×96 的图标、小表情包等于强行放大 6 倍再压回去，
+  /// 白烧内存和时间。索引里有原始宽高，用短边封顶（EXIF 5–8 会宽高互换，
+  /// 短边两头都安全）。
+  int _thumbW(MediaItem item) {
+    final w = item.width, h = item.height;
+    if (w == null || h == null || w <= 0 || h <= 0) return 640;
+    var target = math.min(640, math.min(w, h)).toDouble();
+    // 极端长条（长截图、条漫、聊天记录拼图）：按「宽 640」解出来会得到一张
+    // 640×12000 的画布——实测一张 750×14176 的样张，重编码要 1.57 秒、输出
+    // 7.3MB PNG，单张就吃掉缓存预算的七分之一。这种图在卡片里永远只露一条，
+    // 所以改按面积封顶：长宽比超过 4 时，把总像素压到 0.7MP 以内。
+    final longEdge = math.max(w, h).toDouble();
+    final shortEdge = math.min(w, h).toDouble();
+    if (longEdge / shortEdge > 4) {
+      const maxPixels = 700000.0;
+      final scale = math.sqrt(maxPixels / (w * h));
+      target = math.min(target, math.max(16.0, w * scale));
+    }
+    return target.round().clamp(16, 640);
+  }
+
+  Future<ThumbResult> _imageThumb(MediaItem item) async {
+    // ICO 是容器格式（一个文件里塞多张 BMP/PNG），`ui.instantiateImageCodec`
+    // 不认它，硬走下面的解码只会抛错；浏览器却能画。交给栅格化后端。
+    if (item.ext == 'ico') {
+      final raster = await _rasterThumb(item);
+      if (raster != null) return raster;
+    }
+    final bytes = await _bytesOf(item);
+    _sniff(item, bytes);
+    // 分段计时（仅 MEDIARY_TRACE=1）：慢在「读盘 / 解码 / 像素分析 / 重编码」
+    // 的哪一段，直接决定该改哪里——这一行就是判据，不靠猜。
+    final sw = traceEnabled ? (Stopwatch()..start()) : null;
+    final tRead = sw?.elapsedMilliseconds ?? 0;
+    // 方向不用管：解码链（Skia/Impeller）已经按 EXIF 摆正。这里再转一次就是
+    // 多转 90°，样张上表现为「转了 180°」。见 imps/orient.dart 的说明。
+
+    final probe = await probeImage(bytes, mime: item.mime);
+    if (probe != null) {
+      item.width = probe.width;
+      item.height = probe.height;
+      // 小图直接拿原文件当缩略图：不再解码 → 重编码成 640px PNG。
+      // 字节小 + 像素不大，是“能直接当缩略图”的两个前提，缺一个都可能
+      // 让一张 300 KB 的长边 6000px 照片变成一块内存炸弹。
+      if (_canUseOriginal(item, bytes, probe)) {
+        final result = _directThumb(item, bytes, probe);
+        if (result != null) return result;
+      }
+    }
+
+    await _breathe();
+
+    // One decode serves three jobs: the thumbnail bitmap, the dominant colour
+    // and the subject-analysis probe (box-downscaled from the same pixels).
+    // The old second full decode of the source was the dominant per-card cost.
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: _thumbW(item));
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    final tDecode = sw?.elapsedMilliseconds ?? 0;
+    final aspect = image.height / image.width;
+    final thumbWidth = image.width;
+    final thumbHeight = image.height;
+
+    String? dominant;
+    final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (raw != null) {
+      final pixels = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      dominant = _dominantPixels(pixels);
+      // Subject analysis on a downscaled view: find where the detail
+      // concentrates so cropped thumbnails keep the subject instead of the
+      // exact centre.
+      try {
+        final (down, pw, ph) = _downscaleRgba(pixels, thumbWidth, thumbHeight, 96);
+        final (fx, fy) = focalPoint(down, pw, ph);
+        item.focalX = fx;
+        item.focalY = fy;
+        final score = scoreFrame(down, pw, ph);
+        item.coverNote = score.reasons;
+      } catch (_) {
+        // Analysis is optional; the plain thumbnail is still valid without it.
+      }
+    }
+    final tAnalyze = sw?.elapsedMilliseconds ?? 0;
+
+    await _breathe();
+
+    final out = await image.toByteData(format: ui.ImageByteFormat.png);
+    final tEncode = sw?.elapsedMilliseconds ?? 0;
+    if (sw != null) {
+      traceLog(
+        'THUMB ${item.ext} read=$tRead decode=${tDecode - tRead}'
+        ' analyze=${tAnalyze - tDecode} encode=${tEncode - tAnalyze}'
+        ' out=${out?.lengthInBytes ?? 0}B px=${item.width}x${item.height}',
+      );
+    }
+    image.dispose();
+    codec.dispose();
+    if (out == null) throw StateError('encode failed');
+
+    return ThumbResult(
+      bytes: out.buffer.asUint8List(out.offsetInBytes, out.lengthInBytes),
+      aspect: aspect,
+      color: dominant,
+      width: item.width ?? thumbWidth,
+      height: item.height ?? thumbHeight,
+    );
+  }
+
+  /// 借平台把「Flutter 编不出来、但平台认得」的图（svg / ico）画成位图。
+  ///
+  /// 覆盖两类文件：
+  ///   * `.svg` —— 矢量，`ui.instantiateImageCodec` 完全不支持；
+  ///   * `.ico` —— 容器格式（内部是一堆 BMP/PNG），同样解不了。
+  ///
+  /// 平台后端把它们栅格化成一张普通 PNG，后续卡片、缓存、主色采样全部按位图走。
+  ///
+  /// 返回 null 表示这条路走不通（文件读不到、图裂、桌面端暂无后端），
+  /// 由调用方决定是回退到别的路径还是直接给出占位。
+  Future<ThumbResult?> _rasterThumb(MediaItem item) async {
+    final bytes = await _bytesOf(item);
+    if (bytes.isEmpty) {
+      perfMark('thumbNull', data: {'stage': 'empty', 'n': item.name});
+      return null;
+    }
+    _sniff(item, bytes);
+
+    final r = await rasterizeImage(bytes, mime: item.mime, vector: item.kind == MediaKind.svg);
+    if (r == null) {
+      perfMark('thumbNull', data: {'stage': 'raster', 'n': item.name});
+      return null;
+    }
+
+    // 主色 / 构图重心：小采样图上算，失败就算了，不影响缩略图本身。
+    String? dominant;
+    final sample = r.sample;
+    if (sample != null && sample.isNotEmpty) {
+      try {
+        dominant = _dominantPixels(sample);
+        final (fx, fy) = focalPoint(sample, r.sampleW, r.sampleH);
+        item.focalX = fx;
+        item.focalY = fy;
+        item.coverNote = scoreFrame(sample, r.sampleW, r.sampleH).reasons;
+      } catch (_) {
+        // 采样是可选增益。
+      }
+    }
+
+    item.width = r.width;
+    item.height = r.height;
+    // svg/ico 常常是图标：横竖一比一的东西在瀑布流里会被拉成怪比例，
+    // 这里保留真实比例，卡片自己决定裁切。
+    return ThumbResult(
+      bytes: r.png,
+      aspect: r.height / r.width,
+      color: dominant ?? _hueColor(item),
+      width: r.width,
+      height: r.height,
+    );
+  }
+
+  /// 拿不到真图时的收尾结果。关键在 `failed: true`：卡片据此停止转圈，
+  /// 显示底色和扩展名，而不是让人对着一个永远转的圈等。
+  ThumbResult _noThumb(MediaItem item) => ThumbResult(
+        aspect: _defaultAspect(item.kind),
+        color: _hueColor(item),
+        failed: true,
+      );
+
+  /// 原图直用的门槛：字节不算大、像素有上限、并且是解码器直接认的位图格式。
+  ///
+  /// 这条路径以前卡在 320KB / 1600px，等于把绝大多数照片和截图都推去走
+  /// 「整张解码 → 重编码成 PNG」。实测那一步在 1280×720 的样张上要
+  /// 解码 ~250ms + 编码 ~250ms（还是两张并发的墙钟时间），整屏 40 张卡片
+  /// 要 10 秒以上才出图——首屏一片扫光就是这么来的。
+  ///
+  /// 原来的门槛是 3MB / 8192px。实测这套门槛在 Impeller(OpenGLES) 上会
+  /// 直接要命：日志里连着出现 `direct=1752358B px=1080x1532`、
+  /// `direct=2010165B px=750x5145`（一张长截图）之后进程以
+  /// `0xC0000409`（STATUS_STACK_BUFFER_OVERRUN，即 fail-fast abort）退出，
+  /// stderr 里有 `Impeller validation: The texture descriptor is invalid.
+  /// The size 32x0 must be nonempty`。也就是说：把一张 2MP 以上、或长宽比
+  /// 极端的原图整幅交给 `Image.memory` 去缩，Impeller 会在建纹理那一步
+  /// 算出退化尺寸然后 abort —— 这不是「掉帧」，是退出。
+  ///
+  /// 现在的门槛同时看三件事：字节 ≤ 1.2MB、长边 ≤ 1600、总像素 ≤ 2.2MP。
+  /// 超出的一律走「解码一次 → 缩到 640 宽 → 存小 PNG」的老路径（在
+  /// worker isolate 上做，不碰 UI 线程）。代价是首屏出图慢一点点，
+  /// 换来的是不再闪退、以及每帧要上传的纹理字节数掉一大截。
+  /// 实测：门槛收紧到「1.2MB / 1600px / 2.2MP」之后，滚动帧 p50 从 4.6ms
+  /// 涨到 9–16ms —— 因为大量照片被推去走「解码 + 重编码」，worker isolate
+  /// 把 CPU 吃满，UI isolate 反而被饿到出现 110–190ms 的帧外等待。
+  /// 所以门槛只拦真正危险的那一类：**极端长图**（长边/短边 > 4，例如
+  /// 750×5145 的长截图）和超大像素，其余照旧直用原图字节——那条路不解码、
+  /// 不重编码，CPU 侧最省。
+  static const int kDirectThumbMaxBytes = 1600 * 1024;
+  static const int kDirectThumbMaxEdge = 1600;
+  static const int kDirectThumbMaxPixels = 2400000;
+  static const Set<String> _directExts = {'jpg', 'jpeg', 'jfif', 'png', 'webp', 'bmp', 'gif'};
+
+  int _directCount = 0;
+  int get directCount => _directCount;
+
+  bool _canUseOriginal(MediaItem item, Uint8List bytes, ImageProbe probe) {
+    if (!_directExts.contains(item.ext)) return false;
+    if (bytes.length > kDirectThumbMaxBytes) return false;
+    final w = probe.width, h = probe.height;
+    if (w <= 0 || h <= 0) return false;
+    if (w > kDirectThumbMaxEdge || h > kDirectThumbMaxEdge) return false;
+    if (w * h > kDirectThumbMaxPixels) return false;
+    // 长图（长边 / 短边 > 4）：卡片里永远只露一条，整幅进纹理既浪费又有
+    // 上面那种退化尺寸的风险，交给缩略图路径按面积封顶。
+    final long = math.max(w, h), short = math.min(w, h);
+    if (long / short > 4) return false;
+    return true;
+  }
+
+  /// 不重编码，直接返回原字节；主色和构图重心用探针带回来的采样图算。
+  ThumbResult? _directThumb(MediaItem item, Uint8List bytes, ImageProbe probe) {
+    final w = probe.width, h = probe.height;
+    if (w <= 0 || h <= 0) return null;
+    String? dominant;
+    final sample = probe.sample;
+    if (sample != null && sample.isNotEmpty) {
+      try {
+        dominant = _dominantPixels(sample);
+        final (fx, fy) = focalPoint(sample, probe.sampleW, probe.sampleH);
+        item.focalX = fx;
+        item.focalY = fy;
+        item.coverNote = scoreFrame(sample, probe.sampleW, probe.sampleH).reasons;
+      } catch (_) {
+        // 采样失败不影响显示，只是少一个主色和重心。
+      }
+    }
+    _directCount++;
+    if (traceEnabled) {
+      traceLog('THUMB ${item.ext} direct=${bytes.length}B px=${w}x$h');
+    }
+    return ThumbResult(
+      bytes: bytes,
+      aspect: h / w,
+      color: dominant,
+      width: w,
+      height: h,
+      direct: true,
+    );
+  }
+
+  /// Box-average downscale of an RGBA buffer to [targetW] wide. Cheap and
+  /// deterministic, and good enough for the 96px analysis probe.
+  (Uint8List, int, int) _downscaleRgba(Uint8List src, int w, int h, int targetW) {
+    if (w <= targetW || w <= 0 || h <= 0) return (src, w, h);
+    final tw = targetW;
+    final th = math.max(1, (h * targetW / w).round());
+    final out = Uint8List(tw * th * 4);
+    for (var y = 0; y < th; y++) {
+      final y0 = y * h ~/ th;
+      final y1 = math.max(y0 + 1, (y + 1) * h ~/ th);
+      for (var x = 0; x < tw; x++) {
+        final x0 = x * w ~/ tw;
+        final x1 = math.max(x0 + 1, (x + 1) * w ~/ tw);
+        int r = 0, g = 0, b = 0, a = 0, n = 0;
+        for (var yy = y0; yy < y1; yy++) {
+          for (var xx = x0; xx < x1; xx++) {
+            final i = (yy * w + xx) * 4;
+            r += src[i];
+            g += src[i + 1];
+            b += src[i + 2];
+            a += src[i + 3];
+            n++;
+          }
+        }
+        final o = (y * tw + x) * 4;
+        out[o] = r ~/ n;
+        out[o + 1] = g ~/ n;
+        out[o + 2] = b ~/ n;
+        out[o + 3] = a ~/ n;
+      }
+    }
+    return (out, tw, th);
+  }
+
+  /// Average colour of an RGBA buffer, sampled on a coarse stride so a 640px
+  /// thumb costs the same as the old 96px probe.
+  String? _dominantPixels(Uint8List pixels) {
+    try {
+      final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
+      int r = 0, g = 0, b = 0, n = 0;
+      for (var i = 0; i + 3 < pixels.length; i += step) {
+        if (pixels[i + 3] < 40) continue;
+        r += pixels[i];
+        g += pixels[i + 1];
+        b += pixels[i + 2];
+        n++;
+      }
+      if (n == 0) return null;
+      final rr = (r / n).round(), gg = (g / n).round(), bb = (b / n).round();
+      return _hex(rr, gg, bb);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* ---------------- video ---------------- */
+  Future<ThumbResult> _videoThumb(MediaItem item) async {
+    // 本机有真实路径时直接交给文件取帧器：桌面端每次取帧是一次 ffmpeg 调用，
+    // 走 `fileUrl` → HTTP → 再解析回路径没有意义（还会被 Range 层叠一层）。
+    final abs = item.absPath;
+    final url = abs == null ? _sourceUrl(item) : null;
+    final sampler = abs != null
+        ? await openVideoPath(abs)
+        : (url == null ? null : await openVideo(url));
+    // 两边都给不出取帧器（比如机器上没有 ffmpeg）：给失败占位，不转圈。
+    if (sampler == null) {
+      if (traceEnabled) traceLog('THUMB video ${item.ext} no-sampler abs=${abs != null}');
+      return ThumbResult(
+        aspect: _defaultAspect(item.kind),
+        color: _hueColor(item),
+        failed: true,
+      );
+    }
+    final sw = Stopwatch()..start();
+    try {
+      final w = sampler.width;
+      final h = sampler.height;
+      if (w == 0 || h == 0) throw StateError('no video size');
+      final aspect = h / w;
+      final duration = sampler.duration;
+      item.duration = duration;
+      item.width = w;
+      item.height = h;
+
+      // Cover selection: instead of blindly grabbing 8% of the timeline,
+      // either let the sampler pick a representative frame itself (desktop
+      // ffmpeg, one process total) or sample several candidate moments and
+      // keep the one that reads best as a still image.
+      double chosen;
+      if (sampler.picksOwnCover) {
+        // 取帧器自己挑代表帧（桌面 ffmpeg）：不逐个时刻取帧，只起一次进程。
+        chosen = -1;
+        item.coverNote = 'auto · thumbnail';
+      } else {
+        final candidates =
+            videoCandidateTimes(duration, maxSamples: sampler.analysisSamples);
+        final scores = <CoverScore>[];
+        final grabbed = <double>[];
+        for (final t in candidates) {
+          final pixels = await sampler.frameRgba(t, kAnalysisSize);
+          if (pixels == null) continue;
+          scores.add(scoreFrame(pixels, kAnalysisSize, kAnalysisSize));
+          grabbed.add(t);
+        }
+
+        if (scores.isEmpty) {
+          // Decode path refused every candidate: fall back to the old heuristic
+          // so the file still gets a thumbnail instead of failing outright.
+          chosen = duration.isFinite && duration > 0
+              ? math.min(math.max(duration * 0.08, 0.2), 3.0)
+              : 0.2;
+        } else {
+          final best = pickBest(scores);
+          chosen = grabbed[best];
+          item.coverNote = '${chosen.toStringAsFixed(1)}s · ${scores[best].reasons}';
+        }
+      }
+
+      final thumbW = 640;
+      final thumbH = (thumbW * aspect).round().clamp(120, 1200);
+      final bytes = await sampler.coverJpeg(chosen, thumbW, thumbH);
+      if (bytes == null) throw StateError('cover encode failed');
+      if (traceEnabled) {
+        traceLog('THUMB video ${item.ext} ${sw.elapsedMilliseconds}ms'
+            ' mode=${sampler.picksOwnCover ? 'auto' : 'score'}'
+            ' t=${chosen < 0 ? 'auto' : chosen.toStringAsFixed(2)}'
+            ' out=${bytes.length}B ${w}x$h dur=${duration.toStringAsFixed(2)}');
+      }
+      return ThumbResult(
+        bytes: bytes,
+        aspect: aspect,
+        duration: duration.isFinite ? duration : null,
+        width: w,
+        height: h,
+        color: '#1b2028',
+      );
+    } finally {
+      await sampler.dispose();
+    }
+  }
+
+  /* ---------------- audio ---------------- */
+  Future<ThumbResult> _audioThumb(MediaItem item) async {
+    // 时长优先取索引给的值；索引没有时再问平台后端（桌面返回 null）。
+    var duration = item.duration;
+    if (duration == null || !duration.isFinite || duration <= 0) {
+      final url = _sourceUrl(item);
+      final probed = url == null ? null : await audioDurationOf(url);
+      if (probed != null && probed.isFinite && probed > 0) {
+        duration = probed;
+        item.duration = probed;
+      } else {
+        duration = null;
+      }
+    }
+
+    // 真实包络 + 试听选段。索引侧带了包络就直接用；没有时再由平台后端解码
+    // （桌面返回 null）。解码有体积上限，避免无损大文件卡住列表；
+    // 两边都拿不到就只显示时长，不伪造波形。
+    await _analyseAudio(item, duration);
+
+    return ThumbResult(aspect: 1.0, duration: duration, color: _hueColor(item));
+  }
+
+  /// 把包络交给试听算法选出最能代表这个文件的片段。
+  ///
+  /// 波形来源：索引 v7 的 32 段包络（`item.audio?.bars`）优先；否则由平台后端
+  /// 解码出原始采样再压成包络。两者都没有时只保留时长。
+  Future<void> _analyseAudio(MediaItem item, double? duration) async {
+    List<double> peaks = item.audio?.bars ?? const [];
+
+    if (peaks.isEmpty) {
+      final d = duration;
+      if (d == null || !d.isFinite || d <= 0) return;
+      if (item.size > 60 * 1024 * 1024) return; // decode budget
+      try {
+        final bytes = await _bytesOf(item);
+        final samples = await audioSamples(bytes);
+        if (samples == null || samples.isEmpty) return;
+        peaks = envelopeFromSamples(samples, 96);
+      } catch (_) {
+        // 不支持的编码 / 解码失败：只显示时长的卡片仍然有效。
+        return;
+      }
+    }
+
+    if (peaks.isEmpty) return;
+    item.peaks = peaks;
+
+    final d = duration;
+    if (d == null || !d.isFinite || d <= 0) return;
+    final pick = pickAudition(peaks, d);
+    item.auditionStart = pick.startSeconds;
+    item.auditionEnd = pick.endSeconds;
+    item.auditionNote = pick.reason;
+  }
+
+  /* ---------------- text / pdf content thumbs ---------------- */
+
+  /// A page rendered from `srcdoc` has no directory of its own, so relative
+  /// stylesheets and pictures would 404 and the "rendered result" would be an
+  /// unstyled white sheet. Pull the sibling assets in and inline them, so the
+  /// card shows the page as it actually looks.
+  Future<String> _inlineHtmlAssets(MediaItem item, String html) async {
+    final base = item.absPath;
+    if (base == null) return html;
+    final sep = base.contains('\\') ? '\\' : '/';
+    final dir = base.substring(0, base.lastIndexOf(sep));
+
+    String resolve(String href) {
+      var rel = href.replaceAll('/', sep);
+      var parts = dir.split(sep);
+      for (final seg in rel.split(sep)) {
+        if (seg.isEmpty || seg == '.') continue;
+        if (seg == '..') {
+          if (parts.isNotEmpty) parts.removeLast();
+        } else {
+          parts.add(seg);
+        }
+      }
+      return parts.join(sep);
+    }
+
+    bool local(String href) =>
+        href.isNotEmpty &&
+        !href.startsWith('#') &&
+        !href.contains(':') &&
+        !href.startsWith('//');
+
+    var out = html;
+
+    // Stylesheets: <link rel="stylesheet" href="...">
+    final links = RegExp(
+      r'<link\b[^>]*>',
+      caseSensitive: false,
+    ).allMatches(html).take(24).toList();
+    var sheets = 0;
+    for (final m in links) {
+      if (sheets >= 8) break;
+      final tag = m.group(0)!;
+      if (!RegExp(r'rel\s*=\s*"?stylesheet', caseSensitive: false).hasMatch(tag)) {
+        continue;
+      }
+      final href = RegExp(r'href\s*=\s*"([^"]+)"', caseSensitive: false)
+          .firstMatch(tag)
+          ?.group(1);
+      if (href == null || !local(href)) continue;
+      try {
+        // Range-capped read: oversized sheets are skipped without being pulled.
+        final bytes = await LocalService.readBytes(resolve(href), maxBytes: 512001);
+        if (bytes == null || bytes.length > 512000) continue;
+        final css = utf8.decode(bytes, allowMalformed: true);
+        out = out.replaceFirst(tag, '<style>\n$css\n</style>');
+        sheets++;
+      } catch (_) {}
+    }
+
+    // Pictures: <img src="..."> become data URLs.
+    final imgs = RegExp(r'<img\b[^>]*>', caseSensitive: false)
+        .allMatches(out)
+        .take(24)
+        .toList();
+    var pics = 0;
+    for (final m in imgs) {
+      if (pics >= 12) break;
+      final tag = m.group(0)!;
+      final src = RegExp(r'src\s*=\s*"([^"]+)"', caseSensitive: false)
+          .firstMatch(tag)
+          ?.group(1);
+      if (src == null || !local(src)) continue;
+      try {
+        // Range-capped read: oversized pictures are skipped without being pulled.
+        final bytes = await LocalService.readBytes(resolve(src), maxBytes: 256001);
+        if (bytes == null || bytes.length > 256000) continue;
+        final ext = extOf(src);
+        final mime = switch (ext) {
+          'png' => 'image/png',
+          'gif' => 'image/gif',
+          'webp' => 'image/webp',
+          'svg' => 'image/svg+xml',
+          _ => 'image/jpeg',
+        };
+        out = out.replaceFirst(tag, tag.replaceFirst(src, 'data:$mime;base64,${base64Encode(bytes)}'));
+        pics++;
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// Fetch file bytes. [maxBytes] caps the transfer for callers that only read
+  /// a prefix (text previews, signature sniffing), so a 500 MB log never
+  /// floods the network stack or the JS heap on its way to a thumbnail.
+  Future<Uint8List> _bytesOf(MediaItem item, {int? maxBytes}) async {
+    if (item.demoBytes != null) {
+      final bytes = item.demoBytes!;
+      return maxBytes != null && bytes.length > maxBytes
+          ? Uint8List.sublistView(bytes, 0, maxBytes)
+          : bytes;
+    }
+    if (item.file != null) return item.file!.readBytes();
+    if (item.absPath != null) {
+      final bytes = await LocalService.readBytes(item.absPath!, maxBytes: maxBytes);
+      if (bytes == null) throw StateError('local service unavailable');
+      return bytes;
+    }
+    throw StateError('no bytes');
+  }
+
+  /// One place that decides where a media element should read from:
+  /// local service (desktop), browser File handle (picker), or demo asset.
+  ///
+  /// 桌面端 `objectUrlFor` 返回 null；视频/音频在桌面本来就走降级，拿不到
+  /// URL 直接返回 null，不抛异常。
+  String? _sourceUrl(MediaItem item) {
+    if (item.absPath != null) return LocalService.fileUrl(item.absPath!);
+    if (item.file != null) return null;
+    if (item.demoBytes != null) return objectUrlFor(item.demoBytes!, item.mime);
+    return null;
+  }
+
+  void _sniff(MediaItem item, Uint8List bytes) {
+    if (item.signature != null && bytes.length > 64) return;
+    final sig = sniffSignature(bytes);
+    if (sig != null) {
+      item.signature = sig;
+      item.mismatch = mismatchNote(item.ext, sig);
+    }
+  }
+
+  Future<ThumbResult> _textThumb(MediaItem item) async {
+    // Only the head of the file feeds the preview (we show ≤120k chars), so a
+    // capped range read keeps giant logs from stalling the grid.
+    final bytes = await _bytesOf(item, maxBytes: 512 * 1024);
+    _sniff(item, bytes);
+    await _breathe();
+    var text = utf8.decode(bytes, allowMalformed: true);
+    if (text.length > 120000) text = text.substring(0, 120000);
+    final split = const LineSplitter().convert(text);
+    item.lineCount = split.length;
+    item.language = languageOf(item.ext);
+    final head = split.take(16).map((l) => l.length > 90 ? '${l.substring(0, 90)}…' : l).join('\n').trim();
+    item.textPeek = head.isEmpty ? null : head;
+    if (item.kind == MediaKind.html) {
+      // Judge displayability from real markup, not from the extension.
+      final before = item.htmlDisplayable;
+      item.htmlDisplayable = htmlLooksDisplayable(
+        text.length > 20000 ? text.substring(0, 20000) : text,
+      );
+      // A displayable page belongs to the visual centre, so keep the markup
+      // needed to actually render it inside the card.
+      item.htmlPreview = item.htmlDisplayable == true && text.length <= 600000
+          ? await _inlineHtmlAssets(item, text)
+          : null;
+      if (before != item.htmlDisplayable) markDerivedChanged();
+    }
+    return ThumbResult(
+      aspect: _defaultAspect(item.kind),
+      color: _hueColor(item),
+      width: 640,
+      height: (640 * _defaultAspect(item.kind)).round(),
+    );
+  }
+
+  Future<ThumbResult> _pdfThumb(MediaItem item) async {
+    final bytes = await _bytesOf(item);
+    _sniff(item, bytes);
+    try {
+      final r = await renderPdfPage(bytes);
+      if (r == null) throw StateError('pdf renderer unavailable');
+      return ThumbResult(
+        bytes: r.png,
+        aspect: r.height <= 0 ? 1.32 : (r.height / r.width).toDouble(),
+        color: '#1b2028',
+        width: r.width.toInt(),
+        height: r.height.toInt(),
+      );
+    } catch (_) {
+      item.thumbFailed = true;
+      return ThumbResult(aspect: _defaultAspect(item.kind), color: _hueColor(item), failed: true);
+    }
+  }
+
+  /* ---------------- helpers ---------------- */
+
+  double _defaultAspect(MediaKind kind) => switch (kind) {
+        MediaKind.image => 0.72,
+        MediaKind.svg => 0.8,
+        MediaKind.video => 0.5625,
+        MediaKind.audio => 1.0,
+        MediaKind.pdf => 1.32,
+        MediaKind.markdown || MediaKind.text || MediaKind.code || MediaKind.html => 0.74,
+        _ => 0.7,
+      };
+
+  ThumbResult _placeholder(MediaItem item) => ThumbResult(
+        aspect: _defaultAspect(item.kind),
+        color: _hueColor(item),
+      );
+
+  /* ---------------- presentation decks ---------------- */
+  /// Decks belong to the visual centre, so they need a real first-slide image.
+  /// We do not render slides; instead we read the preview the authoring tool
+  /// already embedded in the package. When there is none, we fall back to a
+  /// placeholder rather than pretending to show the deck.
+  Future<ThumbResult> _deckThumb(MediaItem item) async {
+    if (item.size > 96 * 1024 * 1024) return _placeholder(item);
+    final bytes = await _bytesOf(item);
+    _sniff(item, bytes);
+
+    final entry = zipFind(bytes, kOfficePreviewNames);
+    if (entry == null) return _placeholder(item);
+
+    Uint8List? raw;
+    if (entry.isStored) {
+      raw = entry.data;
+    } else if (entry.isDeflated) {
+      raw = await inflateRaw(entry.data);
+    }
+    if (raw == null || !isDecodableImage(raw)) return _placeholder(item);
+
+    final codec = await ui.instantiateImageCodec(raw);
+    final frame = await codec.getNextFrame();
+    final w = frame.image.width, h = frame.image.height;
+    frame.image.dispose();
+    codec.dispose();
+    if (w <= 0 || h <= 0) return _placeholder(item);
+
+    item.deckPreview = true;
+    return ThumbResult(
+      bytes: raw,
+      aspect: w / h,
+      width: w,
+      height: h,
+      color: _hueColor(item),
+    );
+  }
+
+  /* ---------------- 3D models ---------------- */
+  /// 3D files are visual, so they must produce a real picture. We read the mesh
+  /// and rasterise a three-quarter view ourselves — no WebGL context per card,
+  /// which is what would make a grid of models unusable.
+  Future<ThumbResult> _modelThumb(MediaItem item) async {
+    // A thumbnail is not worth decoding a huge scene for.
+    if (item.size > 64 * 1024 * 1024) return _placeholder(item);
+    final bytes = await _bytesOf(item);
+    _sniff(item, bytes);
+    await _breathe();
+    final mesh = readMesh(item.ext, bytes);
+    if (mesh == null || mesh.isEmpty) return _placeholder(item);
+
+    const size = 448;
+    // Chunked rasterisation: the software z-buffer is the heaviest CPU job in
+    // the pipeline, so it yields between triangle batches instead of freezing
+    // interaction for the whole render.
+    final rgba = await renderMeshRgbaChunked(mesh, size, size, pause: _breathe);
+    if (meshCoverage(rgba) < 0.004) return _placeholder(item);
+
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      rgba,
+      size,
+      size,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    final image = await completer.future;
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    if (data == null) return _placeholder(item);
+
+    item.meshTriangles = mesh.triangleCount;
+    return ThumbResult(
+      bytes: data.buffer.asUint8List(),
+      aspect: 1.0,
+      width: size,
+      height: size,
+      color: _hueColor(item),
+    );
+  }
+
+  String _hueColor(MediaItem item) {
+    final h = hueOf(item.name + item.ext);
+    final hsl = HSLColor.fromAHSL(1, h, 0.22, 0.17).toColor();
+    return _hex((hsl.r * 255).round(), (hsl.g * 255).round(), (hsl.b * 255).round());
+  }
+
+  String _hex(int r, int g, int b) =>
+      '#${r.toRadixString(16).padLeft(2, '0')}${g.toRadixString(16).padLeft(2, '0')}${b.toRadixString(16).padLeft(2, '0')}';
+}

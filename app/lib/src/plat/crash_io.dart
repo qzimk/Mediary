@@ -1,0 +1,91 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+
+/// 崩溃日志固定的落点。项目目录里方便直接看；目录不在就退到临时目录。
+File _logFile(String name) {
+  const root = r'%USERPROFILE%\Desktop\Mediary';
+  try {
+    if (Directory(root).existsSync()) {
+      return File('$root\\$name');
+    }
+  } catch (_) {}
+  return File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
+}
+
+const int _maxBytes = 512 * 1024;
+
+void _append(String file, String line) {
+  try {
+    final f = _logFile(file);
+    if (f.existsSync() && f.lengthSync() > _maxBytes) {
+      // 只保留最近的一段：超过 512 KB 就重开，别让日志自己长成问题。
+      f.writeAsStringSync('', flush: true);
+    }
+    f.writeAsStringSync(
+      '${DateTime.now().toIso8601String()}  $line\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } catch (_) {
+    // 取证失败绝不能影响界面。
+  }
+}
+
+/// 记一条异常。[where] 只是给人看的来源标记（frame / async / zone）。
+void crashLog(String where, Object error, [StackTrace? stack]) {
+  final buf = StringBuffer('[$where] $error');
+  if (stack != null) {
+    final lines = stack.toString().trimRight().split('\n');
+    // 栈只留前 12 帧：够定位，又不至于把日志写成小说。
+    buf.write('\n${lines.take(12).join('\n')}');
+  }
+  _append('_crash.log', buf.toString());
+}
+
+/// 当前进程的内存读数 + 图片缓存占用。
+String memoryLine() {
+  var rss = -1;
+  try {
+    rss = ProcessInfo.currentRss;
+  } catch (_) {}
+  var cacheBytes = -1;
+  var cacheEntries = -1;
+  try {
+    final cache = PaintingBinding.instance.imageCache;
+    cacheBytes = cache.currentSizeBytes;
+    cacheEntries = cache.currentSize;
+  } catch (_) {}
+  final mb = (int v) => v < 0 ? '?' : (v / (1024 * 1024)).toStringAsFixed(1);
+  return 'MEM rss=${mb(rss)}MB imgCache=${mb(cacheBytes)}MB/$cacheEntries';
+}
+
+/// 装好异常拦截 + 内存采样。启动时调一次。
+void installCrashHandlers() {
+  try {
+    _append('_crash.log', 'BOOT pid=$pid ${Platform.operatingSystem} ${Platform.resolvedExecutable}');
+    _append('_crash.log', memoryLine());
+  } catch (_) {}
+
+  final prev = FlutterError.onError;
+  FlutterError.onError = (FlutterErrorDetails details) {
+    crashLog('frame', details.exception, details.stack);
+    prev?.call(details);
+  };
+
+  // 未捕获的异步错误：记下来但别让进程就这么走掉——看图软件不该因为一张
+  // 怪图解码失败就整个退出。
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    crashLog('async', error, stack);
+    return true;
+  };
+}
+
+/// 每 20 秒写一行内存。硬件 OOM 时 Dart 层来不及说话，这行就是最后线索。
+Timer? installMemoryWatch() {
+  return Timer.periodic(const Duration(seconds: 20), (_) {
+    _append('_crash.log', memoryLine());
+  });
+}

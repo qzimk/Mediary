@@ -1,0 +1,458 @@
+/// Shell：三栏骨架、键盘与滚轮闸门
+///
+/// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
+part of '../../main.dart';
+
+class Shell extends StatefulWidget {
+  const Shell({super.key, required this.lib, required this.thumbs});
+  final Library lib;
+  final ThumbEngine thumbs;
+
+  /// 取证钩子：见 [_ShellState.initState]。
+  static void Function()? debugOpenFirstVideo;
+
+  /// 全量回归用：按类型打开第一条预览（image / audio / pdf / html / doc）。
+  static void Function(String kind)? debugOpenFirstKind;
+
+  /// 全量回归用：展开侧栏（默认是窄图标条，截图看不到「设备」区的盘符文字）。
+  static void Function()? debugExpandSidebar;
+
+  /// 全量回归用：关掉预览（预览是模态层，不关掉后面的 page= 切页看不到）。
+  static void Function()? debugClosePreview;
+
+  @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  final FocusNode _rootFocus = FocusNode();
+
+  /// 信息面板现在是一个**常驻可收起的右侧栏**（占位挤压内容），不再是浮层：
+  /// 展开时点文件就把详情送进来，收起后点文件只改选中态，不会自己弹出来。
+  bool _showInspector = false;
+  /// 面板宽度：固定，不跟窗口做比例，图库那一侧自己会重排。
+  static const double _inspectorW = 312;
+  /// 侧栏双形态：展开（236）/ 折叠（64，只剩图标）。
+  bool _sidebarCollapsed = false;
+  /// 预览的开关与翻页只改这个 notifier。
+  ///
+  /// 以前是 `setState(_previewOpen = ...)`：关一次蒙板要把整个 shell（侧栏、
+  /// 工具栏、整面图库）重建一遍，翻一张图也要。现在预览层自己订阅这一个值，
+  /// 开关/翻页时图库那棵树完全不动——关闭不再"卡一下"，左右翻页也不再连带
+  /// 重建几千个卡片 widget。
+  final ValueNotifier<PreviewSession?> _preview = ValueNotifier<PreviewSession?>(null);
+  bool get _previewOpen => _preview.value != null;
+
+  String? _toast;
+  Timer? _toastTimer;
+  Timer? _offerTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // 取证通道：外部写一行 `openvideo` 就能把预览打到第一条视频上，
+    // 不必注入鼠标点击（PostMessage 点击在本机坐标漂移，点不准卡片）。
+    if (traceEnabled) {
+      void openFirst(bool Function(MediaItem) test, String tag) {
+        final list = widget.lib.filteredForSelection();
+        for (var i = 0; i < list.length; i++) {
+          if (test(list[i])) {
+            _openPreview(list[i]);
+            traceLog('DBG open $tag ${list[i].name} idx=$i of ${list.length}');
+            return;
+          }
+        }
+        traceLog('DBG open $tag: none in ${list.length} items');
+      }
+
+      Shell.debugOpenFirstVideo = () => openFirst((i) => i.kind == MediaKind.video, 'video');
+      // 全量回归要能从外面把每一类预览都打开一次：图片 / 音频 / PDF / HTML。
+      Shell.debugOpenFirstKind = (kind) {
+        switch (kind) {
+          case 'image':
+            openFirst((i) => i.kind == MediaKind.image, 'image');
+          case 'audio':
+            openFirst((i) => i.kind == MediaKind.audio, 'audio');
+          case 'pdf':
+            openFirst((i) => i.kind == MediaKind.pdf, 'pdf');
+          case 'html':
+            openFirst((i) => i.kind == MediaKind.html, 'html');
+          case 'doc':
+            openFirst((i) => i.kind == MediaKind.text || i.kind == MediaKind.markdown || i.kind == MediaKind.code, 'doc');
+          default:
+            traceLog('DBG open kind=$kind unknown');
+        }
+      };
+      Shell.debugExpandSidebar = () {
+        if (_sidebarCollapsed) setState(() => _sidebarCollapsed = false);
+        traceLog('DBG sidebar expanded');
+      };
+      Shell.debugClosePreview = () {
+        _closePreview();
+        traceLog('DBG preview closed');
+      };
+    }
+    // 侧栏形态是个跨会话的偏好：折叠过一次的人通常想一直折叠。
+    // v2：默认改成窄条（Pixtale 那种只剩图标的一条）。默认值变了就得换键，
+    // 否则老存档里的 'expanded' 会把它顶回去，用户以为没改。
+    final saved = lsGet('mediary.ui.v2');
+    _sidebarCollapsed = saved == null || saved == 'collapsed';
+    // 面板开合也是跨会话的形态偏好：收起来的人下次不该又被推回来。
+    _showInspector = lsGet('mediary.ui.inspector') == 'open';
+    widget.lib.addListener(_onLibraryChanged);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    widget.lib.removeListener(_onLibraryChanged);
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    _rootFocus.dispose();
+    _toastTimer?.cancel();
+    _offerTimer?.cancel();
+    _preview.dispose();
+    super.dispose();
+  }
+
+  void _onLibraryChanged() {
+    if (!mounted) return;
+    final messages = widget.lib.takeToasts();
+    if (messages.isNotEmpty) _showToast(messages.last);
+    // 询问卡出现后 15 秒自动收走：它默认只降权，不回答也不影响使用，
+    // 没必要一直压在内容上。
+    if (widget.lib.attentionOfferVisible) {
+      _offerTimer ??= Timer(const Duration(seconds: 15), () {
+        _offerTimer = null;
+        widget.lib.dismissAttentionOffer();
+      });
+    } else {
+      _offerTimer?.cancel();
+      _offerTimer = null;
+    }
+    if (!_searchFocus.hasFocus && _searchCtrl.text != widget.lib.query) {
+      _searchCtrl.text = widget.lib.query;
+      _searchCtrl.selection = TextSelection.collapsed(offset: _searchCtrl.text.length);
+    }
+    final session = _preview.value;
+    if (session != null && session.list.isNotEmpty) {
+      final stillValid = widget.lib.items.any((i) => i.id == session.item.id);
+      if (!stillValid) _closePreview();
+    }
+    _scheduleRepaint();
+  }
+
+  /// Background scanning notifies in bursts. Rebuilding the whole shell on
+  /// every notification was a second major jank source, so repaints are
+  /// coalesced to at most one per frame.
+  bool _repaintQueued = false;
+  void _scheduleRepaint() {
+    if (_repaintQueued || !mounted) return;
+    _repaintQueued = true;
+    SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _repaintQueued = false;
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _showToast(String message) {
+    _toastTimer?.cancel();
+    setState(() => _toast = message);
+    _toastTimer = Timer(const Duration(milliseconds: 2600), () {
+      if (mounted) setState(() => _toast = null);
+    });
+  }
+
+  void _openPreview(MediaItem item) {
+    // 预览要走“当前页完整结果”，而不是已展开的那一段，否则翻到末尾就断了。
+    final list = widget.lib.filteredForSelection();
+    final index = list.indexWhere((i) => i.id == item.id);
+    if (index < 0) return;
+    widget.lib.markViewed(item);
+    _preview.value = PreviewSession(list: list, index: index);
+    _rootFocus.requestFocus();
+  }
+
+  void _closePreview() {
+    if (_preview.value == null) return;
+    _preview.value = null;
+    _rootFocus.requestFocus();
+  }
+
+  void _stepPreview(int delta) {
+    final s = _preview.value;
+    if (s == null) return;
+    final next = s.index + delta;
+    if (next < 0 || next >= s.list.length) return;
+    _preview.value = s.at(next);
+    widget.lib.markViewed(s.list[next]);
+  }
+
+  bool _onHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    final key = event.logicalKey;
+
+    if (_previewOpen) {
+      if (key == LogicalKeyboardKey.escape) {
+        _closePreview();
+        return true;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        _stepPreview(-1);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        _stepPreview(1);
+        return true;
+      }
+      return false;
+    }
+
+    if (_searchFocus.hasFocus) {
+      if (key == LogicalKeyboardKey.escape) {
+        _searchFocus.unfocus();
+        return true;
+      }
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.slash) {
+      _searchFocus.requestFocus();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      if (widget.lib.selected.isNotEmpty) {
+        widget.lib.clearSelection();
+        return true;
+      }
+      return false;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      final item = widget.lib.selectedItem;
+      if (item != null) {
+        widget.lib.toggleFav(item);
+        return true;
+      }
+    }
+    if (key == LogicalKeyboardKey.space) {
+      final item = widget.lib.selectedItem;
+      if (item != null) {
+        _openPreview(item);
+        return true;
+      }
+    }
+    if (key == LogicalKeyboardKey.keyA && (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
+      widget.lib.selectAll(widget.lib.filteredForSelection());
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final swBuild = BuildProbe.on ? (Stopwatch()..start()) : null;
+    final lib = widget.lib;
+    final items = lib.filtered();
+    final isWide = MediaQuery.sizeOf(context).width >= 1120;
+    // 窄窗口放不下三栏：面板宁可不开，也不去压掉图库的可读宽度。
+    final showInspector = _showInspector && isWide;
+
+    final out = perfSpan('shell', () => Focus(
+      focusNode: _rootFocus,
+      autofocus: true,
+      child: Scaffold(
+        backgroundColor: Pal.bg,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              child: Row(
+                children: [
+                  AnimatedContainer(
+                    duration: Motion.layout,
+                    curve: Motion.standard,
+                    width: _sidebarCollapsed ? 60 : 236,
+                    child: Sidebar(
+                      lib: lib,
+                      collapsed: _sidebarCollapsed,
+                      onToggleCollapsed: () => setState(() {
+                        _sidebarCollapsed = !_sidebarCollapsed;
+                        lsSet('mediary.ui.v1', _sidebarCollapsed ? 'collapsed' : 'expanded');
+                      }),
+                      onAddFolder: () => lib.importFolder(),
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Toolbar(
+                          lib: lib,
+                          searchCtrl: _searchCtrl,
+                          searchFocus: _searchFocus,
+                          showInspector: showInspector,
+                          onToggleInspector: () => setState(() {
+                            _showInspector = !_showInspector;
+                            lsSet('mediary.ui.inspector', _showInspector ? 'open' : 'closed');
+                          }),
+                          onSearchChanged: lib.setQuery,
+                        ),
+                        if (lib.page == 'recent') _RecentModes(lib: lib),
+                        // 「重复图片」页本身就是一个结果列表，不受类型显隐、
+                        // 大小、时间这些筛选影响；把筛选条画在上面只会让人
+                        // 以为它能收窄重复组，所以整条隐藏。
+                        if (lib.page != 'recap' &&
+                            lib.page != 'collections' &&
+                            lib.page != 'settings' &&
+                            lib.page != 'dups')
+                          FilterChips(lib: lib),
+                        Expanded(
+                          child: GalleryView(
+                            lib: lib,
+                            thumbs: widget.thumbs,
+                            items: items,
+                            onOpen: _openPreview,
+                          ),
+                        ),
+                        StatusBar(
+                          lib: lib,
+                          thumbs: widget.thumbs,
+                          count: lib.filteredTotal,
+                          loaded: items.length,
+                          loading: lib.viewLoading,
+                        ),
+                      ],
+                    ),
+                  ),
+                  // 信息面板：常驻的右侧一栏。展开时把图库挤窄（不再浮在上面
+                  // 遮内容），收起时这一栏整体不建、图库立刻长回来。
+                  //
+                  // 这里刻意不做宽度动画：宽度一帧一帧变，行式瀑布流就要一帧
+                  // 一帧重算行高、重排整屏卡片，视觉上是「整墙照片被反复挤压」，
+                  // 既费 GPU/IPC 又难看。开合是形态切换，一次到位更干净。
+                  if (showInspector)
+                    SizedBox(
+                      width: _inspectorW,
+                      child: InspectorPanel(
+                        lib: lib,
+                        thumbs: widget.thumbs,
+                        onOpen: _openPreview,
+                        onClose: () => setState(() {
+                          _showInspector = false;
+                          lsSet('mediary.ui.inspector', 'closed');
+                        }),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            // Toast 以前是「有就画、没有就消失」，进出都没有过程，读起来像画面跳了一下。
+            // 现在常驻一个 AnimatedSwitcher：进 180ms 淡入 + 上浮 6px，出 110ms 收走。
+            // 之所以不上更大的位移，是因为 Toast 在屏幕底部，大幅上滑会挡住状态栏。
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 26,
+              child: IgnorePointer(
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: Motion.overlay,
+                    switchInCurve: Motion.decelerate,
+                    switchOutCurve: Motion.accelerate,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: SlideTransition(
+                        position: Tween(begin: const Offset(0, 0.3), end: Offset.zero).animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: _toast == null
+                        ? const SizedBox.shrink(key: ValueKey('toast-none'))
+                        : ToastView(key: ValueKey(_toast), message: _toast!),
+                  ),
+                ),
+              ),
+            ),
+            if (lib.attentionOfferVisible && !_previewOpen)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: _toast != null ? 74 : 22,
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    child: AttentionOfferCard(key: const ValueKey('attn-offer'), lib: lib),
+                  ),
+                ),
+              ),
+            // 预览层常驻一个空槽：开关、翻页只重建这一层的内容，图库不动。
+            // 入场只做 120ms 的淡入（Opacity 层只改 alpha，不重新栅格化子树）；
+            // 之前的 0.985→1 缩放会让整个预览子树每帧重新 raster，纯亏帧。
+            Positioned.fill(
+              child: ValueListenableBuilder<PreviewSession?>(
+                valueListenable: _preview,
+                builder: (context, session, _) {
+                  if (session == null || session.list.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return _FadeIn(
+                    child: PreviewOverlay(
+                      lib: lib,
+                      thumbs: widget.thumbs,
+                      list: session.list,
+                      index: session.index,
+                      onClose: _closePreview,
+                      onIndex: (index) {
+                        _preview.value = session.at(index);
+                        lib.markViewed(session.list[index]);
+                      },
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    if (swBuild != null) {
+      swBuild.stop();
+      BuildProbe.add(swBuild.elapsedMicroseconds, tag: 'shell');
+    }
+    return out;
+  }
+}
+
+/// 一次灯箱会话：翻页只换索引，不重算列表。
+class PreviewSession {
+  const PreviewSession({required this.list, required this.index});
+  final List<MediaItem> list;
+  final int index;
+
+  MediaItem get item => list[index];
+  PreviewSession at(int i) => PreviewSession(list: list, index: i);
+}
+
+/// 灯箱入场：只淡入，不缩放。
+///
+/// `Transform.scale` 每帧都会让被包住的整棵子树重新栅格化——灯箱里是
+/// 一张全屏图和一条胶片条，重栅格一次几十毫秒，正是"打开/关闭都卡一下"的
+/// 来源之一。改成只调 alpha 的淡入，合成层开销可以忽略。
+class _FadeIn extends StatelessWidget {
+  const _FadeIn({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduce) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 120),
+      curve: Curves.easeOut,
+      builder: (context, t, inner) => Opacity(opacity: t, child: inner),
+      child: child,
+    );
+  }
+}

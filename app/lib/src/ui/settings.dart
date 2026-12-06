@@ -1,0 +1,762 @@
+import 'package:flutter/material.dart';
+
+import '../library.dart';
+import '../design/tokens.dart';
+import '../imps/local_service.dart';
+import '../models.dart';
+import '../plat/perms.dart';
+import '../theme.dart';
+import '../thumbs.dart';
+import 'common.dart';
+
+/// Settings (PRD 2.1 §8): indexing, presentation, automation and privacy are
+/// separate groups; users control outcomes, not engine internals.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.lib, required this.thumbs});
+  final Library lib;
+  final ThumbEngine thumbs;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 6, 22, 44),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _Group(
+            title: '文件类型',
+            caption: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
+                '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，默认隐藏这类几乎没有展示意义的类型；'
+                '文件仍在索引里，点扩展名可逐个开关。源码、配置、压缩包、字体等不进入收纳范围。',
+            children: [
+              for (final g in kCollectedKindGroups)
+                _TypeRow(
+                  kind: g.kind,
+                  exts: g.exts,
+                  isShown: lib.isTypeShown,
+                  onToggle: lib.toggleTypeVisibility,
+                ),
+              _Row(
+                icon: Icons.tune,
+                title: '快捷操作',
+                subtitle:
+                    '当前展示 ${kCollectedKindGroups.fold<int>(0, (n, g) => n + g.exts.where(lib.isTypeShown).length)} 种扩展名，隐藏 ${lib.hiddenTypes.length} 种。',
+                trailing: Wrap(
+                  spacing: 6,
+                  children: [
+                    _Button(label: '全部显示', onTap: lib.showAllTypes),
+                    _Button(label: '恢复默认隐藏', onTap: lib.resetTypeVisibility),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          _Group(
+            title: '本机扫描',
+            caption: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
+            children: [
+              _Row(
+                icon: lib.localOnline ? Icons.bolt : Icons.bolt_outlined,
+                title: lib.localOnline ? '本机索引已连接' : '本机索引未连接',
+                subtitle: lib.localOnline
+                    ? '${lib.localNote.isEmpty ? '等待索引…' : lib.localNote}${lib.localTotal > 0 ? ' · 已载入 ${lib.localLoaded} 个' : ''}'
+                        '${lib.localTotal > lib.localLoaded ? '（搜索可覆盖全部）' : ''}'
+                    : '启动 Mediary 时若扫描服务未运行，可点右侧按钮重试；也可以继续用下方的「添加文件夹」。',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (lib.localOnline) ...[
+                      _Button(
+                        label: lib.localScanning ? '扫描中…' : '重新扫描',
+                        onTap: lib.localScanning ? null : () => lib.rescanLocal(),
+                      ),
+                      const SizedBox(width: 8),
+                      if (lib.localTotal > lib.localLoaded)
+                        _Button(label: '载入更多', onTap: () => lib.loadLocalAll()),
+                      if (lib.localTotal > lib.localLoaded) const SizedBox(width: 8),
+                      _Button(label: '断开', onTap: () => lib.detachLocal()),
+                    ] else
+                      _Button(label: '连接', onTap: () => lib.connectLocal(announce: true)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          _PermGroup(lib: lib),
+          _Group(
+            title: '索引与文件夹',
+            caption: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
+            children: [
+              for (final s in lib.sources)
+                _Row(
+                  icon: s.isDemo
+                      ? Icons.science_outlined
+                      : s.isMachine
+                          ? Icons.computer
+                          : Icons.folder_outlined,
+                  title: s.name,
+                  subtitle: '${lib.items.where((i) => i.sourceId == s.id).length} 个文件 · ${humanSize(lib.items.where((i) => i.sourceId == s.id).fold(0, (sum, i) => sum + i.size))}',
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(s.isDemo ? '示例' : s.isMachine ? '全盘' : '本地', style: Tx.faint),
+                      if (!s.isDemo && !s.isMachine) ...[
+                        const SizedBox(width: 8),
+                        _Button(label: '重新扫描', onTap: () => lib.refreshSource(s.id)),
+                      ],
+                      if (s.isMachine) ...[
+                        const SizedBox(width: 8),
+                        _Button(
+                          label: lib.localScanning ? '扫描中…' : '刷新索引',
+                          onTap: lib.localScanning ? null : () => lib.refreshLocal(announce: true),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              if (lib.sources.isEmpty)
+                Text('还没有文件夹。添加文件夹后，Mediary 只读取元数据与缩略图所需的内容。', style: Tx.faint.copyWith(height: 1.6)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  _Button(label: '添加文件夹', onTap: () => lib.importFolder()),
+                  const SizedBox(width: 8),
+                  _Button(label: '载入示例库', onTap: () => lib.loadDemo()),
+                  const SizedBox(width: 8),
+                  _Button(
+                    label: '清空索引',
+                    danger: true,
+                    onTap: () => _confirmClear(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _Row(
+                icon: Icons.straighten,
+                title: '总占用',
+                subtitle: '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
+                trailing: Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
+              ),
+              _Row(
+                icon: Icons.refresh,
+                title: '增量更新',
+                subtitle: lib.lastChangeSet == null
+                    ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
+                    : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
+                trailing: Text(
+                  lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
+                  style: Tx.faint,
+                ),
+              ),
+            ],
+          ),
+          _Group(
+            title: '展示',
+            caption: '同一媒体文件在不同布局里只改变尺寸，不改变裁剪内容。',
+            children: [
+              _ChoiceRow<CropMode>(
+                title: '图片裁剪',
+                subtitle: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
+                value: lib.cropMode,
+                options: const {
+                  CropMode.original: '原图比例',
+                  CropMode.smart: '智能裁剪',
+                  CropMode.fill: '填充',
+                },
+                onChanged: lib.setCropMode,
+              ),
+              _Row(
+                icon: Icons.view_column,
+                title: '默认布局',
+                subtitle: '全部文件仍可手动切换：列宽瀑布流、行式瀑布流、网格、时间轴、文件夹、列表。',
+                trailing: Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final v in LibraryView.values)
+                      _TinyChip(
+                        label: switch (v) {
+                          LibraryView.waterfall => '列宽瀑布流',
+                          LibraryView.masonry => '行式瀑布流',
+                          LibraryView.grid => '网格',
+                          LibraryView.timeline => '时间轴',
+                          LibraryView.folder => '文件夹',
+                          LibraryView.list => '列表',
+                        },
+                        active: lib.view == v,
+                        onTap: () => lib.setView(v),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          _Group(
+            title: '自动化',
+            caption: '自动判断会随文件变化更新；你手动修正过的结果会优先保留，随时可以关掉。',
+            children: [
+              _SwitchRow(
+                title: '自动分类',
+                subtitle: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
+                value: lib.autoClassify,
+                onChanged: lib.setAutoClassify,
+              ),
+              _SwitchRow(
+                title: '自动集合',
+                subtitle: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
+                value: lib.autoCollections,
+                onChanged: lib.setAutoCollections,
+              ),
+              _SwitchRow(
+                title: '偏好学习',
+                subtitle: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
+                value: lib.learnPreference,
+                onChanged: lib.setLearnPreference,
+              ),
+            ],
+          ),
+          _Group(
+            title: '首页模块',
+            caption: '模块顺序和显隐会保存；隐藏的模块随时可以恢复。',
+            children: [
+              for (var i = 0; i < lib.moduleOrder.length; i++)
+                _ModuleRow(
+                  id: lib.moduleOrder[i],
+                  index: i,
+                  last: i == lib.moduleOrder.length - 1,
+                  hidden: lib.moduleHidden[lib.moduleOrder[i]] == true,
+                  onUp: () => lib.moveModule(lib.moduleOrder[i], -1),
+                  onDown: () => lib.moveModule(lib.moduleOrder[i], 1),
+                  onToggle: () => lib.setModuleHidden(lib.moduleOrder[i], lib.moduleHidden[lib.moduleOrder[i]] != true),
+                ),
+            ],
+          ),
+          _Group(
+            title: '缓存与隐私',
+            caption: '缩略图只存在内存，刷新页面即释放；收藏、标签和纠正只存在本机。',
+            children: [
+              _Row(
+                icon: Icons.cached,
+                title: '缩略图缓存',
+                subtitle: '${thumbs.cachedCount} 项 · ${humanSize(thumbs.cachedBytes)} · 上限 96 MB',
+                trailing: _Button(label: '清空缓存', onTap: () {
+                  thumbs.clear();
+                  lib.toast('缩略图缓存已清空');
+                }),
+              ),
+              _Row(
+                icon: Icons.shield_outlined,
+                title: '数据边界',
+                subtitle: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
+                trailing: const Icon(Icons.lock_outline, size: 13, color: Pal.text4),
+              ),
+              _Row(
+                icon: Icons.tune,
+                title: '本地偏好',
+                subtitle: '自动分类 / 自动集合 / 偏好学习 / 模块顺序 / 裁剪方式 / 文件类型显示',
+                trailing: _Button(label: '恢复默认', onTap: () {
+                  lib.setAutoClassify(true);
+                  lib.setAutoCollections(true);
+                  lib.setLearnPreference(true);
+                  lib.setCropMode(CropMode.original);
+                  lib.moduleOrder = List<String>.from(kHomeModules);
+                  lib.moduleHidden = {};
+                  lib.setModuleHidden('today', false);
+                  lib.resetTypeVisibility();
+                  lib.toast('已恢复默认设置');
+                }),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: Pal.bg2,
+        title: const Text('清空媒体库索引？', style: TextStyle(fontSize: 15, color: Pal.text)),
+        content: Text('只会移除 Mediary 里的索引与缩略图，不会删除或修改任何原始文件。', style: Tx.dim.copyWith(color: Pal.text3)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('清空', style: TextStyle(color: Pal.danger))),
+        ],
+      ),
+    );
+    if (ok == true) {
+      lib.clearLibrary();
+      lib.toast('索引已清空');
+    }
+  }
+}
+
+class _Group extends StatelessWidget {
+  const _Group({required this.title, required this.caption, required this.children});
+  final String title;
+  final String caption;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      decoration: BoxDecoration(
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.panel),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Pal.text2)),
+              const Spacer(),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(caption, style: Tx.faint.copyWith(height: 1.6)),
+          const SizedBox(height: 10),
+          ...children,
+        ],
+      ),
+    );
+  }
+}
+
+class _Row extends StatelessWidget {
+  const _Row({required this.icon, required this.title, required this.subtitle, this.trailing});
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(icon, size: 14, color: Pal.text4),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Tx.body2.copyWith(color: Pal.text2)),
+                const SizedBox(height: 1),
+                Text(subtitle, style: Tx.faint.copyWith(height: 1.5)),
+              ],
+            ),
+          ),
+          if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+        ],
+      ),
+    );
+  }
+}
+
+class _SwitchRow extends StatelessWidget {
+  const _SwitchRow({required this.title, required this.subtitle, required this.value, required this.onChanged});
+  final String title;
+  final String subtitle;
+  final bool value;
+  final void Function(bool) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Row(
+      icon: value ? Icons.check_circle_outline : Icons.circle_outlined,
+      title: title,
+      subtitle: subtitle,
+      trailing: _Switch(value: value, onChanged: onChanged),
+    );
+  }
+}
+
+class _ChoiceRow<T> extends StatelessWidget {
+  const _ChoiceRow({required this.title, required this.subtitle, required this.value, required this.options, required this.onChanged});
+  final String title;
+  final String subtitle;
+  final T value;
+  final Map<T, String> options;
+  final void Function(T) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Row(
+      icon: Icons.crop,
+      title: title,
+      subtitle: subtitle,
+      trailing: Wrap(
+        spacing: 5,
+        children: [
+          for (final entry in options.entries)
+            _TinyChip(label: entry.value, active: value == entry.key, onTap: () => onChanged(entry.key)),
+        ],
+      ),
+    );
+  }
+}
+
+class _Switch extends StatelessWidget {
+  const _Switch({required this.value, required this.onChanged});
+  final bool value;
+  final void Function(bool) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => onChanged(!value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        width: 38,
+        height: 21,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: value ? const Color(0x3DE8B473) : const Color(0x12FFFFFF),
+          borderRadius: BorderRadius.circular(Radii.pill),
+          border: Border.all(color: value ? Pal.accentLine : Colors.transparent),
+        ),
+        child: Align(
+          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+          child: Container(
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              color: value ? Pal.accent : Pal.text4,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 文件类型显隐行：类型标题 + 该类型全部收纳扩展名，逐个点按开关。
+class _TypeRow extends StatelessWidget {
+  const _TypeRow({required this.kind, required this.exts, required this.isShown, required this.onToggle});
+  final MediaKind kind;
+  final List<String> exts;
+  final bool Function(String) isShown;
+  final void Function(String) onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(_icon, size: 14, color: Pal.text3),
+              const SizedBox(width: 8),
+              Text(kind.label, style: const TextStyle(fontSize: 12, color: Pal.text2, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              Text('${exts.where(isShown).length} / ${exts.length} 个扩展名', style: Tx.faint),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final e in exts)
+                _TinyChip(label: '.$e', active: isShown(e), onTap: () => onToggle(e)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  IconData get _icon => switch (kind) {
+        MediaKind.image => Icons.image_outlined,
+        MediaKind.video => Icons.videocam_outlined,
+        MediaKind.audio => Icons.audiotrack_outlined,
+        MediaKind.svg => Icons.polyline,
+        MediaKind.pdf => Icons.picture_as_pdf_outlined,
+        MediaKind.markdown => Icons.notes_outlined,
+        MediaKind.text => Icons.subject,
+        MediaKind.html => Icons.language,
+        MediaKind.office => Icons.description_outlined,
+        MediaKind.model => Icons.view_in_ar_outlined,
+        MediaKind.design => Icons.brush_outlined,
+        _ => Icons.insert_drive_file_outlined,
+      };
+}
+
+class _TinyChip extends StatelessWidget {
+  const _TinyChip({required this.label, required this.active, required this.onTap});
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: active ? Pal.accentSoft : const Color(0x08FFFFFF),
+          borderRadius: BorderRadius.circular(Radii.pill),
+          border: Border.all(color: active ? Pal.accentLine : Colors.transparent),
+        ),
+        child: Text(label, style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
+      ),
+    );
+  }
+}
+
+class _Button extends StatelessWidget {
+  const _Button({required this.label, required this.onTap, this.danger = false, this.disabled = false});
+  final String label;
+  final VoidCallback? onTap;
+  final bool danger;
+  final bool disabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final off = disabled || onTap == null;
+    return GestureDetector(
+      onTap: off ? null : onTap,
+      child: Opacity(
+        opacity: off ? 0.45 : 1,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: danger ? const Color(0x1FE0776B) : const Color(0x0FFFFFFF),
+          borderRadius: BorderRadius.circular(Radii.control),
+          border: Border.all(color: danger ? const Color(0x55E0776B) : Colors.transparent),
+        ),
+        child: Text(label, style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModuleRow extends StatelessWidget {
+  const _ModuleRow({
+    required this.id,
+    required this.index,
+    required this.last,
+    required this.hidden,
+    required this.onUp,
+    required this.onDown,
+    required this.onToggle,
+  });
+
+  final String id;
+  final int index;
+  final bool last;
+  final bool hidden;
+  final VoidCallback onUp;
+  final VoidCallback onDown;
+  final VoidCallback onToggle;
+
+  static const Map<String, String> _names = {
+    'today': '今日',
+    'recent': '最近 21 天',
+    'madefor': '为你而设',
+    'similar': '与上次相关',
+    'continue': '继续浏览',
+    'unsorted': '待整理',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
+      child: Row(
+        children: [
+          Text('${index + 1}', style: Tx.faint.copyWith(color: Pal.text4)),
+          const SizedBox(width: 10),
+          Expanded(child: Text(_names[id] ?? id, style: Tx.body2.copyWith(color: hidden ? Pal.text4 : Pal.text2))),
+          if (hidden)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Text('已隐藏', style: Tx.faint.copyWith(color: Pal.accent2)),
+            ),
+          SoftIconButton(icon: Icons.arrow_upward, size: 24, onTap: index == 0 ? null : onUp, tooltip: '上移'),
+          SoftIconButton(icon: Icons.arrow_downward, size: 24, onTap: last ? null : onDown, tooltip: '下移'),
+          const SizedBox(width: 4),
+          _Switch(value: !hidden, onChanged: (_) => onToggle()),
+        ],
+      ),
+    );
+  }
+}
+
+/// 磁盘权限：一处授权、全盘可读。
+///
+/// 三个桌面端的闸门完全不同，所以这个面板不假装统一：
+/// - Windows：没有「全盘授权」这个开关，能列出的盘就是能读的；
+/// - macOS：TCC 的「完全磁盘访问权限」是唯一的全局开关，一次授权覆盖桌面 /
+///   文稿 / 下载 / 外接盘；且必须由 Mediary 自己拉起服务，权限才记在它头上；
+/// - Linux：没有全局开关，按属主 / ACL 来，这里给一条只加读权限、不动属主、
+///   随时可撤销的 `setfacl` 命令。
+///
+/// 面板只观测和引路，绝不替用户点「允许」。
+class _PermGroup extends StatefulWidget {
+  const _PermGroup({required this.lib});
+  final Library lib;
+
+  @override
+  State<_PermGroup> createState() => _PermGroupState();
+}
+
+class _PermGroupState extends State<_PermGroup> {
+  PermReport? _report;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    if (!mounted) return;
+    setState(() => _busy = true);
+    final report = await LocalService.fetchPerms();
+    if (!mounted) return;
+    setState(() {
+      _report = report;
+      _busy = false;
+    });
+  }
+
+  /// 把用户送到「能授权的地方」，然后把服务换成新进程——权限在进程启动时结算，
+  /// 不换进程就等于没授权。
+  Future<void> _grant() async {
+    final r = _report;
+    if (r == null) {
+      widget.lib.toast('本机索引服务没连上，先让它跑起来再授权');
+      return;
+    }
+    if (r.platform == 'macos') {
+      final opened = await openDiskAccessSettings();
+      if (!opened) {
+        widget.lib.toast('打不开系统设置，手动去「隐私与安全性 → 完全磁盘访问权限」');
+        return;
+      }
+      widget.lib.toast('把 Mediary 拖进列表并勾上，回来点「重启索引服务」');
+      return;
+    }
+    if (r.platform == 'linux') {
+      final target = r.items.firstWhere(
+        (i) => i.denied,
+        orElse: () => r.roots.isEmpty ? r.items.first : r.roots.first,
+      );
+      final cmd = grantCommand(target.path);
+      if (cmd.isEmpty) {
+        widget.lib.toast('这个平台不需要额外授权');
+        return;
+      }
+      await copyText(cmd);
+      widget.lib.toast('已复制授权命令，在终端里跑一次即可');
+      return;
+    }
+    widget.lib.toast(r.clean ? '全部位置都可读，不需要进一步授权' : 'Windows 上被 ACL 挡住的目录属于系统保护，跳过即可');
+  }
+
+  Future<void> _restartService() async {
+    final restarted = await ServiceHost.restart();
+    if (!restarted) {
+      widget.lib.toast('没找到随包的索引服务，用启动器重开一次 Mediary 即可');
+      return;
+    }
+    widget.lib.toast('索引服务已按 Mediary 身份重启，正在重新探测…');
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    final ok = await LocalService.probe(force: true);
+    if (ok) await widget.lib.connectLocal();
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _report;
+    final helper = findHelper();
+    final actions = <Widget>[
+      if (r != null && r.platform == 'macos')
+        _Button(label: '打开「完全磁盘访问权限」', onTap: _grant),
+      if (r != null && r.platform == 'linux')
+        _Button(label: '复制授权命令', onTap: _grant),
+      if (r != null && r.platform == 'windows')
+        _Button(label: '查看说明', onTap: _grant),
+      if (helper != null) ...[
+        const SizedBox(width: 6),
+        _Button(label: '重启索引服务', onTap: _busy ? null : _restartService),
+      ],
+      const SizedBox(width: 6),
+      _Button(label: _busy ? '检查中…' : '重新检查', onTap: _busy ? null : _refresh),
+    ];
+
+    return _Group(
+      title: '磁盘权限',
+      caption: r == null
+          ? '本机索引服务没连上，暂时看不到权限面。'
+          : (r.clean
+              ? '扫描范围里每个位置都能读到，无需再做授权。'
+              : '有 ${r.denied} 个位置被系统挡住。${grantDeniedHint()}'),
+      children: [
+        if (r != null && r.boxed)
+          _Row(
+            icon: Icons.inventory_2_outlined,
+            title: '当前是沙盒化运行',
+            subtitle: r.flatpak
+                ? 'Flatpak 默认只给家目录。授权：flatpak override --user --filesystem=home com.nocc.mediary'
+                : r.snap
+                    ? 'Snap 需要在接口里连 :home 与 :removable-media。'
+                    : 'App Sandbox 是开着的，全盘索引读不到任意路径；桌面版发布包应显式关掉它。',
+            trailing: const SizedBox.shrink(),
+          ),
+        if (r == null)
+          Text('启动服务后点「重新检查」。', style: Tx.faint.copyWith(height: 1.6)),
+        if (r != null)
+          for (final item in r.items)
+            _Row(
+              icon: item.read
+                  ? Icons.check_circle_outline
+                  : item.denied
+                      ? Icons.lock_outline
+                      : Icons.help_outline,
+              title: '${item.label}  ·  ${item.path}',
+              subtitle: item.explain,
+              trailing: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: item.read
+                      ? const Color(0x1F6FD08C)
+                      : item.denied
+                          ? const Color(0x1FE0776B)
+                          : const Color(0x0FFFFFFF),
+                  borderRadius: BorderRadius.circular(Radii.pill),
+                ),
+                child: Text(
+                  item.statusLabel,
+                  style: Tx.faint.copyWith(
+                    color: item.read
+                        ? const Color(0xFF6FD08C)
+                        : item.denied
+                            ? Pal.danger
+                            : Pal.text3,
+                  ),
+                ),
+              ),
+            ),
+        const SizedBox(height: 10),
+        Row(children: actions),
+      ],
+    );
+  }
+}
