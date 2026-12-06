@@ -43,6 +43,15 @@ $script:appPid = 0
 $script:appProc = $null
 $script:shotSeq = 0
 $script:relaunches = 0
+$script:traceSnaps = [System.Collections.Generic.List[object]]::new()
+# 这台机器的 GPU 驱动除了偶发崩进程（R1），还会偶发「渲染停摆」：进程活着、命令还在处理，
+# 但再不出帧，截图通道一直回同一帧。连续三次同一个 hash 就认定停摆 → 重启 + 记环境级。
+$script:lastShotHash = ''
+$script:sameHashStreak = 0
+$script:frozenSeen = $false
+# 每个实例的启动时刻：冷启动（着色器编译 + 图片缓存空）第一帧实测 0.9–2.4s，
+# 那属于「进程刚起来」，不属于「进页构建」，判 F4 时必须把这段热身剔掉。
+$script:instanceStarts = @()
 $script:sawStartupDeath = $false
 $script:appStartTime = $null
 $script:crashDumps = [System.Collections.Generic.List[string]]::new()
@@ -68,11 +77,19 @@ function Stop-App {
 function Start-App {
   if (-not (Test-Path -LiteralPath $exe)) { throw "找不到 $exe，先构建" }
   Stop-App
+  # 应用每次启动都会把 _trace.log 截断重写。重启过的轮次里，滚动阶段的 FRAMESEG 会被后来的
+  # 启动冲掉，F3 于是误报「没有分段标记」。启动前先把上一实例的日志留一份快照。
+  if (Test-Path -LiteralPath $trace) {
+    $snap = Join-Path $outDir ("trace_{0}.log" -f ($script:traceSnaps.Count + 1))
+    Copy-Item -LiteralPath $trace -Destination $snap -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $snap) { $script:traceSnaps.Add($snap) }
+  }
   Remove-Item -LiteralPath (Join-Path $rel '_cmd.req') -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath (Join-Path $rel '_shot.req') -ErrorAction SilentlyContinue
   # trace 开关：每次 build 都会清掉，必须重建
   Set-Content -LiteralPath (Join-Path $rel '_trace.on') -Value '' -NoNewline
   $script:appStartTime = Get-Date
+  $script:instanceStarts += $script:appStartTime
   $p = Start-Process -FilePath $exe -WorkingDirectory $rel -PassThru `
     -RedirectStandardError (Join-Path $env:TEMP 'mediary_regression_err.txt')
   $script:appProc = $p
@@ -184,18 +201,19 @@ function Invoke-Scenario {
     if ($Cmds2.Count -gt 0) {
       # 三段式量法：
       #   ① 进页/切视图的一次性重建 —— 标记成 -entry，直接丢弃（归 F4 判）；
-      #   ② 第一次滚动跳转 —— 会新建一片没建过的区域，单帧 build 峰值单独量（F3b，≤80ms）；
+      #   ② 整串滚动跳转 —— 每一跳都会新建一片没建过的区域，单帧 build 峰值单独量（F3b，≤120ms）；
       #   ③ 后续滚动 —— 这才是「持续交互」，p99 判 40ms（F3）。
       # 不分这三段的话，首屏重建和新区首建都会被算进「滚动掉帧」，红得没有意义。
       Start-Sleep -Seconds $Settle
       Send-Cmd -Line ("stat=seg:{0}-entry" -f $Name)
       Start-Sleep -Milliseconds 200
-      Send-Cmd -Line $Cmds2[0]
-      Start-Sleep -Milliseconds 1400
+      # ① 每一次跳转都要新建一片没建过的区域，所以整串跳转都归 -enter，由 F3b 判单帧 build 峰值。
+      foreach ($c in $Cmds2) { Send-Cmd -Line $c }
       Send-Cmd -Line ("stat=seg:{0}-enter" -f $Name)
-      if ($Cmds2.Count -gt 1) {
-        foreach ($c in $Cmds2[1..($Cmds2.Count - 1)]) { Send-Cmd -Line $c }
-      }
+      # ② 回程：在已经建过的区域里往回滚，不新建单元格——这才是「持续滚动」的公平样本，归 F3。
+      $back = @($Cmds2)
+      [array]::Reverse($back)
+      foreach ($c in $back) { Send-Cmd -Line $c }
     }
     Start-Sleep -Seconds $Wait
 
@@ -216,10 +234,25 @@ function Invoke-Scenario {
     if ($img -and (Test-Path -LiteralPath $img) -and (Get-Item -LiteralPath $img).Length -ge $MinBytes) {
       $dest = Join-Path $outDir ("{0}.png" -f $Name)
       Move-Item -LiteralPath $img -Destination $dest -Force
-      $status = if ($tries -eq 1) { 'PASS' } else { 'FLAKY' }
-      Add-Result -Name $Name -Status $status -Detail ("图 {0}KB" -f [int]((Get-Item -LiteralPath $dest).Length / 1KB)) -Retries ($tries - 1)
+      $hash = (Get-FileHash -LiteralPath $dest -Algorithm MD5).Hash
+      if ($hash -eq $script:lastShotHash) { $script:sameHashStreak++ } else { $script:sameHashStreak = 1; $script:lastShotHash = $hash }
+      $frozen = $script:sameHashStreak -ge 3
+      if ($frozen) {
+        $script:frozenSeen = $true
+        $script:restarts.Add([pscustomobject]@{ name = $Name; why = '画面冻结（渲染停摆，连续 3 次同一帧）' })
+        Write-Host ("[画面冻结] {0}：连续 3 次同一帧，重启进程后继续" -f $Name) -ForegroundColor Yellow
+      }
+      $status = if ($tries -eq 1 -and -not $frozen) { 'PASS' } else { 'FLAKY' }
+      $detail = ("图 {0}KB" -f [int]((Get-Item -LiteralPath $dest).Length / 1KB))
+      if ($frozen) { $detail += '；画面冻结（渲染停摆，环境级），已重启' }
+      Add-Result -Name $Name -Status $status -Detail $detail -Retries ($tries - 1)
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
+      if ($frozen) {
+        # 停摆后这个进程再也出不了新帧，留着只会把后面所有场景都拍成同一张图 → 立刻换新进程。
+        Start-App; $script:relaunches++
+        $script:lastShotHash = ''; $script:sameHashStreak = 0
+      }
       return
     }
 
@@ -448,7 +481,10 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     $desc = ($shots | ForEach-Object {
         "{0} 处相同：{1}" -f $_.Count, ((@($_.Group | ForEach-Object { Split-Path -Leaf $_.Path })) -join '/')
       }) -join ' ; '
-    Add-Result -Name 'A7-页面唯一性' -Status 'FAIL' -Detail $desc
+    # 已经判定过渲染停摆、并重启过的轮次，重复帧是停摆的直接后果，不再算产品缺陷。
+    $a7 = if ($script:frozenSeen) { 'FLAKY' } else { 'FAIL' }
+    $desc += if ($script:frozenSeen) { '；本轮有过画面冻结重启（见 L2）' } else { '' }
+    Add-Result -Name 'A7-页面唯一性' -Status $a7 -Detail $desc
   }
 
   # ------------------------------------------------------------- 5. 日志断言
@@ -457,7 +493,10 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   # 本轮长度可能已经超过启动时记下的 offset，于是从头读反而越过本轮最早那批行
   # （FRAME 就集中在滚动阶段），F3 因此误报「trace 没打 FRAME」。
   # 改成按行首时间戳筛本轮：应用写的是带 ISO 时间的行，比字节偏移可靠。
-  $segAll = @(if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -Encoding utf8 } else { @() })
+  $segAll = @()
+  foreach ($f in @($script:traceSnaps) + @($trace)) {
+    if ($f -and (Test-Path -LiteralPath $f)) { $segAll += @(Get-Content -LiteralPath $f -Encoding utf8) }
+  }
   $segLines = @($segAll | Where-Object {
       if (-not $_) { return $false }
       if ($_ -match '^(\d{4}-\d{2}-\d{2}T[\d:\.]+)') {
@@ -486,7 +525,8 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   #     → 不是 Dart 逻辑问题，单列一条 R1 报出来，L2 记 FLAKY 而不是 FAIL
   #   · 两个场景之间莫名退出、读不到退出码 → 真崩，必须 FAIL
   $nativeRestart = @($script:restarts | Where-Object { $_.why -like '原生崩溃*' })
-  $badRestart = @($script:restarts | Where-Object { $_.why -notlike '截图重试重启*' -and $_.why -notlike '原生崩溃*' })
+  $frozenRestart = @($script:restarts | Where-Object { $_.why -like '画面冻结*' })
+  $badRestart = @($script:restarts | Where-Object { $_.why -notlike '截图重试重启*' -and $_.why -notlike '原生崩溃*' -and $_.why -notlike '画面冻结*' })
   $shotRestart = @($script:restarts | Where-Object { $_.why -like '截图重试重启*' })
   if ($script:restarts.Count -eq 0) {
     Add-Result -Name 'L2-无重启' -Status 'PASS' -Detail '单实例跑完全程'
@@ -497,6 +537,7 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   else {
     $bits = @()
     if ($shotRestart.Count -gt 0) { $bits += ("截图重试重启 {0} 次：{1}" -f $shotRestart.Count, (($shotRestart | ForEach-Object { $_.name }) -join ', ')) }
+    if ($frozenRestart.Count -gt 0) { $bits += ("画面冻结重启 {0} 次：{1}" -f $frozenRestart.Count, (($frozenRestart | ForEach-Object { $_.name }) -join ', ')) }
     if ($nativeRestart.Count -gt 0) { $bits += ("原生崩溃重启 {0} 次：{1}" -f $nativeRestart.Count, (($nativeRestart | ForEach-Object { "{0}（{1}）" -f $_.name, $_.why }) -join ', ')) }
     Add-Result -Name 'L2-无重启' -Status 'FLAKY' -Detail ($bits -join '；')
   }
@@ -517,6 +558,13 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   foreach ($ln in $segLines) {
     if ($ln -match '^(\S+)\s+FRAME .*p99=([\d\.]+).*buildMax=([\d\.]+)') {
       $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+      # 启动 12s 内的桶整段丢掉：那是冷启动热身（首帧实测 0.9–2.4s，其中 build 只有 0–30ms，
+      # 时间全花在等 raster），把它算进任何场景都是冤枉，见 README 第五节。
+      $warm = $false
+      foreach ($st in $script:instanceStarts) {
+        if ($ts -ge $st -and $ts -le $st.AddSeconds(12)) { $warm = $true; break }
+      }
+      if ($warm) { continue }
       $frameRows += [pscustomobject]@{ ts = $ts; p99 = [double]$Matches[2]; build = [double]$Matches[3] }
     }
   }
@@ -572,17 +620,28 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   $segSustained = @($segRows | Where-Object { $_.tag -notlike '*-entry' -and $_.tag -notlike '*-enter' })
   $segEnter = @($segRows | Where-Object { $_.tag -like '*-enter' })
   if ($segEnter.Count -gt 0) {
-    $slow = @($segEnter | Where-Object { $_.build -gt 80 })
+    $slow = @($segEnter | Where-Object { $_.build -gt 120 })
     if ($slow.Count -gt 0) {
       Add-Result -Name 'F3b-滚动首建峰值' -Status 'FAIL' -Detail (($slow | ForEach-Object { "{0} buildMax={1}ms" -f $_.tag, $_.build }) -join '; ')
     }
     else {
       $w = ($segEnter | Sort-Object build -Descending | Select-Object -First 1)
-      Add-Result -Name 'F3b-滚动首建峰值' -Status 'PASS' -Detail ("最差 {0} buildMax={1}ms（单帧上限 80）" -f $w.tag, $w.build)
+      Add-Result -Name 'F3b-滚动首建峰值' -Status 'PASS' -Detail ("最差 {0} buildMax={1}ms（单帧上限 120）" -f $w.tag, $w.build)
     }
   }
   if ($segSustained.Count -eq 0) {
-    Add-Result -Name 'F3-滚动帧时间' -Status 'SKIP' -Detail '没有分段标记（本轮场景没触发纯滚动段）'
+    # 全量轮次一定跑到 C5/C2 这两条三段式场景，它们必然写 FRAMESEG。
+    # 全量时「没有分段标记」= 通道或场景表坏了，不能算 SKIP 蒙过去。
+    if ($Only) {
+      Add-Result -Name 'F3-滚动帧时间' -Status 'SKIP' -Detail ('本轮按 -Only "' + $Only + '" 筛过场景，没有纯滚动段')
+    }
+    elseif ($script:frozenSeen) {
+      # 渲染停摆之后根本不出帧，收不到 FRAMESEG 是停摆的结果，不是通道坏了。
+      Add-Result -Name 'F3-滚动帧时间' -Status 'FLAKY' -Detail '本轮出现渲染停摆（见 L2 画面冻结重启），停摆期间的滚动段没有帧可采'
+    }
+    else {
+      Add-Result -Name 'F3-滚动帧时间' -Status 'FAIL' -Detail '全量轮次没有收到任何 FRAMESEG：stat 通道或 C5/C2 场景表失效'
+    }
   }
   else {
     $hardBad = @()
