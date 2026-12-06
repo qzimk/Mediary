@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Mediary PDF</title>
+<style>
+  :root{color-scheme:dark}
+  html,body{margin:0;height:100%;background:#16191d;color:#dfe4ec}
+  body{padding:22px 0 64px;font:12px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;overflow-y:auto}
+  #pages{display:flex;flex-direction:column;align-items:center;gap:18px}
+  canvas{max-width:92%;height:auto;background:#fff;border-radius:6px;box-shadow:0 12px 34px #0009}
+  #tip{padding:60px 20px;text-align:center;color:#8b93a1;line-height:1.8}
+  ::-webkit-scrollbar{width:9px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:#ffffff24;border-radius:5px}
+  ::-webkit-scrollbar-thumb:hover{background:#ffffff38}
+</style>
+<script src="pdf.min.js"></script>
+</head>
+<body>
+<div id="pages"><div id="tip">等待 PDF 数据…</div></div>
+<script>
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+  var host = document.getElementById('pages');
+  window.addEventListener('message', async function (ev) {
+    var msg = ev.data || {};
+    if (msg.type !== 'mediary-pdf') return;
+    var tip = document.getElementById('tip');
+    var data = msg.data;
+    try {
+      if (typeof data === 'string') {
+        var bin = atob(data);
+        var buf = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+        data = buf;
+      }
+      if (data && data.buffer) data = new Uint8Array(data.buffer);
+      if (data instanceof ArrayBuffer) data = new Uint8Array(data);
+      if (!data || !data.length) throw new Error('空数据');
+      var doc = await pdfjsLib.getDocument({ data: data }).promise;
+      host.innerHTML = '';
+      for (var p = 1; p <= doc.numPages; p++) {
+        var page = await doc.getPage(p);
+        var base = page.getViewport({ scale: 1 });
+        var scale = Math.min(2, 900 / base.width);
+        var vp = page.getViewport({ scale: scale });
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+        host.appendChild(canvas);
+      }
+    } catch (e) {
+      host.innerHTML = '<div id="tip">PDF 解析失败：' + (e && e.message ? e.message : e) + '</div>';
+    }
+  });
+</script>
+</body>
+</html>

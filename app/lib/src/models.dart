@@ -1,0 +1,483 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+
+/// ------------------------------------------------------------
+/// Media kinds: drive both grouping and the preview provider.
+/// ------------------------------------------------------------
+import 'kinds.dart';
+import 'centers.dart';
+import 'imps/local_service.dart';
+import 'plat/types.dart';
+export 'kinds.dart';
+export 'centers.dart';
+
+/// Icon mapping stays here: it is the only Flutter-dependent part of a kind.
+extension MediaKindIcon on MediaKind {
+  IconData get icon => switch (this) {
+        MediaKind.image => Icons.image,
+        MediaKind.svg => Icons.polyline,
+        MediaKind.video => Icons.movie,
+        MediaKind.audio => Icons.music_note,
+        MediaKind.pdf => Icons.picture_as_pdf,
+        MediaKind.markdown => Icons.article,
+        MediaKind.text => Icons.notes,
+        MediaKind.json => Icons.data_object,
+        MediaKind.csv => Icons.table_chart,
+        MediaKind.code => Icons.code,
+        MediaKind.html => Icons.public,
+        MediaKind.office => Icons.description,
+        MediaKind.archive => Icons.folder_zip,
+        MediaKind.model => Icons.view_in_ar,
+        MediaKind.design => Icons.brush,
+        MediaKind.font => Icons.font_download,
+        MediaKind.binary => Icons.memory,
+        MediaKind.other => Icons.insert_drive_file,
+      };
+}
+
+// ── item-level views over the pure classification rules ──
+
+MediaCenter centerOf(MediaItem item) => centerOfKind(
+      item.kind,
+      item.ext,
+      htmlDisplayable: item.htmlDisplayable,
+    );
+
+bool isVisual(MediaItem item) => centerOf(item) == MediaCenter.visual;
+bool isAudio(MediaItem item) => centerOf(item) == MediaCenter.audio;
+bool isOther(MediaItem item) => centerOf(item) == MediaCenter.other;
+bool nameAlwaysVisible(MediaItem item) => nameAlwaysVisibleIn(centerOf(item));
+
+/// 中心内部的类型分组：同一中心里，图片 / 视频 / 展示文档 / 网页 / 模型
+/// 仍各自成组，不合并成一面墙。
+MediaGroup groupOf(MediaItem item) => groupOfKind(
+      item.kind,
+      item.ext,
+      htmlDisplayable: item.htmlDisplayable,
+    );
+
+String describeItem(MediaItem item) => describeKind(
+      item.kind,
+      item.ext,
+      language: item.language,
+      lineCount: item.lineCount,
+    );
+
+String baseOf(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot <= 0 ? name : name.substring(0, dot);
+}
+
+const Map<String, String> _extMime = {
+  'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
+  'gif': 'image/gif', 'webp': 'image/webp', 'bmp': 'image/bmp',
+  'svg': 'image/svg+xml', 'ico': 'image/x-icon', 'tif': 'image/tiff',
+  'tiff': 'image/tiff', 'avif': 'image/avif', 'apng': 'image/apng',
+  'mp4': 'video/mp4', 'webm': 'video/webm',
+  'mov': 'video/quicktime', 'mp3': 'audio/mpeg', 'wav': 'audio/wav',
+  'm4a': 'audio/mp4', 'aac': 'audio/aac', 'm4v': 'video/x-m4v',
+  'ogg': 'audio/ogg', 'flac': 'audio/flac', 'pdf': 'application/pdf',
+  'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
+  'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
+  'json': 'application/json', 'csv': 'text/csv', 'tsv': 'text/tab-separated-values',
+  'xml': 'application/xml', 'css': 'text/css', 'js': 'text/javascript',
+  'mjs': 'text/javascript', 'yaml': 'text/yaml', 'yml': 'text/yaml',
+};
+
+String mimeFor(String name) => _extMime[extOf(name)] ?? 'application/octet-stream';
+
+/// ------------------------------------------------------------
+/// Capability model (PRD 2.0 §6.3). One boolean "supported" is not enough:
+/// a file can be indexable without being previewable, playable or runnable.
+/// ------------------------------------------------------------
+enum Capability {
+  indexed('已索引', Icons.inventory_2_outlined),
+  metadata('元数据', Icons.data_object),
+  thumbnail('缩略图', Icons.photo_size_select_actual_outlined),
+  preview('可预览', Icons.visibility_outlined),
+  play('可播放', Icons.play_circle_outline),
+  run('可运行', Icons.play_circle_filled_rounded),
+  edit('可编辑', Icons.edit_outlined);
+
+  const Capability(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+/// ------------------------------------------------------------
+/// A single indexed file. Original file is never modified.
+/// ------------------------------------------------------------
+class MediaItem {
+  MediaItem({
+    required this.sourceId,
+    required this.rel,
+    required this.name,
+    required this.dir,
+    required this.kind,
+    required this.size,
+    required this.modified,
+    this.createdAt,
+    this.file,
+    this.demoBytes,
+    this.absPath,
+    this.shotAt,
+    this.camera,
+    this.pixelWidth,
+    this.pixelHeight,
+    this.dhash,
+    this.avgRgb,
+    this.luma,
+    this.audio,
+  }) : indexedAt = DateTime.now() {
+    // 索引里已经有真实像素尺寸，卡片就该一上屏就是对的比例。
+    // 以前要等缩略图解码完才知道宽高，瀑布流会因此整列回流一次——
+    // 这正是「首屏过后再算」方案躲不掉的那一下跳动。
+    final w = pixelWidth, h = pixelHeight;
+    if (w != null && h != null && h > 0 && w > 0) aspect = w / h;
+    // 时长同理：索引里已经算好了，卡片不必等 `<audio>` 去 load 一遍才知道。
+    final d = audio?.durationMs;
+    if (d != null && d > 0) duration = d / 1000;
+  }
+
+  final String sourceId;
+  final String rel;
+  final String name;
+  final String dir;
+  final MediaKind kind;
+  int size;
+  DateTime modified;
+  final DateTime? createdAt;
+  final DateTime indexedAt;
+  /// 用户手动挑进来的本地文件句柄。Web 是浏览器 `File`，桌面是磁盘路径；
+  /// 两者只在「能被异步读成字节」这一点上一致，所以类型就是 [PickedFile]。
+  PickedFile? file;
+  final Uint8List? demoBytes;
+
+  /// Absolute path on this machine when the item came from the local index
+  /// service (`File Access Layer`, desktop backend). Null for the browser
+  /// picker and for demo assets.
+  final String? absPath;
+  int revision = 0;
+
+  // metadata discovered during thumbnails / sniffing
+  int? width;
+  int? height;
+  double? aspect;
+  double? duration;
+  int? pages;
+  String? dominant;
+  int? lineCount;
+  String? language;
+  String? textPeek;
+  String? signature;
+  String? mismatch;
+  bool thumbFailed = false;
+  int viewCount = 0;
+
+  /// 音频探针结果（索引 v7 起）：时长 / 码率 / 采样率 / 标签 / 响度 / 包络。
+  /// 图片为 null。这些字段全部由索引侧解码得出，界面不再为「读一下时长」
+  /// 而去加载音频文件。
+  final AudioInfo? audio;
+
+  /// Subject focal point chosen by the cover algorithm, in `Alignment`
+  /// coordinates (-1..1). Null until the image has been analysed.
+  double? focalX;
+  double? focalY;
+
+  /// EXIF 拍摄时间。照片导出/解压后 mtime 会被改写成"拷贝那一刻"，
+  /// 时间轴必须按拍摄时间排，否则同一批照片会全部堆在导出当天。
+  DateTime? shotAt;
+
+  /// EXIF 相机标识（厂商 + 机型），如 "Apple iPhone 15 Pro"。
+  String? camera;
+
+  /// 解码得到的真实像素尺寸。命名带 `pixel` 前缀，避免和界面上的 `width`
+  /// （卡片逻辑宽度）撞名——这两个完全不是一回事。
+  int? pixelWidth;
+  int? pixelHeight;
+
+  /// 64 位 dHash（16 位十六进制串）。判断「同一张图」用。
+  String? dhash;
+
+  /// 平均色 0xRRGGBB 与明度 0..100，用于「偏暖 / 偏冷 / 偏暗」这类检索。
+  int? avgRgb;
+  int? luma;
+
+  /// 横 / 竖 / 方。没有像素信息时返回 null，调用方据此跳过几何筛选。
+  String? get orientation {
+    final w = pixelWidth, h = pixelHeight;
+    if (w == null || h == null || h == 0) return null;
+    final a = w / h;
+    if (a > 1.05) return 'landscape';
+    if (a < 0.95) return 'portrait';
+    return 'square';
+  }
+
+  /// 冷暖：红通道明显高于蓝通道算暖，反之算冷，差值小于 12 视为中性。
+  /// 阈值取 12 是因为平均色本身被压缩过，再小就分不清白墙和天空了。
+  String? get temperature {
+    final v = avgRgb;
+    if (v == null) return null;
+    final r = (v >> 16) & 0xFF, b = v & 0xFF;
+    final d = r - b;
+    if (d > 12) return 'warm';
+    if (d < -12) return 'cool';
+    return 'neutral';
+  }
+
+  /// 「这张东西属于哪一刻」的唯一口径：有 EXIF 用拍摄时间，没有就用 mtime。
+  /// 时间轴、日期分组、卡片上的日期统一读它，别在调用点各写一遍 `??`。
+  DateTime get when => shotAt ?? modified;
+
+  /// Debug note describing why this cover was picked (e.g. "3.2s · sharp,
+  /// well-lit"). Internal only, not surfaced in the UI.
+  String? coverNote;
+
+  /// Real amplitude envelope (0..1) decoded from the audio itself. Replaces
+  /// the old name-hash pseudo-waveform.
+  List<double>? peaks;
+
+  /// Triangle count of the rendered 3D thumbnail, when one was produced.
+  int? meshTriangles;
+
+  /// True when a deck's embedded first-slide preview was extracted.
+  bool deckPreview = false;
+
+  /// True once a representative audition window has been measured.
+  bool get hasAudition =>
+      auditionStart != null && auditionEnd != null && auditionEnd! > auditionStart!;
+
+  /// The most recognisable segment, chosen by the audition algorithm.
+  double? auditionStart;
+  double? auditionEnd;
+  String? auditionNote;
+
+  /// Whether an HTML file can be presented directly. Null = not yet judged,
+  /// which the centre rules treat as "other".
+  bool? htmlDisplayable;
+
+  /// Full markup kept for rendering a displayable page inside its card.
+  /// Only filled when the page is judged presentable.
+  String? htmlPreview;
+
+  /// 扩展名只由文件名决定，而文件名不会变。以前每次访问都 `substring` +
+/// `toLowerCase` 造一个新字符串——全量 18 万条时，筛选 / 计数 / 排序一轮
+/// 就要调用几十万次，这条 getter 就变成了实打实的 CPU 与 GC 开销。
+late final String ext = extOf(name);
+  String get id => '$sourceId|$rel';
+
+  /// Thumbnail cache key. A content revision invalidates cached previews
+  /// without changing the stable identity used by selections and collections.
+  String get cacheKey => '$id#$revision';
+
+  /// Rebind a changed source file. Stable identity and user data stay put;
+  /// only source facts and derived metadata are refreshed.
+  void rebind(PickedFile next, {required int size, required DateTime modified}) {
+    file = next;
+    this.size = size;
+    this.modified = modified;
+    revision++;
+    _resetDerived();
+  }
+
+  /// Same contract as [rebind], for items served by the local index service:
+  /// the path never changes, only size / mtime move.
+  void rebindRemote({required int size, required DateTime modified}) {
+    this.size = size;
+    this.modified = modified;
+    revision++;
+    _resetDerived();
+  }
+
+  /// Forget everything learned from the previous content. The next thumbnail
+  /// request sees a new [cacheKey], so stale previews cannot be reused.
+  void _resetDerived() {
+    width = null;
+    height = null;
+    aspect = null;
+    duration = null;
+    focalX = null;
+    focalY = null;
+    coverNote = null;
+    peaks = null;
+    auditionStart = null;
+    auditionEnd = null;
+    auditionNote = null;
+    htmlDisplayable = null;
+    htmlPreview = null;
+    meshTriangles = null;
+    deckPreview = false;
+    pages = null;
+    dominant = null;
+    lineCount = null;
+    language = null;
+    textPeek = null;
+    signature = null;
+    mismatch = null;
+    thumbFailed = false;
+  }
+
+  String get mime => mimeFor(name);
+  bool get previewable => kind.previewable;
+  bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
+  /// Formats we can turn into a real picture: photos, SVG, a video frame, a
+  /// rasterised 3D mesh, or a deck's embedded first-slide preview.
+  /// Reading documents (docx/xlsx) are excluded — we cannot render their pages,
+  /// so they belong to the description-led centre.
+  bool get hasFrameThumb =>
+      kind == MediaKind.image ||
+      kind == MediaKind.svg ||
+      kind == MediaKind.video ||
+      kind == MediaKind.model ||
+      (kind == MediaKind.office && kPresentationExts.contains(ext));
+  bool get hasLocalBytes => file != null || demoBytes != null || absPath != null;
+
+  /// True when the bytes live behind the local index service instead of a
+  /// browser `File` handle.
+  bool get isRemote => absPath != null;
+  bool get isTextLike => kind == MediaKind.markdown ||
+      kind == MediaKind.text ||
+      kind == MediaKind.code ||
+      kind == MediaKind.json ||
+      kind == MediaKind.csv ||
+      kind == MediaKind.html;
+
+  String get displayPath => '$dir/$name'.replaceAll(RegExp(r'^/+'), '');
+
+  /// Files that a browser can actually decode / execute on this platform.
+  bool get playableInBrowser {
+    if (kind == MediaKind.video) {
+      return const {'mp4', 'm4v', 'webm', 'ogv'}.contains(ext);
+    }
+    if (kind == MediaKind.audio) {
+      return const {'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'}.contains(ext);
+    }
+    return false;
+  }
+
+  bool get runnable => kind == MediaKind.html;
+
+  List<Capability> get capabilities {
+    final caps = <Capability>[Capability.indexed, Capability.metadata];
+    if (hasFrameThumb || isTextLike || kind == MediaKind.pdf || kind == MediaKind.audio) {
+      caps.add(Capability.thumbnail);
+    }
+    if (previewable) caps.add(Capability.preview);
+    if (playableInBrowser) caps.add(Capability.play);
+    if (runnable) caps.add(Capability.run);
+    return caps;
+  }
+}
+
+class LibrarySource {
+  LibrarySource({
+    required this.id,
+    required this.name,
+    required this.addedAt,
+    this.isDemo = false,
+    this.isMachine = false,
+    this.ephemeral = false,
+  });
+  final String id;
+  final String name;
+  final DateTime addedAt;
+  final bool isDemo;
+
+  /// True for the desktop "本机" source backed by the local index service.
+  final bool isMachine;
+  final bool ephemeral;
+  int count = 0;
+}
+
+/// ------------------------------------------------------------
+/// formatting helpers
+/// ------------------------------------------------------------
+String humanSize(int bytes) {
+  if (bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  double v = bytes.toDouble();
+  int i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  final s = v >= 100 ? v.toStringAsFixed(0) : v >= 10 ? v.toStringAsFixed(1) : v.toStringAsFixed(2);
+  return '${s.replaceAll(RegExp(r'\.0+$'), '')} ${units[i]}';
+}
+
+String two(int n) => n.toString().padLeft(2, '0');
+
+String fmtDate(DateTime d) => '${d.year}/${two(d.month)}/${two(d.day)}';
+
+String fmtDateTime(DateTime d) => '${fmtDate(d)} ${two(d.hour)}:${two(d.minute)}';
+
+String fmtDur(double seconds) {
+  if (seconds.isNaN || seconds.isInfinite || seconds <= 0) return '';
+  final s = seconds.floor();
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  final sec = s % 60;
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${m}:${two(sec)}';
+}
+
+String relTime(DateTime d) {
+  final diff = DateTime.now().difference(d);
+  if (diff.inSeconds < 60) return '刚刚';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} 分钟前';
+  if (diff.inHours < 24) return '${diff.inHours} 小时前';
+  if (diff.inDays < 7) return '${diff.inDays} 天前';
+  return fmtDate(d);
+}
+
+String dayKey(DateTime d) => '${d.year}-${two(d.month)}-${two(d.day)}';
+
+String dayLabel(DateTime d) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(d.year, d.month, d.day);
+  final diff = today.difference(day).inDays;
+  if (diff == 0) return '今天';
+  if (diff == 1) return '昨天';
+  if (diff == 2) return '前天';
+  if (diff < 7) return '$diff 天前';
+  if (d.year == now.year) return '${d.month} 月 ${d.day} 日';
+  return '${d.year} 年 ${d.month} 月 ${d.day} 日';
+}
+
+String weekdayOf(DateTime d) => ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.weekday % 7];
+
+/// Best-effort language label for code / structured text (PRD 2.0 §5).
+String languageOf(String ext) {
+  const map = {
+    'md': 'Markdown',
+    'markdown': 'Markdown',
+    'json': 'JSON',
+    'csv': 'CSV',
+    'tsv': 'TSV',
+    'py': 'Python',
+    'dart': 'Dart',
+    'js': 'JavaScript',
+    'ts': 'TypeScript',
+    'html': 'HTML',
+    'css': 'CSS',
+    'sh': 'Shell',
+    'yaml': 'YAML',
+    'yml': 'YAML',
+    'toml': 'TOML',
+    'xml': 'XML',
+    'ini': 'INI',
+    'log': 'Log',
+    'txt': '纯文本',
+  };
+  return map[ext] ?? ext.toUpperCase();
+}
+
+/// deterministic hue for placeholder art
+double hueOf(String seed) {
+  var h = 0;
+  for (final c in seed.codeUnits) {
+    h = (h * 31 + c) % 360;
+  }
+  return h.toDouble();
+}

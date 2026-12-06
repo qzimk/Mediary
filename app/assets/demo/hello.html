@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Mediary · 索引进度</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: radial-gradient(circle at 30% 20%, #1b222c, #07090c 65%);
+      color: #eef1f6; font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    .card {
+      width: 340px; padding: 26px 28px; border-radius: 16px;
+      background: rgba(20, 24, 30, .86); border: 1px solid rgba(255,255,255,.08);
+      box-shadow: 0 24px 60px rgba(0,0,0,.55);
+    }
+    h1 { margin: 0 0 4px; font-size: 17px; letter-spacing: .5px; }
+    p.sub { margin: 0 0 22px; font-size: 11px; color: #8b93a1; letter-spacing: 1.6px; }
+    .row { display: flex; justify-content: space-between; font-size: 12px; color: #b9c0cb; margin-bottom: 8px; }
+    .bar { height: 6px; border-radius: 6px; background: rgba(255,255,255,.08); overflow: hidden; }
+    .bar i { display: block; height: 100%; width: 62%; background: linear-gradient(90deg, #e8b473, #f6d9ae); }
+    .stats { display: flex; gap: 18px; margin-top: 20px; font-size: 11px; color: #616977; }
+    .stats b { display: block; font-size: 18px; color: #e8b473; font-weight: 600; margin-bottom: 2px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>正在整理你的素材</h1>
+    <p class="sub">SCANNING · 1,204 FILES</p>
+    <div class="row"><span>缩略图</span><span>62%</span></div>
+    <div class="bar"><i></i></div>
+    <div class="stats">
+      <div><b>746</b>已生成</div>
+      <div><b>18</b>个格式</div>
+      <div><b>0</b>失败</div>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,270 @@
+/// 桌面实现：图片探针走 Flutter 自己的编解码器，其余全部降级。
+///
+/// 图片是唯一一条在桌面端完整可用的路径：`ui.ImageDescriptor` 能只读文件头
+/// 拿到真实像素尺寸（不解码整张图），再按 32px 宽解一次拿主色采样。这比
+/// 浏览器那套"造 objectURL → 建 `<img>` → 等 onload → 画进 canvas"又快又稳。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'types.dart';
+import 'trace.dart';
+
+/// 读图片的固有尺寸，并顺手解一张 32px 宽的采样图。
+///
+/// 失败（不是图片 / 编解码器不支持）返回 null，调用方按"没有缩略图"处理。
+Future<ImageProbe?> probeImage(Uint8List bytes, {String? mime}) async {
+  ui.ImmutableBuffer? buffer;
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
+  ui.Image? image;
+  try {
+    buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    if (width <= 0 || height <= 0) return null;
+
+    codec = await descriptor.instantiateCodec(targetWidth: 32);
+    final frame = await codec.getNextFrame();
+    image = frame.image;
+    final sampleW = image.width;
+    final sampleH = image.height;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final sample = data == null ? null : data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    return ImageProbe(width: width, height: height, sample: sample, sampleW: sampleW, sampleH: sampleH);
+  } catch (_) {
+    return null;
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer?.dispose();
+  }
+}
+
+/// svg / ico 栅格化：Flutter 的编解码器两者都不认。
+///
+/// TODO(桌面): 接 `flutter_svg`（svg）与一段 ICO 解析（ico）后在这里补上实现，
+/// 缩略图管线不需要改——它只认返回 null 与非 null。
+Future<RasterImage?> rasterizeImage(Uint8List bytes, {required String mime, required bool vector}) async => null;
+
+/// 视频取帧：ffmpeg 子进程。
+///
+/// 桌面侧此前一直是 `return null`，于是视频卡永远只有占位、底部胶片条永远空白
+/// —— 不是"慢"，而是这条路径根本没实现。这里补上：`ffprobe` 读一次宽高与时长，
+/// 之后每次取帧起一次 `ffmpeg`，一帧一进程。
+///
+/// 为什么不走 `media_kit`：它已经在依赖里，但 `Player` 是播放器不是取帧器，
+/// 拿单帧要走 `screenshot()`，必须先把画面渲染起来并等首帧回调，重（要建渲染
+/// 上下文、要走 vsync），一次性取帧用不上。ffmpeg 一次调用就是一次纯解码，
+/// 不碰 GPU、不影响主进程帧率。
+Future<VideoSampler?> openVideoPath(String path) async => _FfmpegSampler.open(path);
+
+/// 原接口保留给"只给 URL"的调用方（Web 侧语义），桌面拿到的是本机文件路径，
+/// 走 [openVideoPath]；这里能读出路径就转过去，读不出就降级。
+Future<VideoSampler?> openVideo(String url) async {
+  final path = _pathOfFileUrl(url);
+  return path == null ? null : _FfmpegSampler.open(path);
+}
+
+/// `http://127.0.0.1:8790/file?path=<encoded>` → 本机路径。
+String? _pathOfFileUrl(String url) {
+  try {
+    final uri = Uri.parse(url);
+    final p = uri.queryParameters['path'] ?? uri.queryParameters['p'];
+    if (p != null && p.isNotEmpty) return p;
+  } catch (_) {}
+  return null;
+}
+
+class _FfmpegSampler implements VideoSampler {
+  _FfmpegSampler(this.path, this._ffmpeg, this.width, this.height, this.duration);
+
+  final String path;
+  final String _ffmpeg;
+
+  @override
+  final int width;
+  @override
+  final int height;
+  @override
+  final double duration;
+
+  @override
+  /// 浏览器取帧不花钱（同一个 `<video>` 反复 seek），候选给足。
+  @override
+  int get analysisSamples => 3;
+
+  /// ffmpeg 的 `thumbnail` 滤镜在内部比较候选帧，管线不用自己打分。
+  @override
+  bool get picksOwnCover => true;
+
+  static String? _ffCache;
+  static bool _probed = false;
+
+  /// ffmpeg 位置：PATH 优先，其次 WinGet 的转发目录，再次常见安装位。
+  static String? _find(String exe) {
+    final local = Platform.environment['LOCALAPPDATA'];
+    final candidates = <String>[
+      exe,
+      if (local != null) '$local\\Microsoft\\WinGet\\Links\\$exe.exe',
+      'C:\\ffmpeg\\bin\\$exe.exe',
+      'C:\\Program Files\\ffmpeg\\bin\\$exe.exe',
+    ];
+    for (final c in candidates) {
+      if (!c.contains('\\') && !c.contains('/')) return c; // 交给 PATH
+      if (File(c).existsSync()) return c;
+    }
+    return null;
+  }
+
+  static Future<VideoSampler?> open(String path) async {
+    if (!_probed) {
+      _probed = true;
+      _ffCache = _find('ffmpeg');
+    }
+    final ff = _ffCache;
+    if (ff == null) return null;
+    if (!File(path).existsSync()) return null;
+
+    final sw = Stopwatch()..start();
+    var w = 0;
+    var h = 0;
+    var dur = 0.0;
+    try {
+      final r = await Process.run(
+        _find('ffprobe') ?? 'ffprobe',
+        [
+          '-v', 'error',
+          '-select_streams', 'v:0',
+          '-show_entries', 'stream=width,height:format=duration',
+          '-of', 'json',
+          path,
+        ],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      ).timeout(const Duration(seconds: 15));
+      final json = jsonDecode(r.stdout as String) as Map<String, dynamic>;
+      final streams = (json['streams'] as List?) ?? const [];
+      if (streams.isNotEmpty) {
+        final s = streams.first as Map<String, dynamic>;
+        w = (s['width'] as num?)?.toInt() ?? 0;
+        h = (s['height'] as num?)?.toInt() ?? 0;
+      }
+      final fmt = json['format'] as Map<String, dynamic>?;
+      final d = double.tryParse('${fmt?['duration'] ?? ''}') ?? 0;
+      if (d.isFinite && d > 0) dur = d;
+    } catch (_) {
+      return null;
+    }
+    if (w <= 0 || h <= 0) return null;
+    if (traceEnabled) traceLog('VSAMP open ${sw.elapsedMilliseconds}ms ${w}x$h d=${dur.toStringAsFixed(2)}');
+    return _FfmpegSampler(path, ff, w, h, dur);
+  }
+
+  Future<Uint8List?> _run(List<String> args) async {
+    final sw = Stopwatch()..start();
+    Process? p;
+    try {
+      // `Process.start` 的 stdout 是原始字节流（无编码参数），正好直接收 JPEG/RGBA。
+      p = await Process.start(_ffmpeg, args);
+      final chunks = <int>[];
+      final done = p.stdout.listen(chunks.addAll).asFuture<void>();
+      await done.timeout(const Duration(seconds: 25));
+      await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () {
+        p?.kill();
+        return -1;
+      });
+      if (chunks.isEmpty) return null;
+      if (traceEnabled) {
+        traceLog('VSAMP run ${sw.elapsedMilliseconds}ms out=${chunks.length}B'
+            ' ${args.contains('-pix_fmt') ? 'rgba' : 'jpeg'}');
+      }
+      return Uint8List.fromList(chunks);
+    } catch (_) {
+      p?.kill();
+      return null;
+    } finally {
+      p?.stdin.close().catchError((_) {});
+    }
+  }
+
+  @override
+  Future<Uint8List?> frameRgba(double seconds, int size) {
+    final t = _stamp(seconds);
+    return _run([
+      '-v', 'error',
+      // `-ss` 放在 `-i` 之前：按关键帧快速定位，不把前面整段解一遍。
+      '-ss', t, '-i', path,
+      '-frames:v', '1',
+      // 等比缩进正方形再补黑边：打分器（cover.dart）按 size×size 读像素。
+      '-vf', 'scale=$size:$size:force_original_aspect_ratio=decrease,'
+          'pad=$size:$size:(ow-iw)/2:(oh-ih)/2:color=black',
+      '-pix_fmt', 'rgba',
+      '-f', 'rawvideo',
+      '-',
+    ]);
+  }
+
+  @override
+  Future<Uint8List?> coverJpeg(double seconds, int width, int height, {double quality = 0.82}) {
+    final q = (31 - (quality * 31).round()).clamp(2, 31);
+    final edge = 'scale=$width:$height:force_original_aspect_ratio=decrease';
+    // 负数 = "自己挑代表帧"：从 8% 处开始，让 `thumbnail` 在随后的一小段里
+    // 挑一帧最有代表性的（躲开纯黑开场、标题卡），仍然只解一小段因此很快。
+    if (seconds < 0) {
+      final from = duration > 0
+          ? (duration * 0.08).clamp(0.0, math.max(0.0, duration - 1.0))
+          : 0.0;
+      return _run([
+        '-v', 'error',
+        '-ss', from.toStringAsFixed(3), '-i', path,
+        '-frames:v', '1',
+        '-vf', 'thumbnail=60,$edge',
+        '-q:v', '$q',
+        '-f', 'mjpeg',
+        '-',
+      ]);
+    }
+    final t = _stamp(seconds);
+    return _run([
+      '-v', 'error',
+      '-ss', t, '-i', path,
+      '-frames:v', '1',
+      '-vf', edge,
+      '-q:v', '$q',
+      '-f', 'mjpeg',
+      '-',
+    ]);
+  }
+
+  String _stamp(double seconds) {
+    var t = seconds;
+    if (!t.isFinite || t < 0) t = 0;
+    if (duration > 0) t = t.clamp(0, math.max(0, duration - 0.15));
+    return t.toStringAsFixed(3);
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
+/// 音频时长：桌面端不需要单独读——索引服务已经在 `/api/index` 里给了 `au.d`。
+Future<double?> audioDurationOf(String url) async => null;
+
+/// 音频采样：需要解码后端。
+///
+/// 桌面端的波形来自索引侧的 `au.wv`（目前 WAV 才有），所以这里返回 null
+/// 不会让波形消失，只是 MP3/FLAC 暂时没有真实包络。
+Future<List<double>?> audioSamples(Uint8List bytes, {int maxSamples = 200000}) async => null;
+
+/// PDF 首页渲染：需要 pdfium。
+///
+/// TODO(桌面): 首版不做，PDF 卡片显示占位，预览给出"用系统阅读器打开"。
+Future<PageRender?> renderPdfPage(Uint8List bytes) async => null;

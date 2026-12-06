@@ -1,0 +1,753 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, PointerScrollEvent;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/scheduler.dart';
+
+import '../library.dart';
+import '../perf.dart';
+import '../design/tokens.dart';
+import '../theme.dart';
+import '../thumbs.dart';
+import '../plat/trace.dart';
+
+/// 回归脚本用的滚动手柄：由当前挂载的 [ScrollMemory] 注册。
+void Function(double dy)? debugScrollJump;
+
+/// 全站不要系统滚动条：网页里那条灰条既不跟主题走，也不记录位置。
+/// 只保留滚动手势，竖条由 [SlimScrollbar] 自己画。
+class AppScrollBehavior extends MaterialScrollBehavior {
+  const AppScrollBehavior();
+
+  @override
+  Widget buildScrollbar(
+          BuildContext context, Widget child, ScrollableDetails details) =>
+      child;
+}
+
+/// 会记位置的滚动容器。
+///
+/// 之前的问题：`filtered()` 换 key 就清空结果 → `GalleryView` 用骨架屏替换
+/// 整棵滚动视图 → `ScrollPosition` 被销毁 → 数据回来从 0 开始，看起来就是
+/// 「滚到一半突然弹回顶端」。这里做两件事：
+///   1. 控制器在页面内保留，偏移量按「页面 × 视图」写进 localStorage；
+///   2. 自己画一条细滚动条，可拖、可点轨道，不依赖浏览器默认实现。
+class ScrollMemory extends StatefulWidget {
+  const ScrollMemory({
+    super.key,
+    required this.lib,
+    required this.builder,
+    this.rightInset = 0,
+    this.bottomInset = 0,
+    this.progressive = true,
+  });
+
+  final Library lib;
+  final Widget Function(BuildContext context, ScrollController controller)
+      builder;
+
+  /// 滚动条距右边的距离（信息面板打开时可以让开）。
+  final double rightInset;
+  final double bottomInset;
+
+  /// 滚动到底是否继续展开下一批（渐进载入）。
+  ///
+  /// 只对文件视图（瀑布流/网格/时间轴/文件夹/列表）成立：那边一屏可能对应
+  /// 上万张卡，分批进内存是真省。智能首页与内容集合页是「模块墙 / 封面墙」，
+  /// 内容量本来就小且自成一体，接上这套会变成滚到底莫名其妙多出一批，
+  /// 还会弹出「正在载入下一批」的回执，所以那两个页面显式传 false。
+  final bool progressive;
+
+  @override
+  State<ScrollMemory> createState() => _ScrollMemoryState();
+}
+
+class _ScrollMemoryState extends State<ScrollMemory> {
+  late String _slot;
+  late ScrollController _controller;
+  double _restore = 0;
+  bool _restored = false;
+  late int _resetTick;
+
+  /// 恢复过程中会多次 jump，不能把中间位置写回存档，否则下次就记错了。
+  bool _restoring = false;
+  DateTime _ignoreWritesUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _slot = widget.lib.scrollKey;
+    _restore = widget.lib.scrollOffsetOf(_slot);
+    _restoring = _restore > 0;
+    _resetTick = widget.lib.scrollResetTick;
+    _controller = ScrollController(initialScrollOffset: _restore);
+    _controller.addListener(_onScroll);
+    // 回归脚本要能把列表滚到指定位置（注入滚轮事件在 Impeller 下不可靠）。
+    debugScrollJump = (dy) {
+      if (!_controller.hasClients) return;
+      final max = _controller.position.maxScrollExtent;
+      _controller.jumpTo(dy.clamp(0.0, max));
+    };
+  }
+
+  @override
+  void didUpdateWidget(covariant ScrollMemory old) {
+    super.didUpdateWidget(old);
+    // 排序换了之类「明确要求回顶」的动作。
+    if (_resetTick != widget.lib.scrollResetTick) {
+      _resetTick = widget.lib.scrollResetTick;
+      _restore = 0;
+      _restoring = false;
+      _restored = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_controller.hasClients) return;
+        if (_controller.offset != 0) _controller.jumpTo(0);
+      });
+    }
+    // 换页面 / 换视图：换槽位，各自记住各自的偏移。
+    if (_slot != widget.lib.scrollKey) {
+      _controller.removeListener(_onScroll);
+      if (!_restoring) {
+        widget.lib.rememberScroll(
+            _slot, _controller.hasClients ? _controller.offset : _restore);
+      }
+      _controller.dispose();
+      _slot = widget.lib.scrollKey;
+      _restore = widget.lib.scrollOffsetOf(_slot);
+      _restoring = _restore > 0;
+      _controller = ScrollController(initialScrollOffset: _restore)
+        ..addListener(_onScroll);
+      _restored = false;
+    }
+  }
+
+  void _onScroll() {
+    if (_restoring || !_controller.hasClients) return;
+    if (DateTime.now().isBefore(_ignoreWritesUntil)) return;
+    widget.lib.rememberScroll(_slot, _controller.offset);
+  }
+
+  @override
+  void dispose() {
+    widget.lib.flushScroll();
+    _controller.removeListener(_onScroll);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _scheduleRestore();
+    return Listener(
+      // 「已经贴在底部、滚轮继续往下」的唯一可靠入口。
+      // 这时 pointerScroll 的目标位置等于当前位置，Flutter 静默返回，
+      // ScrollUpdate / Overscroll 通知一个都不发；只有原始的滚轮信号
+      // （PointerScrollEvent，中键自动滚动在浏览器里也走这里）能抓到。
+      // 拖滚动条是 jumpTo，不产生指针信号，所以「拖滚动条永不展开」不受影响。
+      onPointerSignal: (e) {
+        if (widget.progressive &&
+            e is PointerScrollEvent &&
+            e.scrollDelta.dy > 0 &&
+            _controller.hasClients &&
+            _controller.position.extentAfter < 900) {
+          widget.lib.loadMoreItems();
+        }
+      },
+      child: Stack(
+        children: [
+          Positioned.fill(
+            // 用户自己动手了：立刻放弃“补位置”，绝不和用户抢。
+            // 只认有方向的滚动——程序 jumpTo 结束时补发的 idle 通知不算。
+            child: NotificationListener<UserScrollNotification>(
+              onNotification: (n) {
+                if (n.direction != ScrollDirection.idle) {
+                  _restoring = false;
+                  _restored = true;
+                }
+                return false;
+              },
+              child: widget.builder(context, _controller),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            bottom: widget.bottomInset,
+            right: widget.rightInset + 2,
+            width: 12,
+            child: SlimScrollbar(controller: _controller),
+          ),
+          // 「又载入了一批」的可见回执，浮在列表底部中央。
+          Positioned(
+            left: 0,
+            right: widget.rightInset,
+            bottom: widget.bottomInset + 40,
+            // 恢复滚动位置时后台也在成批补内容，那不是用户动作，别弹提示。
+            child: IgnorePointer(
+              child: BatchNotice(
+                lib: widget.lib,
+                active: () => widget.progressive && !_restoring,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 内容刚到位时，把位置补回去。只在「本槽位第一次有内容」时做一次，
+  /// 之后完全交给控制器，避免和用户抢滚动。
+  ///
+  /// 深位置需要配合增量载入：列表首屏只铺 120 条，直接跳到第 9000px 会被
+  /// 夹到当前底部。这里先按需 loadMore，够了再跳，用户回到页面仍在原位。
+  void _scheduleRestore() {
+    if (_restored || _restore <= 0) return;
+    _restored = true;
+    final target = _restore;
+    var tries = 0;
+    var stable = 0;
+
+    void finish() {
+      _restoring = false;
+      // 刚跳完的一瞬间布局还会夹一次位置，别把夹过的值当作用户选择记下来。
+      _ignoreWritesUntil =
+          DateTime.now().add(const Duration(milliseconds: 600));
+      if (traceEnabled) traceLog('RESTORE done tries=$tries target=$target');
+    }
+
+    void step() {
+      if (!mounted) {
+        _restoring = false;
+        return;
+      }
+      if (!_controller.hasClients) {
+        if (tries++ < 40) {
+          Future<void>.delayed(const Duration(milliseconds: 120), step);
+        } else {
+          _restored = false;
+          finish();
+        }
+        return;
+      }
+      final pos = _controller.position;
+      final max = pos.maxScrollExtent;
+      // jumpTo 会先把 pixels 设成目标值，真正可滚的长度要等下一次布局，
+      // 所以必须「像素到位 + 内容够长」连续两拍成立才算恢复完成。
+      if (pos.pixels + 1 >= target && max + 1 >= target) {
+        if (++stable >= 2) {
+          finish();
+          return;
+        }
+      } else {
+        stable = 0;
+      }
+      if (tries++ > 160) {
+        finish();
+        return;
+      }
+      // 恢复策略：**先把内容补够，再一次跳到位**。
+      //
+      // 以前是每有一点点新内容就 `jumpTo(min(target, max))`：要回 148498px
+      // 就得沿途跳二十多次，而每一次跳完，视口都在"半新半旧"的布局里重建
+      // 一整屏卡片（含 RepaintBoundary/阴影/圆角裁剪）。实测这条路 3 次里
+      // 崩 2–3 次（0xC0000005，stderr 只有 Impeller 的 16x0 噪声，不指向真凶）。
+      // 改成只在长度真够的时候跳一次，中间只负责 loadMore，重建次数从
+      // 二十几次降到 1 次。
+      var canJump = max + 1 >= target;
+      if (!canJump &&
+          widget.progressive &&
+          !widget.lib.viewLoading &&
+          widget.lib.hasMoreItems) {
+        // 首屏只铺 120 条，深位置要靠增量载入把内容补出来。
+        widget.lib.loadMoreItems();
+      } else if (!canJump) {
+        // 内容长不动了（到底 / 不能再展开）：贴在能到的位置收工。
+        if (max > pos.pixels + 1) _controller.jumpTo(max);
+        finish();
+        return;
+      }
+      if (canJump && pos.pixels + 1 < target) {
+        _controller.jumpTo(target);
+      }
+      if (traceEnabled && tries % 10 == 0) {
+        traceLog('RESTORE t=$tries px=${pos.pixels.round()} max=${max.round()}'
+            ' target=${target.round()}');
+      }
+      Future<void>.delayed(const Duration(milliseconds: 220), step);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => step());
+  }
+}
+
+/// 自绘细滚动条：静止时隐去，滚动或悬停时出现，可拖拽、可点轨道。
+class SlimScrollbar extends StatefulWidget {
+  const SlimScrollbar({super.key, required this.controller, this.minThumb = 8});
+  final ScrollController controller;
+
+  /// 只是「别小到看不见 / 抓不住」的下限，不是排版参数。
+  /// 早先是 42，大列表里内容比视口高二十倍时，滑块本该 20px 却被撑到 42px，
+  /// 看起来就像「它以为只有这么多内容」，拖动换算也跟着偏。
+  final double minThumb;
+
+  @override
+  State<SlimScrollbar> createState() => _SlimScrollbarState();
+}
+
+class _SlimScrollbarState extends State<SlimScrollbar> {
+  bool _hover = false;
+  bool _dragging = false;
+  bool _scrolling = false;
+  Timer? _idle;
+
+  /// 指针落点到 thumb 顶端的距离。抓住 thumb 拖动时要保持这个距离不变，
+  /// thumb 才会「黏在指针下面」；否则按下的一瞬间就会跳一下。
+  double _grab = 0;
+
+  /// 拖拽基准：按下时的像素位置、指针 y、当时的 travel 与可滚长度。
+  ///
+  /// 不用「每次由指针绝对位置反算」，是因为这里的列表会在拖到底时继续
+  /// 增量加载：maxScrollExtent 一变，同一个 thumb 位置对应的像素就变大，
+  /// 内容会被一路「甩」下去（实测拖 40px 后内容多走了 1.7 万像素）。
+  /// 冻结按下瞬间的 max/travel，只按指针相对位移换算，就没有这个漂移。
+  double _dragStartPixels = 0;
+  double _dragStartY = 0;
+
+  /// 拖动期间冻结的换算比例。
+  /// 拖到底会触发增量载入、maxScrollExtent 变大，如果每帧重算比例，
+  /// 指针走同样一段距离对应的像素却在变，手感会忽快忽慢。
+  double _scale = 0;
+
+  /// 拖动期间的目标像素：既是「待落地的跳转」，也用来画 thumb，
+  /// 让滑块严格跟着指针走，而不是跟着（慢一帧的）实际偏移。
+  double _dragTarget = 0;
+
+  /// 一帧最多落地一次跳转。指针事件在 web 上可以到几百赫兹，
+  /// 每个事件都 jumpTo 等于同一帧里反复重建视口——大跨度拖动最直接的开销。
+  bool _seekQueued = false;
+  double? _seekWanted;
+
+  /// 只用于 ?perf=1 的诊断：这次拖动收到了多少指针移动、真正落地了几次跳转。
+  int _scrubMoves = 0;
+  int _scrubJumps = 0;
+
+  /// 这次拖动是否已进入「大跨度」降级态（跨过一屏半才置位）。
+  /// 微调式的短拖动保持原样：真卡、真缩略图、实时解码。
+  bool _scrubArmed = false;
+
+  /// 拖动中静止多久算「滞留」：用户停下来，说明他想看清这一段。
+  static const Duration _holdAfter = Duration(milliseconds: 260);
+
+  /// 滞留计时。每次指针移动都重置；到点就把降级态撤掉，让真卡与缩略图
+  /// 回到这一屏——这就是「拖滚动条预览」的落点。
+  Timer? _hold;
+
+  /// 上一次揭示（或起拖）时指针所在的位置，用来做「重新降级」的回滞：
+  /// 揭示后再动 120px 以上才认为用户又飞起来了，否则停一下动一下会来回
+  /// 整屏换卡，比不揭示还卡。
+  double? _revealY;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onController);
+  }
+
+  @override
+  void didUpdateWidget(covariant SlimScrollbar old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_onController);
+      widget.controller.addListener(_onController);
+    }
+  }
+
+  @override
+  void dispose() {
+    _idle?.cancel();
+    _hold?.cancel();
+    widget.controller.removeListener(_onController);
+    // 拖动中途被销毁（切视图、换筛选）就拿不到 dragEnd 了。
+    // scrub 是静态开关，漏关会让缩略图与卡片永远停在拖动态，这里必须补一刀。
+    if (_scrubArmed) {
+      _scrubArmed = false;
+      ThumbEngine.endScrub();
+    }
+    super.dispose();
+  }
+
+  void _onController() {
+    if (!mounted) return;
+    // 这里必须无条件重绘：旧版只在「刚开始滚动」时 setState 一次，
+    // 拖动过程中 _scrolling 恒为 true，于是 thumb 整段拖动都不重绘——
+    // 内容在动、滑块钉在原地，看起来就是完全不跟手。
+    setState(() => _scrolling = true);
+    _idle?.cancel();
+    _idle = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _scrolling = false);
+    });
+  }
+
+  bool get _awake => _hover || _dragging || _scrolling;
+
+  /// 守望「拖动中途停下来」。
+  ///
+  /// 降级态（色块）只在**移动**时才是对的：它省掉了整屏卡片的构建与解码。
+  /// 但用户停下来，就是要看清这些色块到底是哪几张图——这时应当把真卡挂
+  /// 回来，并让这一屏的缩略图优先开跑（[ThumbEngine.endScrub] 会清掉拖动
+  /// 期间累积的滚动暂停，在屏卡片随即重取；屏外的卡片根本不会被实例化，
+  /// 所以「优先」是天然的）。继续拖则按 [_revealY] 回滞重新降级。
+  void _armHold() {
+    _hold?.cancel();
+    _hold = Timer(_holdAfter, () {
+      if (!mounted || !_dragging || !_scrubArmed) return;
+      _scrubArmed = false;
+      _revealY = _lastPointerY;
+      ThumbEngine.endScrub();
+    });
+  }
+
+  /// 最近一次指针 y（滞留时把回滞基准钉在这里）。
+  double _lastPointerY = 0;
+
+  /// 松手收尾：把还没落地的那次跳转补上，再结束整段拖动。
+  void _finishDrag(void Function(double) apply) {
+    _hold?.cancel();
+    _hold = null;
+    _revealY = null;
+    final want = _seekWanted;
+    _seekWanted = null;
+    if (want != null && widget.controller.hasClients) apply(want);
+    perfMark('scrubSeek', data: {
+      'moves': _scrubMoves,
+      'jumps': _scrubJumps,
+      'armed': _scrubArmed
+    });
+    if (_scrubArmed) {
+      _scrubArmed = false;
+      ThumbEngine.endScrub();
+    }
+    if (mounted) setState(() => _dragging = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, c) {
+        final trackH = c.maxHeight;
+        final controller = widget.controller;
+        if (!controller.hasClients || trackH <= 0)
+          return const SizedBox.shrink();
+        final pos = controller.position;
+        final viewport = pos.viewportDimension;
+        final total = pos.maxScrollExtent + viewport;
+        if (total <= viewport + 1 || viewport <= 0)
+          return const SizedBox.shrink();
+
+        final ratio = (viewport / total).clamp(0.0, 1.0);
+        // 严格比例：滑块长 = 轨道 × 视口 ÷ 内容总高，也就是用户给的那个
+        // 等式（内容总高 ÷ 视口 = 视口 ÷ 滑块）。内容总高只由「已布局出来的
+        // 条目」累加得出，占位/未展开的批次不参与，所以拖到哪都窄得一致。
+        final thumbH =
+            math.min(trackH, math.max(widget.minThumb, trackH * ratio));
+        final travel = math.max(1.0, trackH - thumbH);
+        // 拖动中用「目标位置」画 thumb：滑块跟指针走，不等列表先落地。
+        final shownPixels = _dragging ? _dragTarget : pos.pixels;
+        final progress = pos.maxScrollExtent <= 0
+            ? 0.0
+            : (shownPixels / pos.maxScrollExtent).clamp(0.0, 1.0);
+        final top = travel * progress;
+
+        /// 立即落地。只给「按下轨道」这一下用：那一下必须即时响应。
+        void seekNow(double pixels) {
+          if (!controller.hasClients) return;
+          final p = controller.position;
+          final target = pixels.clamp(p.minScrollExtent, p.maxScrollExtent);
+          if ((target - p.pixels).abs() < 0.5) return;
+          _scrubJumps++;
+          ThumbEngine.scrollbarSeek = true;
+          controller.jumpTo(target);
+          ThumbEngine.scrollbarSeek = false;
+        }
+
+        /// 拖动中落地：一帧最多一次。
+        ///
+        /// 指针事件比帧快得多（web 上可达数百赫兹），每个事件都 jumpTo 就是
+        /// 同一帧里反复重建整个视口。这里只记「想去哪」，把真正的那次跳转
+        /// 排到下一帧的起始回调——同一帧内的多次移动被合并成一次跳转。
+        void seekSoon(double pixels) {
+          if (!controller.hasClients) return;
+          _seekWanted = pixels.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+          if (_seekQueued) return;
+          _seekQueued = true;
+          SchedulerBinding.instance.scheduleFrameCallback((_) {
+            _seekQueued = false;
+            final want = _seekWanted;
+            _seekWanted = null;
+            if (!mounted || !controller.hasClients || want == null) return;
+            final p = controller.position;
+            final target = want.clamp(p.minScrollExtent, p.maxScrollExtent);
+            if ((target - p.pixels).abs() < 0.5) return;
+            _scrubJumps++;
+            ThumbEngine.scrollbarSeek = true;
+            controller.jumpTo(target);
+            ThumbEngine.scrollbarSeek = false;
+          });
+          // 光登记回调不会自己产生帧，这里明确要一帧。
+          SchedulerBinding.instance.scheduleFrame();
+        }
+
+        return MouseRegion(
+          cursor: SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          // 滚动条自己也要吃滚轮。
+          //
+          // 它是 Stack 里盖在列表上方的一层，命中测试到此为止，滚轮信号不会
+          // 落到下面的 Scrollable——指针停在右边那 12px 上滚轮，列表一动不动，
+          // 用起来就像「坏了」。这里把信号原样转交给滚动位置。
+          // 注意这是真实滚动（不是 jumpTo），所以触底照样会触发展开，符合
+          // 「拖滚动条不加载、滚轮才加载」的约定。
+          child: Listener(
+            onPointerSignal: (e) {
+              if (e is PointerScrollEvent && controller.hasClients) {
+                controller.position.pointerScroll(e.scrollDelta.dy);
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              // 关键：默认 start 行为要等 kTouchSlop(18px) 才判定成功，
+              // 鼠标拖动会先「空走」一段才动，鼠标下没有任何理由留这个 slop。
+              dragStartBehavior: DragStartBehavior.down,
+              onVerticalDragStart: (d) {
+                setState(() => _dragging = true);
+                // 重置本轮的诊断计数与降级状态（轨道命中分支可能马上把它置位）。
+                _scrubMoves = 0;
+                _scrubJumps = 0;
+                _scrubArmed = false;
+                _revealY = null;
+                _hold?.cancel();
+                _hold = null;
+                final y = d.localPosition.dy;
+                _lastPointerY = y;
+                if (y >= top && y <= top + thumbH) {
+                  // 抓在滑块上：原地起拖，第一帧不动、不跳。
+                  _grab = y - top;
+                  _dragStartPixels = pos.pixels;
+                } else {
+                  // 抓在轨道上：先把滑块中心对到指针（浏览器同款行为），
+                  // 再以这个新位置为基准继续拖。
+                  _grab = thumbH / 2;
+                  final wanted = ((y - _grab) / travel) * pos.maxScrollExtent;
+                  _dragStartPixels =
+                      wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+                  // 「按在远处轨道」这一下本身就是一次大跨度跳转，先降级再落地，
+                  // 免得第一帧就撞上整屏卡片的构建开销。
+                  if ((_dragStartPixels - pos.pixels).abs() >
+                      pos.viewportDimension * 1.5) {
+                    _scrubArmed = true;
+                    ThumbEngine.beginScrub();
+                  }
+                  seekNow(_dragStartPixels);
+                  if (_scrubArmed) _armHold();
+                }
+                _dragStartY = y;
+                _dragTarget = _dragStartPixels;
+                // 冻结换算比例：拖动过程中列表可能继续变长，比例一变手感就飘。
+                _scale = travel <= 0 ? 0 : pos.maxScrollExtent / travel;
+                // ?perf=1 诊断：这一拖开始时滚动条眼里的几何。滑块长度是否
+                // 等于「轨道 × 视口 ÷ 内容总高」，看这四个数就能对账。
+                if (perfOn) {
+                  perfMark('geo', data: {
+                    'extent': pos.maxScrollExtent.round(),
+                    'viewport': pos.viewportDimension.round(),
+                    'track': trackH.round(),
+                    'thumb': thumbH.round(),
+                    'pixels': pos.pixels.round(),
+                    'scale': _scale.round(),
+                  });
+                }
+              },
+              onVerticalDragUpdate: (d) {
+                _scrubMoves++;
+                _lastPointerY = d.localPosition.dy;
+                final dy = d.localPosition.dy - _dragStartY;
+                final wanted = _dragStartPixels + dy * _scale;
+                _dragTarget =
+                    wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+                // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
+                final reopened = _revealY == null ||
+                    (d.localPosition.dy - _revealY!).abs() > 120;
+                if (!_scrubArmed &&
+                    reopened &&
+                    (_dragTarget - _dragStartPixels).abs() >
+                        pos.viewportDimension * 1.5) {
+                  _scrubArmed = true;
+                  _revealY = null;
+                  // 整段拖动按一次「滚动」处理：期间不冷解码、不唤醒卡片、
+                  // 不做增量载入、卡片先退成色块，松手时统一收尾。
+                  ThumbEngine.beginScrub();
+                }
+                if (_scrubArmed) _armHold();
+                seekSoon(_dragTarget);
+              },
+              onVerticalDragEnd: (_) {
+                _finishDrag(seekNow);
+              },
+              onVerticalDragCancel: () {
+                _finishDrag(seekNow);
+              },
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: top,
+                    // 只改宽度、不改 right：宽度以右边缘为锚向内长，
+                    // 悬停态才不会整体左移 2px 造成视觉抖动。
+                    right: 3,
+                    width: _dragging ? 10 : (_hover ? 9 : 6),
+                    height: thumbH,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: _awake
+                            ? const Color(0x99FFFFFF)
+                            : const Color(0x2EFFFFFF),
+                        borderRadius: BorderRadius.circular(Radii.control),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 展开下一批时的可见回执。
+///
+/// `loadMoreItems()` 本身是同步的（数据早在内存里），点下去没有任何动静，
+/// 用户只会觉得"滚到底了但没反应"。这里在每次真的加了一批之后，浮一条
+/// 带转圈的提示：「正在载入下一批 · 已显示 240 / 8000」——转圈对应的是
+/// 新卡片补缩略图的那一两百毫秒，所以这个提示不是假动作。
+class BatchNotice extends StatefulWidget {
+  const BatchNotice({super.key, required this.lib, this.active});
+  final Library lib;
+
+  /// 这一次展开要不要给用户看（恢复滚动位置时就不必）。
+  final bool Function()? active;
+
+  @override
+  State<BatchNotice> createState() => _BatchNoticeState();
+}
+
+class _BatchNoticeState extends State<BatchNotice> {
+  bool _show = false;
+  int _shown = 0;
+  int _total = 0;
+  Timer? _hide;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.lib.viewBatchSignal.addListener(_onBatch);
+  }
+
+  @override
+  void dispose() {
+    widget.lib.viewBatchSignal.removeListener(_onBatch);
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  void _onBatch() {
+    _shown = widget.lib.filteredLoaded;
+    _total = widget.lib.filteredTotal;
+    _hide?.cancel();
+    if (widget.active != null && !widget.active!()) return;
+    setState(() => _show = true);
+    _hide = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => _show = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedOpacity(
+      opacity: _show ? 1 : 0,
+      duration: Duration(milliseconds: _show ? 120 : 260),
+      curve: Curves.easeOut,
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: const Color(0xF2171C23),
+            borderRadius: BorderRadius.circular(Radii.pill),
+            border: Border.all(color: const Color(0x33FFFFFF)),
+            boxShadow: const [
+              BoxShadow(color: Color(0x88000000), blurRadius: 18, offset: Offset(0, 6)),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 这个提示常驻在树上（靠 AnimatedOpacity 淡入淡出），
+                // 里面的转圈是 `AnimationController..repeat()`：只要它挂着，
+                // 引擎就一直按垂直同步出帧。实测 165 Hz 屏上静止也有 165 fps、
+                // 1.6 个核，窗口最小化都不停——点一下卡很久就是这么来的。
+                // 用 TickerMode 在「不显示」时停掉它内部的 Ticker：
+                // 外观、位置、淡入淡出一概不变，只是不再空转。
+                TickerMode(
+                  enabled: _show,
+                  child: const SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.5,
+                      color: Pal.accent,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Text(
+                  '正在载入下一批 · 已显示 $_shown / $_total',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    height: 1.2,
+                    color: Color(0xFFDDE3EC),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 顶部进度条式的「正在整理」提示，滚动位置不动，只做状态告知。
+class ScrollBusyStrip extends StatelessWidget {
+  const ScrollBusyStrip({super.key, required this.progress, this.height = 2});
+  final double progress;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: FractionallySizedBox(
+        alignment: Alignment.centerLeft,
+        widthFactor: progress.clamp(0.02, 1.0),
+        child: DecoratedBox(
+            decoration: BoxDecoration(
+                color: Pal.accent, borderRadius: BorderRadius.circular(Radii.dot))),
+      ),
+    );
+  }
+}

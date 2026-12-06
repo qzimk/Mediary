@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Mediary — 通用数字媒体库。一个入口，打开所有格式。">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Mediary">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <title>Mediary</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0B0D10; }
+    #boot {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      flex-direction: column; gap: 14px; font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: #6E7684; letter-spacing: .32em; font-size: 11px;
+    }
+    #boot .mark {
+      width: 46px; height: 46px; border-radius: 14px; border: 1px solid #E8B47333;
+      background: linear-gradient(150deg, #E8B47326, #E8B4730A);
+      display: flex; align-items: center; justify-content: center; color: #E8B473; font-size: 18px; letter-spacing: 0;
+    }
+  </style>
+  <link rel="manifest" href="manifest.json">
+</head>
+<body>
+  <div id="boot"><div class="mark">M</div><div>MEDIARY</div></div>
+  <script src="pdfjs/pdf.min.js"></script>
+  <script src="pdfjs/pdf_thumb.js"></script>
+  <script>
+    // 右键归应用，不归内核。
+    // 这里跑在浏览器内核里（现在是 Edge 的应用窗口），默认右键会弹出
+    // 「另存为图片 / 查看源代码 / 检查」——那是别人的菜单。掐掉默认行为，
+    // 由 Flutter 侧的 onSecondaryTapUp 自己弹面板。
+    // 真实输入框（搜索框这类 DOM 文本域）保留系统菜单，那里确实需要粘贴。
+    window.addEventListener('contextmenu', function (e) {
+      var t = e.target;
+      var tag = t && t.tagName ? t.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea') return;
+      e.preventDefault();
+    }, true);
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+/// 底栏：显示/匹配/扫描进度
+///
+/// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
+part of '../../main.dart';
+
+class StatusBar extends StatelessWidget {
+  const StatusBar({
+    super.key,
+    required this.lib,
+    required this.thumbs,
+    required this.count,
+    required this.loaded,
+    required this.loading,
+  });
+  final Library lib;
+  final ThumbEngine thumbs;
+  final int count;
+  final int loaded;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
+    // 计数每秒都在变，等宽数字保证「显示 120 / 已匹配 8000」→「显示 360」时
+    // 文字不会左右挪动，眼睛不必重新找位置。
+    final numStyle = Tx.faint.copyWith(
+        fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()]);
+    return Container(
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: Pal.line)),
+        color: Color(0x04FFFFFF),
+      ),
+      child: Row(
+        children: [
+          if (lib.scanning) ...[
+            Container(
+              width: 5,
+              height: 5,
+              decoration: const BoxDecoration(color: Pal.accent, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+            Text(lib.scanNote.isEmpty ? '正在索引…' : lib.scanNote, style: Tx.faint.copyWith(color: Pal.accent2)),
+            const SizedBox(width: 14),
+          ],
+          if (lib.isFileStream) ...[
+            Text(
+              // 始终写清「显示」只是已展开的那部分，别把匹配总数当已渲染数。
+              '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 $count',
+              style: numStyle,
+            ),
+            const SizedBox(width: 14),
+          ],
+          if (lib.localOnline) ...[
+            Container(
+              width: 5,
+              height: 5,
+              decoration: BoxDecoration(
+                color: lib.localScanning ? Pal.accent : const Color(0xFF6FD08C),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text('本机 ${lib.localTotal}', style: numStyle),
+            const SizedBox(width: 14),
+          ],
+          Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}', style: numStyle),
+          const Spacer(),
+          Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏', style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+        ],
+      ),
+    );
+  }
+}

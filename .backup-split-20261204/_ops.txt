@@ -1,0 +1,44 @@
+src\ui\collections.dart|59|del
+src\ui\collections.dart|58|repl:                    borderRadius: BorderRadius.circular(Radii.control),
+src\ui\collections.dart|157|repl:          borderRadius: BorderRadius.circular(Radii.pill),
+src\ui\collections.dart|158|del
+src\ui\collections.dart|236|repl:        border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.field), borderSide: BorderSide.none),
+src\ui\collections.dart|237|repl:        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.field), borderSide: BorderSide.none),
+src\ui\collections.dart|298|repl:          borderRadius: BorderRadius.circular(Radii.control),
+src\ui\collections.dart|346|repl:          borderRadius: BorderRadius.circular(Radii.card),
+src\ui\collections.dart|348|repl:            color: hover ? Pal.accentLine : (pinned ? Pal.accentLine.withValues(alpha: 0.5) : Colors.transparent),
+src\ui\collections.dart|379|del
+src\ui\collections.dart|521|repl:            borderRadius: BorderRadius.circular(Radii.control),
+src\ui\collections.dart|523|repl:            color: pinned ? Pal.accentLine : (hover ? const Color(0x55FFFFFF) : Colors.transparent),
+src\ui\collections.dart|552|repl:        borderRadius: BorderRadius.circular(Radii.card),
+src\ui\collections.dart|553|del
+src\ui\collections.dart|584|repl:          borderRadius: BorderRadius.circular(Radii.control),
+src\ui\collections.dart|585|del
+src\ui\settings.dart|305|repl:        borderRadius: BorderRadius.circular(Radii.panel),
+src\ui\settings.dart|306|del
+src\ui\settings.dart|420|repl:          borderRadius: BorderRadius.circular(Radii.card),
+src\ui\settings.dart|421|repl:          border: Border.all(color: value ? Pal.accentLine : Colors.transparent),
+src\ui\settings.dart|507|repl:          borderRadius: BorderRadius.circular(Radii.card),
+src\ui\settings.dart|508|repl:          border: Border.all(color: active ? Pal.accentLine : Colors.transparent),
+src\ui\settings.dart|534|repl:          borderRadius: BorderRadius.circular(Radii.control),
+src\ui\settings.dart|535|repl:          border: Border.all(color: danger ? const Color(0x55E0776B) : Colors.transparent),
+src\ui\gallery\day_month.dart|26|repl:            borderRadius: BorderRadius.circular(Radii.control),
+src\ui\gallery\day_month.dart|27|repl:            color: const Color(0x08FFFFFF),
+src\ui\gallery\day_month.dart|147|repl:            borderRadius: BorderRadius.circular(Radii.control),
+src\ui\gallery\day_month.dart|148|repl:            border: Border.all(color: isToday ? Pal.accentLine : Colors.transparent),
+src\ui\gallery\list_view.dart|55|repl:                    borderRadius: BorderRadius.circular(Radii.control),
+src\ui\gallery\timeline_view.dart|124|repl:          borderRadius: BorderRadius.circular(Radii.pill),
+src\ui\gallery\timeline_view.dart|125|repl:          border: Border.all(color: active ? Pal.accentLine : Colors.transparent),
+src\ui\gallery\timeline_view.dart|262|repl:                            borderRadius: BorderRadius.circular(Radii.card),
+src\ui\gallery\timeline_view.dart|263|del
+src\ui\gallery\sections.dart|248|repl:                borderRadius: BorderRadius.circular(Radii.pill)),
+src\ui\gallery\sections.dart|308|repl:                borderRadius: BorderRadius.circular(Radii.pill)),
+src\ui\gallery\gallery_view.dart|260|del
+src\ui\gallery\gallery_view.dart|327|repl:          borderRadius: BorderRadius.circular(Radii.pill),
+src\ui\gallery\folder_view.dart|68|repl:        borderRadius: BorderRadius.circular(Radii.pill),
+src\ui\gallery\folder_view.dart|172|repl:            borderRadius: BorderRadius.circular(Radii.control),
+src\ui\gallery\folder_view.dart|173|repl:            border: Border.all(color: hover ? Pal.accent : Colors.transparent),
+src\ui\gallery\folder_view.dart|207|repl:            borderRadius: BorderRadius.circular(Radii.control),
+src\ui\gallery\folder_view.dart|208|del
+src\ui\gallery\virtual_grid.dart|393|repl:              borderRadius: BorderRadius.circular(Radii.pill),
+src\ui\gallery\virtual_grid.dart|394|del

@@ -1,0 +1,33 @@
+# Mediary —— 只把源码和测试脚本入库，构建产物/报告/取证图不入库
+
+# Flutter / Dart 构建与缓存
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/windows/flutter/ephemeral/
+**/.dart_tool/
+**/build/
+*.iml
+
+# 索引服务缓存（扫描结果、日志）
+service/.cache/
+
+# 每跑一次都会变的测试报告
+test/reports/
+
+# 运行期日志与调试标记
+_trace.log
+_crash.log
+_trace.on
+_trace.enabled
+*.log
+
+# 根目录的取证截图（_t_*.png / _probe_*.png / _m_*.png 等）
+/_*.png
+
+# 编辑器/系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

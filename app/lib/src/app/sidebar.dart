@@ -1,0 +1,974 @@
+/// 侧栏：分类/集合/来源导航与关注度面板
+///
+/// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
+part of '../../main.dart';
+
+class Sidebar extends StatelessWidget {
+  const Sidebar({
+    super.key,
+    required this.lib,
+    required this.onAddFolder,
+    this.collapsed = false,
+    this.onToggleCollapsed,
+  });
+  final Library lib;
+  final VoidCallback onAddFolder;
+  /// 双形态：折叠后只留图标（64 宽），把横向空间让给内容。
+  final bool collapsed;
+  final VoidCallback? onToggleCollapsed;
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = lib.counts();
+    // 侧栏只认「钉固」：没钉过的集合一律不出现在导航里，避免侧栏被
+    // 二三十个自动集合淹没。钉固读取实时状态，不依赖集合重算。
+    final pinnedCollections = lib
+        .buildCollections()
+        .where((v) => lib.isPinned(v.collection.id) && !v.collection.hidden)
+        .toList();
+
+    return Container(
+      clipBehavior: Clip.hardEdge,
+      // 窄条形态就是 Pixtale 的那条：一整块与画布同色的底，右侧一条几乎看不见的
+      // 分界，不画渐变、不画投影。展开时仍保留右侧细线（那时它是"真的面板"）。
+      decoration: BoxDecoration(
+        color: Pal.bg,
+        border: Border(
+            right: BorderSide(color: collapsed ? const Color(0x0AFFFFFF) : Pal.line)),
+      ),
+      child: collapsed
+          ? _collapsedBody(counts, pinnedCollections)
+          : _expandedBody(counts, pinnedCollections),
+    );
+  }
+
+  /* ---------------- 展开形态 ---------------- */
+
+  Widget _expandedBody(Map<String, int> counts, List<CollectionView> pinnedCollections) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 10, 14),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(Radii.control + 2),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF33291B), Color(0xFF171B21)],
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: const Text('M', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Pal.accent)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Mediary', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: 0.2)),
+                    Text('ONE LIBRARY · EVERY FORMAT', style: Tx.faint.copyWith(fontSize: 8, letterSpacing: 1.4)),
+                  ],
+                ),
+              ),
+              if (onToggleCollapsed != null)
+                SoftIconButton(icon: Icons.chevron_left, size: 24, tooltip: '折叠侧栏', onTap: onToggleCollapsed!),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(9, 6, 9, 6),
+                child: Text('媒体库', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+              ),
+              for (final page in kPages)
+                _NavItem(
+                  icon: page.icon,
+                  label: page.label,
+                  count: page.id == 'collections'
+                      ? lib.buildCollections().length
+                      : page.id == 'recent'
+                          ? lib.recentBadgeCount
+                          : page.id == 'dups'
+                              ? lib.dups?.groups.length
+                              : counts[page.id],
+                  active: lib.page == page.id,
+                  onTap: () => lib.setPage(page.id),
+                ),
+              const SizedBox(height: 14),
+              // 设备（盘符）排在分类之前：这是「整台设备」唯一的入口，
+              // 放在侧栏最下面时 632px 高的窗口里根本滚不到，等于没有。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
+                child: Row(
+                  children: [
+                    const Text('设备', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    const Spacer(),
+                  ],
+                ),
+              ),
+              // 默认按盘符切分：索引里本来就有 C/D/E 各盘的绝对路径，
+              // 侧栏直接把真实盘符列出来，比让用户自己「添加文件夹」直观。
+              for (final d in lib.drives)
+                _NavItem(
+                  icon: Icons.storage_rounded,
+                  label: '${d.letter} 盘',
+                  count: d.count,
+                  active: lib.page == 'drive:${d.letter}',
+                  onTap: () => lib.setPage('drive:${d.letter}'),
+                ),
+              if (lib.drives.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
+                  child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
+                ),
+              const SizedBox(height: 14),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(9, 6, 9, 6),
+                child: Text('分类', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+              ),
+              for (final page in kCenterPages)
+                _NavItem(
+                  icon: page.icon,
+                  label: page.label,
+                  count: counts['center:${page.id.substring(7)}'],
+                  active: lib.page == page.id,
+                  onTap: () => lib.setPage(page.id),
+                ),
+              const SizedBox(height: 14),
+              // 「集合」是一个可钉固的品类，不是自动铺开的清单：侧栏只留
+              // 用户亲手钉住的集合，剩下的都在「内容集合」页里管理。
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
+                child: Row(
+                  children: [
+                    const Text('集合', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    const Spacer(),
+                    SoftIconButton(
+                      icon: Icons.tune,
+                      size: 22,
+                      onTap: () => lib.setPage('collections'),
+                      tooltip: '管理集合与钉固',
+                    ),
+                  ],
+                ),
+              ),
+              if (pinnedCollections.isEmpty)
+                GestureDetector(
+                  onTap: () => lib.setPage('collections'),
+                  child: Container(
+                    margin: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+                    padding: const EdgeInsets.fromLTRB(8, 8, 8, 9),
+                    decoration: BoxDecoration(
+                      color: const Color(0x06FFFFFF),
+                      borderRadius: BorderRadius.circular(Radii.control),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text('还没有钉固的集合\n在内容集合卡片的「⋯」里钉固',
+                              style: Tx.faint.copyWith(fontSize: 10, height: 1.55)),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                for (final view in pinnedCollections)
+                  _NavItem(
+                    icon: view.collection.tag
+                        ? Icons.tag
+                        : view.collection.smart
+                            ? Icons.auto_awesome
+                            : Icons.folder_special,
+                    label: view.collection.name,
+                    count: view.count,
+                    active: lib.page == 'col:${view.collection.id}',
+                    onTap: () {
+                      lib.recordCollectionOpen(view.collection.id);
+                      lib.setPage('col:${view.collection.id}');
+                    },
+                  ),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
+                child: Row(
+                  children: [
+                    const Text('文件夹', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    const Spacer(),
+                    SoftIconButton(icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹'),
+                  ],
+                ),
+              ),
+              if (lib.sources.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
+                  child: Text('还没有目录\n添加一个文件夹开始索引', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
+                )
+              else
+                for (final source in lib.sources)
+                  _SourceItem(
+                    lib: lib,
+                    id: source.id,
+                    name: source.name,
+                    count: lib.items.where((i) => i.sourceId == source.id).length,
+                    active: lib.page == 'source:${source.id}',
+                    isDemo: source.isDemo,
+                  ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: Pal.line)),
+            color: Color(0x05FFFFFF),
+          ),
+          child: Column(
+            children: [
+              GestureDetector(
+                onTap: lib.scanning ? null : onAddFolder,
+                child: Container(
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: const Color(0x1FE8B473),
+                    borderRadius: BorderRadius.circular(Radii.control),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // 这里以前是一颗 13px 的 `CircularProgressIndicator`。它一出现
+                      // 就是无限循环动画：只要它在树上，引擎就按刷新率出整窗帧（这台
+                      // 165 Hz 机器实测 1.6 个核）。而这颗星星点亮的时长并不固定——
+                      // 读 8000 条的索引、导入一个几万文件的文件夹、或者应用挂在后台
+                      // 等一轮全盘扫描收尾，都能是几十秒到几分钟，用户看到的就是
+                      // 「一直在转，整个应用跟着卡」。改静态同步图标 + 同一句文案：
+                      // 信息一点没少，代价是零帧。符合《设计系统》第 6 条——转圈只
+                      // 留给「单点、明确知道在等某个具体结果」的位置，不用于批量任务。
+                      if (lib.scanning)
+                        const Icon(Icons.sync, size: 14, color: Pal.accent2)
+                      else
+                        const Icon(Icons.folder_open, size: 14, color: Pal.accent2),
+                      const SizedBox(width: 7),
+                      Text(lib.scanning ? '正在更新…' : '添加文件夹', style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  // 媒体库口径：先看能欣赏多少内容，而不是文件总数。
+                  Text(
+                    '视觉 ${lib.centerCount(MediaCenter.visual)} · 听觉 ${lib.centerCount(MediaCenter.audio)}',
+                    style: Tx.faint.copyWith(fontSize: 10),
+                  ),
+                  Text('其它可预览 ${lib.centerCount(MediaCenter.other)}',
+                      style: Tx.faint.copyWith(fontSize: 10)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /* ---------------- 折叠形态（只剩图标，靠 tooltip 认名） ---------------- */
+
+  Widget _collapsedBody(Map<String, int> counts, List<CollectionView> pinnedCollections) {
+    return Column(
+      children: [
+        SizedBox(
+          height: 62,
+          child: Center(
+            child: Tooltip(
+              message: '展开侧栏',
+              waitDuration: const Duration(milliseconds: 300),
+              child: GestureDetector(
+                onTap: onToggleCollapsed,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  // 只有一个字母，没有底、没有描边、没有渐变。Pixtale 的品牌位
+                  // 就是这么安静：一枚白字，剩下全交给照片。
+                  child: const Text('M',
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: Pal.text,
+                          letterSpacing: 0.5)),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            children: [
+              for (final page in kPages)
+                _NavIcon(
+                  icon: page.icon,
+                  label: page.label,
+                  active: lib.page == page.id,
+                  onTap: () => lib.setPage(page.id),
+                ),
+              _GapRule(),
+              for (final page in kCenterPages)
+                _NavIcon(
+                  icon: page.icon,
+                  label: page.label,
+                  active: lib.page == page.id,
+                  onTap: () => lib.setPage(page.id),
+                ),
+              _GapRule(),
+              // 这里原本还有一枚 `Icons.tune` 的「集合」入口，与上面 kPages 里的
+              // 「内容集合」是同一个页面（`collections`），折叠状态下并排出现就是
+              // 两个一模一样的按钮，故去掉；钉固过的集合仍然逐个列在下面。
+              for (final view in pinnedCollections)
+                _NavIcon(
+                  icon: view.collection.tag
+                      ? Icons.tag
+                      : view.collection.smart
+                          ? Icons.auto_awesome
+                          : Icons.folder_special,
+                  label: view.collection.name,
+                  active: lib.page == 'col:${view.collection.id}',
+                  onTap: () {
+                    lib.recordCollectionOpen(view.collection.id);
+                    lib.setPage('col:${view.collection.id}');
+                  },
+                ),
+              if (lib.sources.isNotEmpty) _GapRule(),
+              for (final source in lib.sources)
+                _NavIcon(
+                  icon: source.isDemo ? Icons.science_outlined : Icons.folder_outlined,
+                  label: source.name,
+                  active: lib.page == 'source:${source.id}',
+                  onTap: () => lib.setPage('source:${source.id}'),
+                ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Center(
+            child: _NavIcon(
+              icon: lib.scanning ? Icons.hourglass_top : Icons.create_new_folder_outlined,
+              label: lib.scanning ? '正在更新…' : '添加文件夹',
+              active: false,
+              onTap: lib.scanning ? null : onAddFolder,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _GapRule extends StatelessWidget {
+  const _GapRule();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox(height: 14);
+}
+
+/// 折叠侧栏里的一格：40×40 图标，hover/active 有底，名字靠 tooltip。
+class _NavIcon extends StatefulWidget {
+  const _NavIcon({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback? onTap;
+
+  @override
+  State<_NavIcon> createState() => _NavIconState();
+}
+
+class _NavIconState extends State<_NavIcon> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    return Tooltip(
+      message: widget.label,
+      waitDuration: const Duration(milliseconds: 300),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            height: 40,
+            margin: const EdgeInsets.symmetric(vertical: 1, horizontal: 6),
+            decoration: BoxDecoration(
+              // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
+              // 图标从灰转白。颜色只有明度，没有色相。
+              color: active
+                  ? const Color(0x14FFFFFF)
+                  : (_hover ? const Color(0x0AFFFFFF) : Colors.transparent),
+              borderRadius: BorderRadius.circular(Radii.control),
+            ),
+            child: Icon(widget.icon,
+                size: 19, color: active ? Pal.text : Pal.text3),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/* ------------------------------------------------------------
+   「最近」的两条时间线：查看详情 / 打开预览
+------------------------------------------------------------ */
+class _RecentModes extends StatelessWidget {
+  const _RecentModes({required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget chip(String id, String label, int n) {
+      final active = lib.recentMode == id;
+      return GestureDetector(
+        onTap: () => lib.setRecentMode(id),
+        child: Container(
+          margin: const EdgeInsets.only(right: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: active ? Pal.accentSoft : const Color(0x0AFFFFFF),
+            borderRadius: BorderRadius.circular(Radii.pill),
+          ),
+          child: Text('$label $n', style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+      child: Row(
+        children: [
+          chip('viewed', '最近查看', lib.recentViewedCount),
+          chip('previewed', '最近预览', lib.recentPreviewedCount),
+          const Spacer(),
+          Text('查看 = 打开过详情（信息面板）· 预览 = 打开过大图',
+              style: Tx.faint.copyWith(fontSize: 9.5)),
+        ],
+      ),
+    );
+  }
+}
+
+/* ------------------------------------------------------------
+   关注度：默认只降权，阈值由用户在每个视图里自己抬起来
+------------------------------------------------------------ */
+class _AttentionMenu extends StatelessWidget {
+  const _AttentionMenu({required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    final cut = lib.attentionCutHere;
+    return MenuAnchor(
+      style: menuStyle(),
+      menuChildren: [_AttentionPanel(lib: lib)],
+      builder: (context, controller, child) {
+        return ToolButton(
+          icon: Icons.auto_awesome,
+          label: '关注度',
+          active: cut > 0 || lib.attentionShowHidden,
+          tooltip: cut > 0 ? '本视图隐藏关注度低于 $cut 的文件' : '本视图只降权，不隐藏',
+          onTap: () => controller.isOpen ? controller.close() : controller.open(),
+        );
+      },
+    );
+  }
+}
+
+class _AttentionPanel extends StatefulWidget {
+  const _AttentionPanel({required this.lib});
+  final Library lib;
+
+  @override
+  State<_AttentionPanel> createState() => _AttentionPanelState();
+}
+
+class _AttentionPanelState extends State<_AttentionPanel> {
+  late double _cut;
+
+  @override
+  void initState() {
+    super.initState();
+    _cut = widget.lib.attentionCutHere.toDouble();
+  }
+
+  Widget _check(bool on) => Icon(
+        on ? Icons.check_box : Icons.check_box_outline_blank,
+        size: 14,
+        color: on ? Pal.accent : Pal.text4,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final lib = widget.lib;
+    final cutValue = _cut.round();
+    final hidden = lib.attentionHiddenCount;
+    return SizedBox(
+      width: 312,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('「${lib.view.label}」的关注度', style: Tx.body2.copyWith(color: Pal.text)),
+            const SizedBox(height: 3),
+            Text('分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。',
+                style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text('隐藏阈值', style: Tx.faint.copyWith(fontSize: 10)),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                    ),
+                    child: Slider(
+                      value: _cut,
+                      min: 0,
+                      max: 60,
+                      divisions: 12,
+                      activeColor: Pal.accent,
+                      inactiveColor: Pal.line,
+                      onChanged: (v) => setState(() => _cut = v),
+                      onChangeEnd: (v) => lib.setAttentionCut(v.round()),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 34,
+                  child: Text('$cutValue', textAlign: TextAlign.right, style: Tx.faint.copyWith(fontSize: 10.5)),
+                ),
+              ],
+            ),
+            Text(
+              cutValue == 0
+                  ? '不隐藏：低关注度只排到每组末尾'
+                  : '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
+              style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5, color: cutValue > 0 ? Pal.accent2 : Pal.text4),
+            ),
+            const SizedBox(height: 8),
+            GestureDetector(
+              onTap: lib.toggleAttentionShown,
+              behavior: HitTestBehavior.opaque,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    _check(lib.attentionShowHidden),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text('显示隐藏的文件（本视图藏了 $hidden 个）',
+                          style: Tx.body2.copyWith(color: lib.attentionShowHidden ? Pal.text2 : Pal.text3)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            GestureDetector(
+              onTap: lib.toggleAttentionSink,
+              behavior: HitTestBehavior.opaque,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    _check(lib.attentionSink && lib.sortId != 'attention'),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                          lib.sortId == 'attention'
+                              ? '低关注度排到末尾（已按关注度排序）'
+                              : '低关注度排到每组末尾',
+                          style: Tx.body2.copyWith(color: lib.attentionSink ? Pal.text2 : Pal.text3)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // 排序统一走工具栏的「排序」菜单：关注度面板只负责阈值与降权规则。
+            // 这里原来还有一条「按关注度排序 · 高→低」，与排序菜单重复，已去掉。
+            const Divider(height: 12, color: Pal.line),
+            Row(
+              children: [
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _cut = 0);
+                    lib.setAttentionCut(0);
+                  },
+                  child: Text('本视图恢复只降权', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10.5)),
+                ),
+                const SizedBox(width: 12),
+                GestureDetector(
+                  onTap: lib.applyAttentionCutToAllViews,
+                  child: Text('应用到所有视图', style: Tx.faint.copyWith(fontSize: 10.5)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 首次进入一个视图时的询问：默认只降权，要不要改成隐藏。
+class AttentionOfferCard extends StatelessWidget {
+  const AttentionOfferCard({super.key, required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    final view = LibraryView.values.firstWhere(
+      (v) => v.name == lib.attnOfferView,
+      orElse: () => lib.view,
+    );
+    final n = lib.lowAttentionInView;
+    return Container(
+      width: 520,
+      padding: const EdgeInsets.fromLTRB(16, 13, 14, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xF214181E),
+        borderRadius: BorderRadius.circular(Radii.card),
+        border: Border.all(color: Pal.accentLine),
+        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome, size: 14, color: Pal.accent),
+              const SizedBox(width: 7),
+              Text('「${view.label}」里有 $n 个文件关注度很低', style: Tx.body2.copyWith(color: Pal.text)),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text('多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。',
+              style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+          const SizedBox(height: 11),
+          Row(
+            children: [
+              _OfferButton(
+                label: '在本视图隐藏它们',
+                filled: true,
+                onTap: () => lib.answerAttentionOffer(true),
+              ),
+              const SizedBox(width: 8),
+              _OfferButton(label: '只降权', onTap: () => lib.answerAttentionOffer(false)),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: lib.dismissAttentionOffer,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  child: Text('以后再说', style: Tx.faint.copyWith(fontSize: 10.5)),
+                ),
+              ),
+              const Spacer(),
+              Text('可在「关注度」里随时改', style: Tx.faint.copyWith(fontSize: 9)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OfferButton extends StatelessWidget {
+  const _OfferButton({required this.label, required this.onTap, this.filled = false});
+  final String label;
+  final VoidCallback onTap;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: filled ? Pal.accentSoft : const Color(0x0AFFFFFF),
+          borderRadius: BorderRadius.circular(Radii.pill),
+        ),
+        child: Text(label, style: Tx.dim.copyWith(color: filled ? Pal.accent2 : Pal.text3, fontSize: 10.5)),
+      ),
+    );
+  }
+}
+
+/* ------------------------------------------------------------
+   当前视图的文件类型过滤（kind 级，只影响这一个视图）
+------------------------------------------------------------ */
+class _TypeMenu extends StatelessWidget {
+  const _TypeMenu({required this.lib, required this.view});
+  final Library lib;
+  final LibraryView view;
+
+  @override
+  Widget build(BuildContext context) {
+    final hidden = lib.viewHiddenKindCount;
+    return MenuAnchor(
+      style: menuStyle(),
+      menuChildren: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+          child: SizedBox(
+            width: 246,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('「${view.label}」只看这些类型', style: Tx.body2.copyWith(color: Pal.text)),
+                const SizedBox(height: 3),
+                Text('只作用于当前视图，不动全局设置；文件仍在索引里。',
+                    style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+              ],
+            ),
+          ),
+        ),
+        for (final g in kCollectedKindGroups)
+          GestureDetector(
+            onTap: () {
+              if (!lib.isKindGloballyShown(g.kind)) {
+                lib.toast('「${g.kind.label}」在全局设置里被隐藏，先去设置里打开');
+                return;
+              }
+              lib.toggleKindInView(g.kind);
+            },
+            child: Container(
+              width: 286,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Row(
+                children: [
+                  Icon(g.kind.icon, size: 13, color: lib.isKindShownHere(g.kind) ? Pal.accent2 : Pal.text4),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(g.kind.label,
+                        style: Tx.body2.copyWith(color: lib.isKindShownHere(g.kind) ? Pal.text2 : Pal.text4)),
+                  ),
+                  Text('${g.exts.length} 种', style: Tx.faint.copyWith(fontSize: 9.5)),
+                  const SizedBox(width: 6),
+                  Icon(
+                    lib.isKindShownHere(g.kind) ? Icons.check_box : Icons.check_box_outline_blank,
+                    size: 14,
+                    color: lib.isKindShownHere(g.kind) ? Pal.accent : Pal.text4,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        const Divider(height: 12, color: Pal.line),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+          child: Row(
+            children: [
+              GestureDetector(
+                onTap: lib.showAllKindsInView,
+                child: Text('本视图全部显示', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10.5)),
+              ),
+              const SizedBox(width: 12),
+              GestureDetector(
+                onTap: lib.clearViewKindOverride,
+                child: Text('跟随全局', style: Tx.faint.copyWith(fontSize: 10.5)),
+              ),
+            ],
+          ),
+        ),
+      ],
+      builder: (context, controller, child) {
+        return ToolButton(
+          icon: Icons.filter_alt_outlined,
+          label: '类型',
+          active: hidden > 0,
+          tooltip: hidden > 0 ? '本视图隐藏了 $hidden 个类型' : '配置本视图显示的文件类型',
+          onTap: () => controller.isOpen ? controller.close() : controller.open(),
+        );
+      },
+    );
+  }
+}
+
+class _NavItem extends StatefulWidget {
+  const _NavItem({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.count,
+  });
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final int? count;
+
+  @override
+  State<_NavItem> createState() => _NavItemState();
+}
+
+class _NavItemState extends State<_NavItem> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.only(bottom: 1),
+          height: 31,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            children: [
+              Icon(widget.icon, size: 15, color: active ? Pal.accent : Pal.text3),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: active ? Colors.white : Pal.text2),
+                ),
+              ),
+              if (widget.count != null && widget.count! > 0)
+                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10.5, color: active ? Pal.accent : Pal.text4)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceItem extends StatefulWidget {
+  const _SourceItem({
+    required this.lib,
+    required this.id,
+    required this.name,
+    required this.count,
+    required this.active,
+    this.isDemo = false,
+  });
+  final Library lib;
+  final String id;
+  final String name;
+  final int count;
+  final bool active;
+  final bool isDemo;
+
+  @override
+  State<_SourceItem> createState() => _SourceItemState();
+}
+
+class _SourceItemState extends State<_SourceItem> {
+  bool _hover = false;
+
+  Future<void> _confirmRemove() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: Pal.bg2,
+        title: const Text('移出这个文件夹？', style: TextStyle(fontSize: 15, color: Pal.text)),
+        content: Text('只会从媒体库移除索引，不会删除或修改「${widget.name}」中的任何文件。', style: Tx.dim),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('移除', style: TextStyle(color: Pal.accent))),
+        ],
+      ),
+    );
+    if (confirmed == true) widget.lib.removeSource(widget.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: () => widget.lib.setPage('source:${widget.id}'),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.only(bottom: 1),
+          height: 31,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: widget.active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: widget.isDemo ? const Color(0xFF8EC7FF) : Pal.green,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: widget.active ? Colors.white : Pal.text2),
+                ),
+              ),
+              if (_hover)
+                GestureDetector(
+                  onTap: _confirmRemove,
+                  child: const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: Icon(Icons.close, size: 11, color: Pal.text3),
+                  ),
+                )
+              else
+                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10.5)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

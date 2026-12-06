@@ -1,0 +1,10 @@
+name: mediary_service
+description: Mediary local file index service for Windows, macOS and Linux
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+dependencies:
+  audio_metadata_reader: ^1.8.1
+  image: ^4.3.0

@@ -1,0 +1,147 @@
+import 'package:flutter/material.dart';
+
+/// ------------------------------------------------------------
+/// 设计令牌：只放「会被反复用到、且必须一致」的那几个数。
+///
+/// 为什么值得单独一层：这个项目在细节上最容易失控的不是配色，而是
+/// 随手写出来的 7 / 11 / 13 / 18 —— 它们在单张卡片上看不出来，铺满
+/// 一屏就会显脏。间距、圆角、动效、焦点环各收敛成一份，新代码只许
+/// 从这里取值，改一次全局生效。
+///
+/// 参考同类开源产品（Immich 的全局 token 表、Image Browse Opus 的
+/// 间距与动效约定）的做法：色板与字阶仍在 theme.dart（Pal / Tx），
+/// 这里补它没覆盖的三类。
+/// ------------------------------------------------------------
+
+/// 间距标尺：4 的倍数，只有这几档。
+class Insets {
+  const Insets._();
+  static const double xxs = 2;
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 24;
+  static const double xxl = 32;
+}
+
+/// 圆角：按「角色」分，而不是按数值分。
+///
+/// 2026-12-04 改版：之前整站只有一个 13/12，所有东西——卡片、按钮、输入框、
+/// 侧栏行、面板——都是同一个圆角。单看一个组件没问题，铺满一屏就成了
+/// 「所有东西都被同一把圆角刀切过」，这是 AI 生成界面最典型的痕迹之一。
+///
+/// Immich（Material 取向）和 Pixtale（shadcn 取向）的共同点不是某个数值，
+/// 而是**层级**：容器最大、卡片中等、控件最小、标签是胶囊。同一个屏幕上
+/// 有 2–3 个不同量级的圆角，眼睛才能分出「这是一块面」还是「这是一个钮」。
+class Radii {
+  const Radii._();
+
+  /// 卡片（网格 / 列表行 / 集合封面）：中号，贴着图片走
+  static const double card = 6;
+  /// 卡片内的媒体区：与外框同值，靠 ClipRRect 直接裁画面，不再内缩 1px
+  static const double cardInner = 6;
+  /// 大面板（信息面板、设置分区、浮层菜单）：比卡片明显大
+  static const double panel = 12;
+  /// 可点的小方块：工具按钮、图标按钮
+  static const double control = 6;
+  /// 输入框 / 搜索框：和卡片同一量级，因为它承载文字
+  static const double field = 8;
+  /// 压在画面上的文字标签：胶囊（取足够大的值，视觉上等于全圆角）
+  static const double pill = 999;
+  /// 浮层 / 菜单 / 面板
+  static const double sheet = 12;
+  /// 小徽章、缩略图内角、列表行里的小方块。
+  ///
+  /// 为什么它不能复用 [control]：8 用在 20–24px 的小元素上会显得「太圆」，
+  /// 小方块被圆角吃掉边角后形状会糊。4 才是这一档的正确值。
+  static const double chip = 4;
+  /// 像素级细节（进度条、指示点、刻度）：这一档不是在表达风格，
+  /// 是在消除 1–2px 直角带来的锯齿。永远不要把它用到大于 8px 的形状上。
+  static const double dot = 2;
+
+  /// 描边策略（写在这里是为了让「别再随手加线框」有个引用点）：
+  ///
+  /// 1. **常态不要描边**。表面之间用底色差（bg1/bg2/bg3）分层，不用 1px 半透明线。
+  ///    每条线都在说「我是一个组件」，一屏几十条就变成了栅格纸。
+  /// 2. **描边只表达状态**：选中、聚焦、拖放目标、校验失败。
+  /// 3. **需要轮廓又不想画线时**，用一层比背景亮 4–6% 的填充，或 hover 时抬升
+  ///    （位移 + 阴影），这两招 Immich 用的都是填充。
+  /// 4. 输入框是唯一允许常态 1px 内描边的元素，且只在 focus 时变亮。
+}
+
+/// 描边宽度：状态环 2，其余 1。
+class Strokes {
+  const Strokes._();
+  static const double hairline = 1;
+  static const double state = 2;
+}
+
+/// 动效：只留四档，按「用户在等信息」还是「用户在看反馈」来选。
+///
+/// 2026-12-04 补一轮曲线。之前的曲线只有 `easeOutCubic` / `easeOut`，问题是
+/// **同一套曲线用在所有动作上**：侧栏宽度变化、面板滑入、Toast 弹出、按钮按下，
+/// 全是一个味道——匀速感强、开头不够快、结尾不够稳。参照 Linear / Vercel /
+/// Material 3 的做法，拆成三种语义：
+///
+/// * `standard`（进/出对称，cubic-bezier(.2,0,0,1)）：界面上绝大多数位移动画。
+/// * `decelerate`（一步到位再滑停，cubic-bezier(.05,.7,.1,1)）：元素**出现**时用，
+///   开头快、结尾慢，读起来是「它来了」而不是「它挪过来了」。
+/// * `accelerate`（cubic-bezier(.3,0,.8,.15)）：元素**离场**时用，短而果断。
+///
+/// 时长也分了三档，但对外仍保留 `hoverIn/hoverOut/overlay/reveal` 这些语义名，
+/// 旧调用点不用改。
+class Motion {
+  const Motion._();
+
+  /// 悬停进：快，因为鼠标掠过是高频动作
+  static const Duration hoverIn = Duration(milliseconds: 150);
+  /// 悬停出：比进更短，避免阴影拖尾
+  static const Duration hoverOut = Duration(milliseconds: 110);
+  /// 覆盖层（名字层、角标、选中圈）淡入淡出
+  static const Duration overlay = Duration(milliseconds: 180);
+  /// 新批次入场：一次 240ms 就够，再长会觉得列表在拖
+  static const Duration reveal = Duration(milliseconds: 240);
+  /// 错峰步长：同一帧里不要所有卡一起动
+  static const Duration stagger = Duration(milliseconds: 16);
+  /// 一批新内容被视为「刚落地」的时间窗
+  static const Duration batch = Duration(milliseconds: 380);
+  /// Tooltip 延迟
+  static const Duration hint = Duration(milliseconds: 420);
+
+  /// 轻反馈：按钮按下、chip 切换（够快才像"手感"）
+  static const Duration tap = Duration(milliseconds: 90);
+  /// 结构变化：侧栏折叠、栅格列数变化
+  static const Duration layout = Duration(milliseconds: 220);
+  /// 大面积覆盖层：全屏预览、抽屉
+  static const Duration sheet = Duration(milliseconds: 200);
+
+  static const Curve enter = Curves.easeOutCubic;
+  static const Curve leave = Curves.easeOut;
+
+  /// 对称位移：侧栏宽度、面板位置
+  static const Curve standard = Cubic(0.2, 0.0, 0.0, 1.0);
+  /// 出现：开头就快，末段滑停
+  static const Curve decelerate = Cubic(0.05, 0.7, 0.1, 1.0);
+  /// 离场：干脆收走，不拖泥带水
+  static const Curve accelerate = Cubic(0.3, 0.0, 0.8, 0.15);
+
+  /// 按下时的缩放：足够小才不会"弹"，0.98 在 32px 按钮上约等于 0.6px。
+  static const double pressScale = 0.97;
+}
+
+/// 悬停抬升：位移 + 阴影，两者一起给才有「离纸面近一点」的感觉。
+class Elevation {
+  const Elevation._();
+  static const double hoverLift = 2;
+  static const double hoverBlur = 14;
+  static const double hoverShadowAlpha = 0.55;
+}
+
+/// 焦点环：键盘用户唯一能看见的落点。鼠标点选不显示（focus-visible 语义）。
+class FocusRing {
+  const FocusRing._();
+  static const Color color = Color(0x99FFFFFF);
+  static const double width = 1.6;
+  static const double offset = 2;
+}

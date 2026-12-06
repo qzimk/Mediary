@@ -1,0 +1,167 @@
+/// Flutter-free media kinds, so classification rules can be unit-tested
+/// with plain dart run (no browser, no CanvasKit).
+library;
+
+enum MediaKind {
+  image('图片', 'photo', true),
+  svg('矢量图', 'code', true),
+  video('视频', 'video', true),
+  audio('音频', 'audio', true),
+  pdf('PDF', 'document', true),
+  /// 历史档位，v4.7 起不再产生：`.md / .markdown` 与其它字符流文件
+  /// 一起归入 [text]。保留枚举值只为兼容旧设置里的 `viewKinds`。
+  markdown('Markdown', 'document', true),
+  text('文本', 'document', true),
+  json('JSON', 'code', true),
+  csv('CSV', 'document', true),
+  code('代码', 'code', true),
+  html('网页', 'code', true),
+  office('文档', 'document', false),
+  archive('压缩包', 'other', false),
+  model('3D 模型', 'other', false),
+  design('设计稿', 'other', false),
+  font('字体', 'other', false),
+  binary('二进制', 'other', false),
+  other('文件', 'other', false);
+
+  const MediaKind(this.label, this.category, this.previewable);
+  final String label;
+  final String category;
+  final bool previewable;
+
+}
+
+/// 字符流文件（纯字符、逐行可读的文本）统一归「文本」。
+///
+/// 这是一条**分类规则**，不是白名单：以后要收新的字符流类型（字幕、日志、
+/// 配置转写……），加进这个集合、并在 [extKindMap] 里指到 [MediaKind.text]
+/// 即可，界面上不会再冒出第二种「文本类」。
+///
+/// 注意与 [kExcludedExts] 的分工：不进索引的类型（源码、结构化数据）即使
+/// 是字符流也不在这里；这里只列「收了、且属于文本」的扩展名。
+const Set<String> kTextStreamExts = {
+  'md', 'markdown', // Markdown
+  'txt', 'log', 'text', 'nfo', // 纯文本 / 日志 / 说明
+  'srt', 'vtt', 'ass', 'ssa', // 字幕
+};
+
+const Map<String, MediaKind> extKindMap = {
+  'jpg': MediaKind.image, 'jpeg': MediaKind.image, 'jpe': MediaKind.image,
+  'png': MediaKind.image, 'gif': MediaKind.image, 'webp': MediaKind.image,
+  'bmp': MediaKind.image, 'tif': MediaKind.image, 'tiff': MediaKind.image,
+  'avif': MediaKind.image, 'heic': MediaKind.image, 'ico': MediaKind.image,
+  'svg': MediaKind.svg,
+  'mp4': MediaKind.video, 'm4v': MediaKind.video, 'mov': MediaKind.video,
+  'webm': MediaKind.video, 'mkv': MediaKind.video, 'avi': MediaKind.video,
+  'ogv': MediaKind.video,
+  'mp3': MediaKind.audio, 'wav': MediaKind.audio, 'aac': MediaKind.audio,
+  'm4a': MediaKind.audio, 'flac': MediaKind.audio, 'ogg': MediaKind.audio,
+  'opus': MediaKind.audio,
+  'pdf': MediaKind.pdf,
+  'md': MediaKind.text, 'markdown': MediaKind.text,
+  'txt': MediaKind.text, 'log': MediaKind.text, 'text': MediaKind.text,
+  'nfo': MediaKind.text,
+  'srt': MediaKind.text, 'vtt': MediaKind.text,
+  'ass': MediaKind.text, 'ssa': MediaKind.text,
+  'ini': MediaKind.text,
+  'cfg': MediaKind.text, 'conf': MediaKind.text,
+  'json': MediaKind.json, 'jsonc': MediaKind.json, 'json5': MediaKind.json,
+  'csv': MediaKind.csv, 'tsv': MediaKind.csv,
+  'xml': MediaKind.code, 'yaml': MediaKind.code, 'yml': MediaKind.code,
+  'toml': MediaKind.code, 'sql': MediaKind.code, 'glsl': MediaKind.code,
+  'css': MediaKind.code, 'scss': MediaKind.code, 'less': MediaKind.code,
+  'js': MediaKind.code, 'mjs': MediaKind.code, 'cjs': MediaKind.code,
+  'jsx': MediaKind.code, 'ts': MediaKind.code, 'tsx': MediaKind.code,
+  'vue': MediaKind.code, 'svelte': MediaKind.code,
+  'py': MediaKind.code, 'dart': MediaKind.code, 'go': MediaKind.code,
+  'rs': MediaKind.code, 'java': MediaKind.code, 'kt': MediaKind.code,
+  'swift': MediaKind.code, 'c': MediaKind.code, 'h': MediaKind.code,
+  'cpp': MediaKind.code, 'cc': MediaKind.code, 'hpp': MediaKind.code,
+  'cs': MediaKind.code, 'rb': MediaKind.code, 'php': MediaKind.code,
+  'lua': MediaKind.code, 'sh': MediaKind.code, 'ps1': MediaKind.code,
+  'bat': MediaKind.code, 'r': MediaKind.code, 'proto': MediaKind.code,
+  'html': MediaKind.html, 'htm': MediaKind.html,
+  'docx': MediaKind.office, 'doc': MediaKind.office, 'rtf': MediaKind.office,
+  'xlsx': MediaKind.office, 'xls': MediaKind.office,
+  'pptx': MediaKind.office, 'ppt': MediaKind.office, 'epub': MediaKind.office,
+  'pps': MediaKind.office, 'ppsx': MediaKind.office,
+  'key': MediaKind.office, 'odp': MediaKind.office, 'odt': MediaKind.office,
+  'ods': MediaKind.office,
+  'zip': MediaKind.archive, 'rar': MediaKind.archive, '7z': MediaKind.archive,
+  'tar': MediaKind.archive, 'gz': MediaKind.archive,
+  'glb': MediaKind.model, 'gltf': MediaKind.model, 'obj': MediaKind.model,
+  'fbx': MediaKind.model, 'stl': MediaKind.model,
+  'psd': MediaKind.design, 'ai': MediaKind.design, 'fig': MediaKind.design,
+  'sketch': MediaKind.design,
+  'ttf': MediaKind.font, 'otf': MediaKind.font, 'woff': MediaKind.font,
+  'woff2': MediaKind.font,
+  'exe': MediaKind.binary, 'dll': MediaKind.binary, 'so': MediaKind.binary,
+  'bin': MediaKind.binary, 'dmg': MediaKind.binary, 'iso': MediaKind.binary,
+};
+
+MediaKind kindForName(String name) {
+  final dot = name.lastIndexOf('.');
+  if (dot < 0 || dot == name.length - 1) return MediaKind.other;
+  return extKindMap[name.substring(dot + 1).toLowerCase()] ?? MediaKind.other;
+}
+
+/// Lower-case extension without the dot; '' when there is none.
+String extOf(String name) {
+  final dot = name.lastIndexOf('.');
+  return dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+}
+
+/// 不纳入收纳的扩展名（目标书 v3.6）。
+///
+/// 系统只收「能直接看、听、读或打开」的内容：媒体、可展示网页、有阅读意义的
+/// 文本文档与其它文档。源码、配置、结构化/表格数据、归档、字体、程序文件
+/// 一律不进索引。扫描层先跳过，这里再做一道防御过滤，重扫前的旧索引也不显示。
+const Set<String> kExcludedExts = {
+  // 源码 / 样式 / 脚本外壳
+  'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue', 'svelte',
+  'py', 'dart', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'cc', 'hpp',
+  'cs', 'rb', 'php', 'lua', 'sh', 'ps1', 'bat', 'r', 'proto', 'glsl', 'sql',
+  // 配置文件
+  'ini', 'cfg', 'conf', 'yaml', 'yml', 'toml', 'xml',
+  // 结构化数据 / 表格数据
+  'json', 'jsonc', 'json5', 'csv', 'tsv',
+  // 归档 / 字体 / 程序文件
+  'zip', 'rar', '7z', 'tar', 'gz', 'ttf', 'otf', 'woff', 'woff2',
+  'exe', 'dll', 'so', 'bin', 'dmg', 'iso', 'msi', 'sys', 'pak',
+};
+
+/// 该扩展名是否属于收纳范围。空扩展名（无后缀）不收。
+bool isCollectedExt(String ext) =>
+    ext.isNotEmpty && !kExcludedExts.contains(ext.toLowerCase());
+
+/// 「收纳但默认不展示」层（目标书 v3.9）。
+///
+/// 与 [kExcludedExts]（永不收纳）是两层语义：这些类型进了索引、随时找得到，
+/// 但默认不铺开展示——Markdown、纯文本和日志几乎没有展示呈现意义。
+/// 用户可在 设置 → 文件类型 里逐个打开，所以这里只做默认值，不是黑名单。
+const Set<String> kDefaultHiddenDisplayExts = {
+  // Markdown、纯文本、日志、字幕都属「字符流」，默认不铺开。
+  'md', 'markdown',
+  'txt', 'log', 'text', 'nfo',
+  'srt', 'vtt', 'ass', 'ssa',
+};
+
+/// 设置页「文件类型」分组：按 MediaKind 归拢真正进入收纳范围的扩展名，
+/// 顺序即展示顺序。源码 / 配置 / 归档等 [kExcludedExts] 不在此列。
+final List<({MediaKind kind, List<String> exts})> kCollectedKindGroups = () {
+  final byKind = <MediaKind, Set<String>>{};
+  for (final entry in extKindMap.entries) {
+    if (!isCollectedExt(entry.key)) continue;
+    byKind.putIfAbsent(entry.value, () => <String>{}).add(entry.key);
+  }
+  const order = <MediaKind>[
+    MediaKind.image, MediaKind.video, MediaKind.audio, MediaKind.svg,
+    MediaKind.pdf, MediaKind.text, MediaKind.html,
+    MediaKind.office, MediaKind.model, MediaKind.design,
+  ];
+  return [
+    for (final k in order)
+      if (byKind[k]?.isNotEmpty ?? false)
+        (kind: k, exts: (byKind[k]!.toList()..sort())),
+  ];
+}();

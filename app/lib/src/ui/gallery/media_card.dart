@@ -1,0 +1,387 @@
+/// 卡片：悬停上浮、选中框、名字层与角标
+///
+/// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
+part of '../gallery.dart';
+
+class MediaCard extends StatefulWidget {
+  const MediaCard({
+    super.key,
+    required this.lib,
+    required this.thumbs,
+    required this.item,
+    required this.items,
+    required this.onOpen,
+    this.onAspect,
+    this.square = false,
+  });
+
+  final Library lib;
+  final ThumbEngine thumbs;
+  final MediaItem item;
+  final List<MediaItem> items;
+  final void Function(MediaItem) onOpen;
+  final VoidCallback? onAspect;
+  final bool square;
+
+  @override
+  State<MediaCard> createState() => _MediaCardState();
+}
+
+class _MediaCardState extends State<MediaCard> {
+  bool _hover = false;
+  bool _favHover = false;
+  final _DoubleTap _dbl = _DoubleTap();
+
+  /// 记住上一次画出来的选中态：只有真的变了才重建自己。
+  /// 一次点选最多影响两张卡片（旧的取消、新的选中），而不是整片网格。
+  late bool _selected = widget.lib.selected.contains(widget.item.id);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.lib.selectionRev.addListener(_onSelectionChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.lib.selectionRev.removeListener(_onSelectionChanged);
+    super.dispose();
+  }
+
+  void _onSelectionChanged() {
+    final now = widget.lib.selected.contains(widget.item.id);
+    if (now == _selected) return;
+    if (mounted) setState(() => _selected = now);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    // 卡片可能被复用到另一个文件上（滚动回收），同步一次真实选中态。
+    _selected = widget.lib.selected.contains(item.id);
+    final selected = _selected;
+    final fav = widget.lib.isFav(item);
+
+    return perfSpan('card', () {
+      final sw = BuildProbe.on ? (Stopwatch()..start()) : null;
+      final w = _buildCard(item, selected, fav);
+      if (sw != null) {
+        sw.stop();
+        BuildProbe.add(sw.elapsedMicroseconds);
+      }
+      return w;
+    });
+  }
+
+  Widget _buildCard(MediaItem item, bool selected, bool fav) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: Listener(
+        onPointerDown: (_) => perfDown(),
+        child: GestureDetector(
+          // 单击不等双击窗口：手势竞技场里的 onDoubleTap 会把单击判定推迟到
+          // kDoubleTapTimeout（约 300ms），点下去迟迟没有反馈。这里自己认
+          // 双击：第一下立刻选中，280ms 内的第二下再打开预览。
+          onTap: () {
+            perfTap();
+            final keys = HardwareKeyboard.instance;
+            final double = _dbl.register();
+            perfSelect(() {
+              widget.lib.select(
+                item,
+                list: widget.items,
+                toggle: keys.isControlPressed || keys.isMetaPressed,
+                range: keys.isShiftPressed,
+              );
+            });
+            perfTapFrame();
+            if (double) widget.onOpen(item);
+          },
+          // 抄 Pixtale：墙上的照片是「贴」在画布上的一块面，悬停不抬升、不投影，
+          // 也不加任何描边——整屏几十张一起浮动会变成一片会呼吸的格子布。
+          // 反馈交给名字层的淡入和选中环，其余一动不动。
+          // 右键是应用的菜单，不是浏览器的菜单：先把它选中（右键一个文件默认
+          // 就是「针对这个文件做点什么」），再在指针位置弹出动作面板。
+          // 认键走 RightClickRegion（Listener），不用 onSecondaryTapUp——后者在
+          // Web 内核里不解发，详见 context_menu.dart 的说明。
+          child: RightClickRegion(
+            onRightClick: (at) {
+              widget.lib.select(item, list: widget.items);
+              showFileMenu(
+                context,
+                widget.lib,
+                item,
+                at,
+                onOpen: () => widget.onOpen(item),
+              );
+            },
+            child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: _hover ? 1 : 0),
+            duration: Motion.hoverIn,
+            curve: Motion.standard,
+            builder: (context, t, child) => child!,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(Radii.card),
+                border: selected
+                    ? Border.all(color: Pal.accent, width: Strokes.state)
+                    : null,
+              ),
+              child: ClipRRect(
+                borderRadius:
+                    BorderRadius.circular(selected ? Radii.card - 2 : Radii.card),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 画面单独成层：悬停、选中、角标显隐都只改上面几层，
+                    // 底下这张图不会被连带重画。鼠标扫过一屏卡片时，这条
+                    // 隔离省掉的正是「整屏图片重画一遍」。
+                    RepaintBoundary(child: _visual()),
+
+                    if (item.kind == MediaKind.video)
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0x99080A0D),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: const Color(0x26FFFFFF)),
+                          ),
+                          child: const Icon(Icons.play_arrow_rounded,
+                              size: 22, color: Color(0xE6FFFFFF)),
+                        ),
+                      ),
+
+                    if (item.duration != null && item.duration! > 0)
+                      Positioned(
+                        right: 8,
+                        bottom: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xB30A0C0F),
+                            borderRadius: BorderRadius.circular(Radii.chip),
+                            border: Border.all(color: const Color(0x1AFFFFFF)),
+                          ),
+                          child: Text(
+                            fmtDur(item.duration!),
+                            style: const TextStyle(
+                                fontSize: 9.5,
+                                color: Color(0xE6FFFFFF),
+                                height: 1.2,
+                                fontFeatures: [FontFeature.tabularFigures()]),
+                          ),
+                        ),
+                      ),
+
+                    // 叹号不做绝对定位：它属于信息行的行首，随名字一起
+                    // 淡入上浮，所以文字块不必为它整体缩进。
+
+                    Positioned.fill(
+                      child: AnimatedOpacity(
+                        duration: Motion.hoverIn,
+                        // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览
+                        // 文件的文件名必须常显，悬停不是唯一入口。
+                        opacity: _hover || nameAlwaysVisible(item) ? 1 : 0,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: [0.45, 1.0],
+                                colors: [Color(0x00000000), Color(0xD9000000)],
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // 其它可预览文件的卡片已经把文件名放在首位，
+                                  // 这里不再重复名字，只补充体积与时间。
+                                  if (!isOther(item)) ...[
+                                    Text(
+                                      item.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: Colors.white,
+                                          height: 1.3,
+                                          fontWeight: FontWeight.w500),
+                                    ),
+                                    const SizedBox(height: 2),
+                                  ],
+                                  Row(
+                                    children: [
+                                      // content capability badge (PRD 2.0 §7.2)：
+                                      // 行内元素，跟着信息行一起上浮，不再靠绝对
+                                      // 定位压在左下角（那样会遮住文字，或者逼着
+                                      // 整块文字为它让出 24px 缩进）。
+                                      if (item.mismatch != null) ...[
+                                        Container(
+                                          width: 13,
+                                          height: 13,
+                                          margin: const EdgeInsets.only(right: 4),
+                                          decoration: const BoxDecoration(
+                                              color: Color(0xCC3A2A16),
+                                              shape: BoxShape.circle),
+                                          child: const Icon(
+                                              Icons.report_gmailerrorred,
+                                              size: 9,
+                                              color: Pal.accent2),
+                                        ),
+                                      ],
+                                      Expanded(
+                                        child: Text(
+                                          isOther(item)
+                                              ? '${humanSize(item.size)} · ${fmtDate(item.when)}'
+                                              : '${item.kind.label} · ${humanSize(item.size)}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 9.5,
+                                              color: Color(0x99FFFFFF),
+                                              height: 1.3,
+                                              fontFeatures: [
+                                                FontFeature.tabularFigures()
+                                              ]),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // content capability badge 已并入信息行，见上。
+
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: AnimatedOpacity(
+                        duration: Motion.tap,
+                        opacity: selected || _hover ? 1 : 0,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => widget.lib
+                                .select(item, list: widget.items, toggle: true),
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: selected
+                                    ? Pal.accent
+                                    : const Color(0x800A0C0F),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: selected
+                                        ? Pal.accent
+                                        : const Color(0x33FFFFFF)),
+                              ),
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: 13,
+                                color: selected
+                                    ? const Color(0xFF1A1206)
+                                    : const Color(0x66FFFFFF),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: AnimatedOpacity(
+                        duration: Motion.tap,
+                        opacity: fav || _hover || _favHover ? 1 : 0,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          onEnter: (_) => setState(() => _favHover = true),
+                          onExit: (_) => setState(() => _favHover = false),
+                          child: GestureDetector(
+                            onTap: () => widget.lib.toggleFav(item),
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: const Color(0x800A0C0F),
+                                borderRadius: BorderRadius.circular(Radii.control),
+                              ),
+                              child: Icon(
+                                fav
+                                    ? Icons.star_rounded
+                                    : Icons.star_border_rounded,
+                                size: 14,
+                                color:
+                                    fav ? Pal.heart : const Color(0xCCFFFFFF),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _visual() {
+    // 一张卡只对外暴露一条语义（文件名在信息行里，卡片本身在 GestureDetector
+    // 上有 action）。图本身不再各自造一条 image 语义节点 —— 一屏上百张时，
+    // Windows 的无障碍桥要为每个节点建一棵 UIA 子树，滚动期间光同步这棵树
+    // 就能吃掉一整帧。
+    return ExcludeSemantics(child: _visualContent());
+  }
+
+  Widget _visualContent() {
+    final item = widget.item;
+    // 听觉中心：波形不是封面，卡片给的是「点一下就听到辨识片段」。
+    if (isAudio(item)) {
+      return ContentThumb(
+          item: item, thumbs: widget.thumbs, dense: widget.square);
+    }
+    // 其它可预览文件：名字与描述为主，内容透视为辅。
+    if (isOther(item)) {
+      return DescriptionCard(
+          item: item, thumbs: widget.thumbs, dense: widget.square);
+    }
+    if (item.hasFrameThumb || item.kind == MediaKind.pdf) {
+      return MiniThumb(
+        item: item,
+        thumbs: widget.thumbs,
+        onLoaded: (result) {
+          if (result.bytes == null) return;
+          final before = item.aspect;
+          item.aspect = result.aspect;
+          if ((before == null || (before - result.aspect).abs() > 0.03) &&
+              !widget.square) {
+            widget.onAspect?.call();
+          }
+        },
+      );
+    }
+    return ContentThumb(
+        item: item, thumbs: widget.thumbs, dense: widget.square);
+  }
+}

@@ -1,0 +1,334 @@
+/* ---------------- video ---------------- */
+/// 原生视频播放：media_kit（底层 libmpv）+ 自绘控制条。
+///
+/// 之前这里走的是 `hostVideo`，它在桌面端返回 null，于是视频永远落到
+/// 「暂不内嵌播放，用系统播放器打开」——一个号称媒体库的应用，点开视频只
+/// 看到一句道歉，这是硬伤。现在直接在本机解：libmpv 装在进程里，软解硬解
+/// 都走它，格式覆盖面比系统自带解码器还宽，也不依赖系统装了什么。
+///
+/// 控制条不用 media_kit 自带的 Material 控件（那是给手机和全屏用的，配色、
+/// 圆角、按钮密度都跟这套界面不是一路），自己拼一条：播放/暂停、时间码、
+/// 可拖进度、倍速、静音、外部打开。
+class _VideoStage extends StatefulWidget {
+  const _VideoStage({required this.item});
+  final MediaItem item;
+  @override
+  State<_VideoStage> createState() => _VideoStageState();
+}
+
+class _VideoStageState extends State<_VideoStage> {
+  Player? _player;
+  VideoController? _controller;
+  StreamSubscription<String>? _errSub;
+  String? _error;
+  bool _opening = true;
+  bool _muted = false;
+  double _speed = 1.0;
+
+  /// 拖动进度时用这个值占位，避免松手前被 position 流拉回去。
+  bool _seeking = false;
+  double _seekFrac = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final path = widget.item.absPath;
+    if (path == null || path.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          _error = '这条记录没有本地路径';
+        });
+      }
+      return;
+    }
+    try {
+      final player = Player(configuration: const PlayerConfiguration(title: 'Mediary'));
+      _errSub = player.stream.error.listen((e) {
+        if (mounted) setState(() => _error = e);
+      });
+      final controller = VideoController(player);
+      _player = player;
+      _controller = controller;
+      // 不自动播：进预览先给一帧画面，和看图一样「先看住」，再决定播不播。
+      await player.open(Media(path), play: false);
+      if (!mounted) return;
+      setState(() => _opening = false);
+      // 修一下：mpv 打开后默认音量 100，这里压到 85，视频片头不至于炸耳朵。
+      unawaited(player.setVolume(85));
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          _error = e.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _errSub?.cancel();
+    _player?.dispose();
+    super.dispose();
+  }
+
+  double get _aspect {
+    final w = widget.item.width, h = widget.item.height;
+    if (w != null && h != null && w > 0 && h > 0) return w / h;
+    final d = _player?.state.duration ?? Duration.zero;
+    if (d > Duration.zero) {
+      final v = _player?.state.videoParams;
+      if (v != null && v.dw > 0 && v.dh > 0) return v.dw / v.dh;
+    }
+    return 16 / 9;
+  }
+
+  static String _tc(Duration d) {
+    final total = d.inSeconds;
+    final m = (total ~/ 60).toString().padLeft(2, '0');
+    final s = (total % 60).toString().padLeft(2, '0');
+    if (total >= 3600) {
+      final h = (total ~/ 3600).toString().padLeft(2, '0');
+      return '$h:${m.padLeft(2, '0')}:$s';
+    }
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = _player;
+    if (_error != null) {
+      return _DegradeStage(
+        icon: Icons.movie,
+        title: '这段视频没解出来',
+        note: '本机解码器读不了它（$_error）。文件本身可能是残缺的分片，或者编码太冷门。',
+        actionLabel: '用系统播放器打开',
+        onAction: widget.item.absPath != null ? () => openItemExternally(widget.item.absPath) : null,
+      );
+    }
+    if (_opening || player == null || _controller == null) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2, color: Color(0x66FFFFFF)));
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 0, 28, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.max,
+        children: [
+          Expanded(
+            child: Center(
+              child: AspectRatio(
+                aspectRatio: _aspect,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(Radii.card),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Video(
+                        controller: _controller!,
+                        fit: BoxFit.contain,
+                        fill: Colors.black,
+                        controls: NoVideoControls,
+                        wakelock: false,
+                      ),
+                      StreamBuilder<bool>(
+                        stream: player.stream.playing,
+                        initialData: player.state.playing,
+                        builder: (context, snap) {
+                          if (snap.data ?? false) return const SizedBox.shrink();
+                          return Center(
+                            child: GestureDetector(
+                              onTap: () => player.play(),
+                              child: Container(
+                                width: 68,
+                                height: 68,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xB3000000),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: const Color(0x33FFFFFF)),
+                                ),
+                                child: const Icon(Icons.play_arrow_rounded, size: 38, color: Color(0xF2FFFFFF)),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          _bar(player),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar(Player player) {
+    final dur = player.state.duration;
+    return StreamBuilder<Duration>(
+      stream: player.stream.position,
+      initialData: player.state.position,
+      builder: (context, snap) {
+        final pos = snap.data ?? Duration.zero;
+        final frac = _seeking
+            ? _seekFrac
+            : (dur.inMilliseconds <= 0 ? 0.0 : (pos.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0));
+        return Row(
+          children: [
+            StreamBuilder<bool>(
+              stream: player.stream.playing,
+              initialData: player.state.playing,
+              builder: (context, s) {
+                final playing = s.data ?? false;
+                return _VBtn(
+                  icon: playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  onTap: () => playing ? player.pause() : player.play(),
+                  strong: true,
+                );
+              },
+            ),
+            const SizedBox(width: 10),
+            Text(
+              '${_tc(pos)} / ${_tc(dur)}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: Color(0xCCFFFFFF),
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: _seek(player, dur, frac)),
+            const SizedBox(width: 12),
+            _VBtn(
+              label: _speed == 1.0 ? '1×' : (_speed == 0.5 ? '0.5×' : '${_speed.toStringAsFixed(_speed % 1 == 0 ? 0 : 1)}×'),
+              onTap: () {
+                const seq = [1.0, 1.5, 2.0, 0.5];
+                final i = seq.indexOf(_speed);
+                final next = seq[(i < 0 ? 0 : i + 1) % seq.length];
+                setState(() => _speed = next);
+                player.setRate(next);
+              },
+            ),
+            const SizedBox(width: 6),
+            _VBtn(
+              icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              onTap: () {
+                final next = !_muted;
+                setState(() => _muted = next);
+                player.setVolume(next ? 0 : 85);
+              },
+            ),
+            const SizedBox(width: 6),
+            _VBtn(
+              label: '外部打开',
+              onTap: widget.item.absPath != null ? () => openItemExternally(widget.item.absPath) : null,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _seek(Player player, Duration dur, double frac) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        double at(double dx) => w <= 0 ? 0 : (dx / w).clamp(0.0, 1.0);
+        void commit(double f) {
+          setState(() => _seeking = false);
+          player.seek(Duration(milliseconds: (dur.inMilliseconds * f).round()));
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => commit(at(d.localPosition.dx)),
+          onHorizontalDragStart: (d) => setState(() {
+            _seeking = true;
+            _seekFrac = at(d.localPosition.dx);
+          }),
+          onHorizontalDragUpdate: (d) => setState(() => _seekFrac = at(d.localPosition.dx)),
+          onHorizontalDragEnd: (_) => commit(_seekFrac),
+          child: SizedBox(
+            height: 20,
+            child: Center(
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  Container(
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: const Color(0x2EFFFFFF),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  FractionallySizedBox(
+                    widthFactor: frac.clamp(0.0, 1.0),
+                    child: Container(
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: Pal.accent2,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment(-1 + 2 * frac.clamp(0.0, 1.0), 0),
+                    child: Container(
+                      width: _seeking ? 12 : 9,
+                      height: _seeking ? 12 : 9,
+                      decoration: const BoxDecoration(color: Color(0xF2FFFFFF), shape: BoxShape.circle),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 视频控制条上的小按钮：要么图标，要么文字。
+class _VBtn extends StatelessWidget {
+  const _VBtn({this.icon, this.label, this.onTap, this.strong = false});
+  final IconData? icon;
+  final String? label;
+  final VoidCallback? onTap;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 30,
+        padding: EdgeInsets.symmetric(horizontal: icon != null ? 6 : 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: strong ? const Color(0x33E8B473) : const Color(0x14FFFFFF),
+          borderRadius: BorderRadius.circular(Radii.control),
+          border: Border.all(color: strong ? Pal.accentLine : const Color(0x1AFFFFFF)),
+        ),
+        child: icon != null
+            ? Icon(icon, size: 17, color: enabled ? const Color(0xF2FFFFFF) : const Color(0x4DFFFFFF))
+            : Text(
+                label ?? '',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: enabled ? const Color(0xE6FFFFFF) : const Color(0x4DFFFFFF),
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+      ),
+    );
+  }
+}

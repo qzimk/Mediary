@@ -1,0 +1,261 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'models.dart';
+
+/// ------------------------------------------------------------
+/// Classification (PRD 2.0 §8): every automatic result carries a dimension,
+/// a confidence and a source, so a wrong guess can be explained and removed.
+/// ------------------------------------------------------------
+class Classification {
+  const Classification({
+    required this.dimension,
+    required this.value,
+    required this.confidence,
+    this.source = 'rule',
+    this.reason,
+  });
+
+  final String dimension; // category | scene | tone | orientation | project
+  final String value;
+  final double confidence;
+  final String source; // rule | user | local_model | cloud_model
+  final String? reason;
+
+  String get dimensionLabel => switch (dimension) {
+        'category' => '内容类别',
+        'scene' => '使用场景',
+        'tone' => '主色调',
+        'orientation' => '方向',
+        'project' => '项目',
+        'similar' => '相似关系',
+        _ => dimension,
+      };
+
+  String get sourceLabel => switch (source) {
+        'rule' => '规则',
+        'user' => '用户',
+        'local_model' => '本地模型',
+        'cloud_model' => '云端',
+        _ => source,
+      };
+
+  String get confidenceLabel => confidence >= 0.8
+      ? '高'
+      : confidence >= 0.55
+          ? '中'
+          : '低';
+
+  String get key => '$dimension:$value';
+}
+
+/// ------------------------------------------------------------
+/// deterministic helpers
+/// ------------------------------------------------------------
+String orientationOf(MediaItem i) {
+  if (i.width == null || i.height == null) return '未知';
+  final r = i.width! / i.height!;
+  if (r > 1.12) return '横向';
+  if (r < 0.89) return '纵向';
+  return '方形';
+}
+
+/// warm / cool / mono from the dominant color extracted at thumbnail time.
+String? toneOf(MediaItem i) {
+  final hex = i.dominant;
+  if (hex == null || hex.length < 7) return null;
+  final r = int.tryParse(hex.substring(1, 3), radix: 16);
+  final g = int.tryParse(hex.substring(3, 5), radix: 16);
+  final b = int.tryParse(hex.substring(5, 7), radix: 16);
+  if (r == null || g == null || b == null) return null;
+  final mx = math.max(r, math.max(g, b));
+  final mn = math.min(r, math.min(g, b));
+  if (mx - mn < 18) return '中性灰';
+  if (r >= g && r >= b && (r - b) > 12) return '暖色';
+  if (b >= r && (b - r) > 8) return '冷色';
+  if (g >= r && g >= b) return '自然绿';
+  return '中性灰';
+}
+
+/// ------------------------------------------------------------
+/// content category: keyword rules over name + directory (PRD §8.3 layer 1)
+/// ------------------------------------------------------------
+class _KeywordRule {
+  const _KeywordRule(this.value, this.keywords, this.confidence);
+  final String value;
+  final List<String> keywords;
+  final double confidence;
+}
+
+const List<_KeywordRule> _categoryRules = [
+  _KeywordRule('建筑设计', ['建筑', 'architecture', 'arch', 'facade', 'render', '效果图', 'sketchup', 'revit'], 0.72),
+  _KeywordRule('室内设计', ['室内', 'interior', 'room', '家具', '户型', '样板间'], 0.7),
+  _KeywordRule('UI 界面', ['ui', 'ux', 'mock', 'wireframe', '界面', '弹窗', 'dashboard', '组件', 'design system'], 0.68),
+  _KeywordRule('图标与平面', ['icon', 'logo', 'banner', 'poster', '海报', '图标', '字体设计', 'kv'], 0.66),
+  _KeywordRule('角色与插画', ['角色', '人设', '立绘', 'character', 'illust', '插画', 'oc', 'portrait'], 0.66),
+  _KeywordRule('图表与数据', ['chart', 'graph', '图表', '报表', '数据', 'dashboard_report'], 0.6),
+  _KeywordRule('网页 Demo', ['demo', 'landing', 'web', 'html', '网页', '页面'], 0.6),
+  _KeywordRule('摄影作品', ['photo', 'dsc', 'img_', '摄影', '旅拍', '合影'], 0.58),
+  _KeywordRule('3D 资产', ['model', 'glb', 'gltf', 'fbx', 'obj', 'blend', '3d'], 0.6),
+  _KeywordRule('截图记录', ['screenshot', 'screen shot', '截屏', '屏幕快照'], 0.8),
+];
+
+/// category + scene + orientation + tone + project, all rule based.
+List<Classification> classify(MediaItem i) {
+  final out = <Classification>[];
+  final hay = '${i.name} ${i.dir}'.toLowerCase();
+
+  for (final rule in _categoryRules) {
+    if (rule.keywords.any(hay.contains)) {
+      out.add(Classification(
+        dimension: 'category',
+        value: rule.value,
+        confidence: rule.confidence,
+        reason: '文件名 / 目录命中「${rule.keywords.firstWhere(hay.contains)}」',
+      ));
+      break;
+    }
+  }
+
+  // directory-based scene
+  final dirHay = i.dir.toLowerCase();
+  if (RegExp(r'ref|参考|reference|灵感|moodboard|inspiration').hasMatch(dirHay)) {
+    out.add(const Classification(dimension: 'scene', value: '参考素材', confidence: 0.62, reason: '目录名表示参考用途'));
+  } else if (RegExp(r'project|项目|作品|work|case').hasMatch(dirHay)) {
+    out.add(const Classification(dimension: 'scene', value: '项目文件', confidence: 0.62, reason: '位于项目目录'));
+  } else if (RegExp(r'旅行|trip|travel|日常|生活|家庭').hasMatch(dirHay)) {
+    out.add(const Classification(dimension: 'scene', value: '生活记录', confidence: 0.58, reason: '目录名表示生活场景'));
+  } else if (RegExp(r'创作|素材|asset|design').hasMatch(dirHay)) {
+    out.add(const Classification(dimension: 'scene', value: '创作素材', confidence: 0.58, reason: '目录名表示创作素材'));
+  }
+
+  final o = orientationOf(i);
+  if (o != '未知') {
+    out.add(Classification(dimension: 'orientation', value: o, confidence: 0.95, reason: '${i.width}×${i.height}'));
+  }
+
+  final tone = i.kind == MediaKind.image ? toneOf(i) : null;
+  if (tone != null) {
+    out.add(Classification(dimension: 'tone', value: tone, confidence: 0.7, reason: '从主色 $tone 估算'));
+  }
+
+  final project = projectOf(i);
+  if (project != null) {
+    out.add(Classification(dimension: 'project', value: project, confidence: 0.9, reason: '同一顶层目录'));
+  }
+  return out;
+}
+
+/// Top level segment of the relative path; the demo library uses 示例/<sub>.
+String? projectOf(MediaItem i) {
+  if (i.rel.isEmpty) return null;
+  final parts = i.rel.split('/');
+  if (parts.length < 2) return null;
+  return parts.first;
+}
+
+/// ------------------------------------------------------------
+/// similar-image clusters: aspect + orientation + dominant tone (PRD §9.2)
+/// ------------------------------------------------------------
+class SimilarCluster {
+  SimilarCluster(this.key, this.items, this.reason);
+  final String key;
+  final List<MediaItem> items;
+  final String reason;
+}
+
+String _aspectBucket(double? aspect) {
+  if (aspect == null) return 'x';
+  if (aspect < 0.75) return 'p';
+  if (aspect < 1.2) return 's';
+  return 'l';
+}
+
+/// 供 library 的异步相似聚类复用同一套分桶口径。
+String aspectBucketOf(double? aspect) => _aspectBucket(aspect);
+
+List<SimilarCluster> similarClusters(List<MediaItem> items) {
+  final buckets = <String, List<MediaItem>>{};
+  for (final i in items) {
+    if (i.kind != MediaKind.image || i.width == null || i.height == null) continue;
+    final key = '${_aspectBucket(i.aspect)}|${toneOf(i) ?? 'x'}|${projectOf(i) ?? ''}';
+    buckets.putIfAbsent(key, () => []).add(i);
+  }
+  final out = <SimilarCluster>[];
+  for (final entry in buckets.entries) {
+    if (entry.value.length < 3) continue;
+    final parts = entry.key.split('|');
+    final bits = <String>[];
+    bits.add(switch (parts[0]) {
+      'p' => '纵向构图',
+      's' => '近似方形',
+      _ => '横向构图',
+    });
+    if (parts[1] != 'x') bits.add(parts[1]);
+    if (parts[2].isNotEmpty) bits.add('同一目录');
+    out.add(SimilarCluster(entry.key, entry.value, bits.join(' · ')));
+  }
+  return out;
+}
+
+/// ------------------------------------------------------------
+/// content signature sniffing (PRD §6.2): read the first bytes and compare
+/// with the extension, so mislabelled files are surfaced instead of trusted.
+/// ------------------------------------------------------------
+String? sniffSignature(Uint8List? bytes) {
+  if (bytes == null || bytes.length < 4) return null;
+  final b = bytes;
+  bool starts(List<int> sig, [int offset = 0]) {
+    if (b.length < offset + sig.length) return false;
+    for (var i = 0; i < sig.length; i++) {
+      if (b[offset + i] != sig[i]) return false;
+    }
+    return true;
+  }
+
+  if (starts([0x89, 0x50, 0x4E, 0x47])) return 'PNG';
+  if (starts([0xFF, 0xD8, 0xFF])) return 'JPEG';
+  if (starts([0x47, 0x49, 0x46, 0x38])) return 'GIF';
+  if (starts([0x25, 0x50, 0x44, 0x46])) return 'PDF';
+  if (starts([0x52, 0x49, 0x46, 0x46]) && b.length > 11) {
+    final tag = String.fromCharCodes(b.sublist(8, 12));
+    if (tag == 'WEBP') return 'WEBP';
+    if (tag == 'WAVE') return 'WAV';
+  }
+  if (b.length > 11) {
+    final brand = String.fromCharCodes(b.sublist(4, 8));
+    if (brand == 'ftyp') return 'MP4';
+  }
+  if (starts([0x1A, 0x45, 0xDF, 0xA3])) return 'MKV/WebM';
+  if (starts([0x49, 0x44, 0x33])) return 'MP3';
+  if (starts([0x50, 0x4B, 0x03, 0x04])) return 'ZIP/OOXML';
+  if (starts([0x3C])) return 'HTML/XML';
+  if (starts([0x7B]) || starts([0x5B])) return 'JSON';
+  return null;
+}
+
+const Map<String, List<String>> _sigAllows = {
+  'PNG': ['png'],
+  'JPEG': ['jpg', 'jpeg', 'jpe'],
+  'GIF': ['gif'],
+  'PDF': ['pdf'],
+  'WEBP': ['webp'],
+  'WAV': ['wav'],
+  'MP4': ['mp4', 'm4v', 'mov', 'm4a', 'aac'],
+  'MKV/WebM': ['mkv', 'webm'],
+  'MP3': ['mp3'],
+  'ZIP/OOXML': ['zip', 'docx', 'xlsx', 'pptx', 'epub', 'jar'],
+  'JSON': ['json', 'jsonc', 'json5'],
+};
+
+/// Returns a human readable mismatch note, or null when consistent / unknown.
+String? mismatchNote(String ext, String? signature) {
+  if (signature == null) return null;
+  final allowed = _sigAllows[signature];
+  if (allowed == null || allowed.isEmpty) return null;
+  if (allowed.contains(ext)) return null;
+  // text formats are not signature-checked beyond the rough probes
+  const texty = {'txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'yml', 'yaml', 'css', 'js', 'py', 'xml'};
+  if (texty.contains(ext)) return null;
+  return '扩展名 .$ext，实际内容更像 $signature';
+}
