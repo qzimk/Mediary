@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -162,6 +163,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           Shell.debugExpandSidebar?.call();
         } else if (line == 'close') {
           Shell.debugClosePreview?.call();
+        } else if (line == 'back') {
+          // 页面回退：回归脚本要能验「点了侧栏、按了回退，回到原来那页」。
+          final ok = lib.goBack();
+          traceLog('DBG back cmd ok=$ok page=${lib.page} depth=${lib.navDepth}');
         } else if (line.startsWith('stat=')) {
           // 分段帧统计：测试用「先标记、只做滚动、再标记」把进页重建和
           // 持续交互分开量，避免一次性重建被算进滚动预算。

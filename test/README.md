@@ -54,6 +54,7 @@ pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
 | B5 | 文件夹区 | 已添加目录列出来，hover 出删除叉，点击按目录过滤 |
 | B6 | 侧栏折叠/展开 | 折叠只剩图标条，展开恢复文字；状态跨会话保留 |
 | B7 | 集合钉固 | 钉固的集合出现在侧栏，点进去是对应集合页 |
+| B8 | 页面回退 | 侧栏/盘符/集合来回跳之后，顶栏箭头、`Alt+←`、鼠标侧键都能一步步退回，滚动位置与视图一并还原 |
 
 ### C. 列表与视图
 
@@ -109,7 +110,7 @@ pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
 
 ## 二、当前自动化的边界（必须清楚，别假装覆盖）
 
-- 能自动跑：A2–A4、B1–B4、B6、C1、C5、C6、C7、D1、D7、D9、D10、E1–E3、F1–F3、F5 的一部分（页面级截图 + 日志断言）。
+- 能自动跑：A2–A4、B1–B4、B6、B7、B8、C1、C5、C6、C7、D1、D7、D9、D10、E1–E3、F1–F3、F5 的一部分（页面级截图 + 日志断言）。
 - **不能**自动跑：真实鼠标拖动、双击、滚轮、Esc、右键菜单、拖动滚动条。这些属于「手感」，注入点击在 Impeller 下坐标漂移（历史已证）。→ 这几条留人工，清单见 `test\manual-checklist.md`，每次改到相关模块必须过一遍。
 - 截图动作本身在 Impeller 下有小概率导致进程退出（已知问题）。runner 会自动重试并在报告里标注重试次数，**不能**把重试掩盖成通过。
 
@@ -137,6 +138,7 @@ pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
 | `L1-命令通道` | `_trace.log` 新增段无 `CMD unknown` | 场景表里写了应用不认识的动作 |
 | `L2-无重启` | 重启分三类：截图重试（FLAKY）/ 原生崩溃 0xC0000005 等（FLAKY，另出 `R1`）/ 其余（FAIL） | 出现第三类才算真崩 |
 | `R1-原生崩溃` | 进程退出码命中 `0xC0000005 / 0xC0000409 / 0xC000001D`；**退出码读不到时，改看本次启动后是否新落了一份 `%LOCALAPPDATA%\CrashDumps\mediary.exe.*.dmp`**（有 = 原生崩溃，无 = 记「读不到退出码」，进 L2 第三类） | 见「环境级不稳定」一节：驱动/引擎层，不是 Dart 逻辑。`Start-Process` 的进程句柄在退出后常常读不到 `ExitCode`，所以 dump 是硬证据，不靠猜 |
+| `L4-页面回退` | `B8` 走 all → C 盘 → 内容集合再连退两次：`_trace.log` 必须依次出现 `DBG back -> page=drive:C` 和 `DBG back -> page=all`，且没有 `ok=false`（一步退两格会被抓出来） | 回退栈没生效，或退到了别处 |
 | `L3-截图通道` | 新增段 `SHOT fail` / `SHOT unstick` 计数 | 截图通道被焊死，证据图不可靠 |
 | `F3-滚动帧时间` | 只认应用侧分段标记 `FRAMESEG` 的「纯滚动段」：`p99 ≤ 40ms`。建树/光栅都 <8ms 却超 40ms 的记环境级（拿帧后在等交付），标 FLAKY | 持续交互掉帧 |
 | `F3b-滚动首建峰值` | 跳到未建区域时（整串跳转）的单帧 `buildMax ≤ 120ms` | 一屏新卡片被一次性建完，会明显卡一下 |
