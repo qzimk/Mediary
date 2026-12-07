@@ -15,12 +15,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $log = Join-Path $root '_gate_audit.log'
 
-function Git([string[]]$a) { & git -C $root @a 2>$null }
+function Invoke-Git([string[]]$a) { & git -C $root @a 2>$null }
 
-$hash = (Git @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
+$hash = (Invoke-Git @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
 if (-not $hash) { exit 0 }
-$subject = (Git @('log', '-1', '--pretty=%s')) | Select-Object -First 1
-$committedAt = (Git @('log', '-1', '--pretty=%ct')) | Select-Object -First 1
+$subject = (Invoke-Git @('log', '-1', '--pretty=%s')) | Select-Object -First 1
+$committedAt = (Invoke-Git @('log', '-1', '--pretty=%ct')) | Select-Object -First 1
 if (-not $committedAt) { exit 0 }
 $commit = [DateTimeOffset]::FromUnixTimeSeconds([int64]$committedAt).LocalDateTime
 
@@ -35,7 +35,7 @@ if (Test-Path -LiteralPath $reports) {
 
 $old = [datetime]::MinValue
 try {
-  $oldTxt = Git @('log', '-1', '--pretty=%ct', 'HEAD~1')
+  $oldTxt = Invoke-Git @('log', '-1', '--pretty=%ct', 'HEAD~1')
   if ($oldTxt) { $old = [DateTimeOffset]::FromUnixTimeSeconds([int64]($oldTxt | Select-Object -First 1)).LocalDateTime }
 } catch { $old = [datetime]::MinValue }
 
