@@ -185,6 +185,33 @@ class _SectionBlockState extends State<SectionBlock> {
   }
 }
 
+/// 听觉页里卡片的**固定行高**。音频卡不做图片那种「按比例缩放到行高」，
+/// 卡高统一，宽度才敢拿来当刻度——否则一张长播客会把整行顶到 300 高，
+/// 「宽度 = 时长」就变成了「宽度和高度都在变」，读不出规律。
+const double kAudioRowHeight = 124;
+
+/// 音频卡的宽度刻度（像素，按 [kAudioRowHeight] 的行高算）：**宽度就是时长**。
+///
+/// 听觉内容没有画面比例可言，波形又是等高的，唯一天然「有长度」的信息就是
+/// 时长：一句 10 秒的提示音、一首 3 分钟的歌、一段半小时的播客，宽度差一眼
+/// 就能看出来。这是把最有用的一条信息编码进布局，而不是再挂个文字标签。
+///
+/// 曲线用 √ 而不是线性：真实音乐库里 90% 集中在 2–6 分钟，线性映射会让它们
+/// 挤成一坨同宽的卡；开方把短视频和长播客都推开。
+///
+/// 刻度（宽 × 高 124）：1 秒≈194、10 秒≈233、1 分钟≈316、3 分钟≈418、
+/// 10 分钟≈620 封顶。未知时长取 240（比平均值略窄，不抢注意力）。
+double audioWidthOf(MediaItem item) {
+  final d = item.duration;
+  if (d == null || !d.isFinite || d <= 0) return 240;
+  final s = math.sqrt(d.clamp(1.0, 3600.0) / 60.0);
+  return (176 + 140 * s).clamp(176.0, 620.0);
+}
+
+/// 混排列表（「全部」页里歌和照片挨着）用的比例：横条，**不表达时长**。
+/// 混排时时长不是主轴，把音频一律画成细横条就够了，让照片唱主角。
+double audioAspectOf(MediaItem item) => 1.9;
+
 double defaultAspect(MediaKind kind) => switch (kind) {
       MediaKind.image => 0.72,
       MediaKind.svg => 0.8,

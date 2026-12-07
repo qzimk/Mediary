@@ -18,6 +18,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:mediary_service/audio_probe.dart';
 import 'package:mediary_service/image_probe.dart';
@@ -1184,6 +1185,10 @@ class ApiServer {
   HttpServer? _server;
   int port = 0;
 
+  /// 封面内存缓存：key = 路径+大小+mtime 的摘要。null 值表示「这首歌确实没有
+  /// 内嵌封面」，也缓存——否则每次滚动到这首都要再读一遍文件才知道没有。
+  final Map<String, AudioCover?> _coverMem = {};
+
   Future<void> bind() async {
     Object? lastError;
     for (var i = 0; i < kPortSpan; i++) {
@@ -1254,6 +1259,9 @@ class ApiServer {
         case '/api/file':
           await _file(req, res);
           return;
+        case '/api/cover':
+          await _cover(req, res);
+          return;
         default:
           res.statusCode = HttpStatus.notFound;
           await _json(res, {'error': 'not found'});
@@ -1300,6 +1308,117 @@ class ApiServer {
       'scan': store.state.toJson(),
       'files': slice.map((e) => e.toJson()).toList(growable: false),
     });
+  }
+
+  /// 内嵌专辑封面：`GET /api/cover?p=<path>`。
+  ///
+  /// 为什么不做进索引：封面是二进制，塞进 20 万条的索引 JSON 会把缓存撑成几百 MB，
+  /// 而且扫描期每首歌都要读整文件。这里按需取、取完落盘（`.covers/<摘要>.bin`），
+  /// 之后就是一次文件读取；没有封面的也记一个 `.none` 标记，免得反复解析。
+  Future<void> _cover(HttpRequest req, HttpResponse res) async {
+    final raw = req.uri.queryParameters['p'];
+    if (raw == null || raw.isEmpty) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'error': 'missing p'});
+      return;
+    }
+    final path = raw.replaceAll('\\', '/');
+    if (!store.entries.containsKey(path)) {
+      res.statusCode = HttpStatus.forbidden;
+      await _json(res, {'error': 'not indexed'});
+      return;
+    }
+    final file = File(path);
+    if (!file.existsSync()) {
+      res.statusCode = HttpStatus.notFound;
+      await _json(res, {'error': 'file missing'});
+      return;
+    }
+
+    final stat = file.statSync();
+    final key = _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
+    final dir = Directory(_coverDir());
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final sep = Platform.pathSeparator;
+    final img = File('${dir.path}$sep$key.bin');
+    final typeFile = File('${dir.path}$sep$key.type');
+    final none = File('${dir.path}$sep$key.none');
+
+    Uint8List? bytes;
+    var mime = 'image/jpeg';
+    if (img.existsSync()) {
+      bytes = img.readAsBytesSync();
+      if (typeFile.existsSync()) {
+        final t = typeFile.readAsStringSync().trim();
+        if (t.isNotEmpty) mime = t;
+      }
+    } else if (none.existsSync()) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    } else if (_coverMem.containsKey(key)) {
+      final c = _coverMem[key];
+      if (c == null) {
+        res.statusCode = HttpStatus.noContent;
+        await res.close();
+        return;
+      }
+      bytes = c.bytes;
+      mime = c.mime;
+    } else {
+      // 读整文件 + 解标签：放到 isolate，别堵住事件循环（索引接口还要回话）。
+      final size = stat.size;
+      final got = await Isolate.run(() => probeCoverSync(path, size: size));
+      if (_coverMem.length > 400) _coverMem.clear();
+      _coverMem[key] = got;
+      if (got == null) {
+        try {
+          none.writeAsStringSync('');
+        } catch (_) {}
+        res.statusCode = HttpStatus.noContent;
+        await res.close();
+        return;
+      }
+      try {
+        img.writeAsBytesSync(got.bytes, flush: true);
+        typeFile.writeAsStringSync(got.mime);
+      } catch (_) {}
+      bytes = got.bytes;
+      mime = got.mime;
+    }
+
+    res.headers
+      ..set('Content-Type', mime)
+      ..set('Cache-Control', 'public, max-age=604800')
+      ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
+    res.add(bytes);
+    await res.close();
+  }
+
+  /// 封面缓存目录：跟 config.json 放一起（service 目录下的 `.covers`）。
+  static String _coverDir() {
+    final dir = File(Platform.script.toFilePath()).parent.parent.path;
+    return '$dir${Platform.pathSeparator}.covers';
+  }
+
+  /// FNV-1a 64 位摘要。Dart 的 `String.hashCode` 不保证跨版本稳定，
+  /// 缓存文件名必须自己能复算，所以手算。
+  static String _coverKey(String path, int size, int mtimeMs) {
+    const int offset = 0xcbf29ce484222325;
+    const int prime = 0x100000001b3;
+    var h = offset;
+    void mix(String s) {
+      for (final c in s.codeUnits) {
+        h ^= c;
+        h = (h * prime) & 0xFFFFFFFFFFFFFFFF;
+      }
+    }
+
+    mix(path);
+    mix('|$size|$mtimeMs');
+    // Dart 的 int 是有符号 64 位，混到最后会变成负数；直接 toRadixString(16)
+    // 会得到 "-1ab…" 这种带符号的文件名。走 BigInt 取无符号位再转，稳定 16 位小写。
+    return BigInt.from(h).toUnsigned(64).toRadixString(16).padLeft(16, '0');
   }
 
   Future<void> _file(HttpRequest req, HttpResponse res) async {

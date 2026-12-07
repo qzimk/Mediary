@@ -162,13 +162,23 @@ class _VirtualGridState extends State<VirtualGrid> {
     const targetH = 260.0;
     const maxH = targetH * 1.8;
     if (width <= 0) return const [];
+    // 整列都是音频时走专用行布局：卡高固定、宽度即时长。
+    // 图片那套「按比例解行高」的逻辑套到音频上，卡宽和卡高会一起变，
+    // 宽度就失去了刻度意义。
+    if (list.isNotEmpty && list.every((e) => e.kind == MediaKind.audio)) {
+      return _audioRows(list, width);
+    }
 
     final out = <_GridEntry>[];
     var row = <MediaItem>[];
     var sumW = 0.0; // 名义行高下各行图片宽度之和
 
-    double aspectOf(MediaItem it) =>
-        (it.aspect ?? defaultAspect(it.kind)).clamp(0.42, 2.1);
+    // 音频不走「图片比例」那套：它的宽高比是时长推出来的（见 audioAspectOf），
+    // 上限也要放宽到 4.2——否则一首 40 分钟的播客会被 2.1 的图片上限压回方卡。
+    double aspectOf(MediaItem it) {
+      if (it.kind == MediaKind.audio) return audioAspectOf(it).clamp(0.55, 4.2);
+      return (it.aspect ?? defaultAspect(it.kind)).clamp(0.42, 2.1);
+    }
 
     // 铺满 width 所需的等比行高。
     double heightFor(double sum, int n) {
@@ -233,6 +243,55 @@ class _VirtualGridState extends State<VirtualGrid> {
       final fill = heightFor(sumW, row.length);
       flush(fill <= maxH ? fill : targetH);
     }
+    return out;
+  }
+
+  /// 听觉页的行式瀑布流：行高恒为 [kAudioRowHeight]，卡宽由时长决定
+  /// （见 [audioWidthOf]）。一行装不下时把这一行剩下的空隙按比例摊给已有的
+  /// 卡——等比放大不改变「谁比谁长」，宽度仍然是可比的时间轴。
+  ///
+  /// 最后一行不满就按自然宽度左对齐，不拉满：一屏只有三首歌时把三张抻平，
+  /// 三首歌会变成一样宽，"哪首更长"当场失真。
+  List<_GridEntry> _audioRows(List<MediaItem> list, double width) {
+    const h = kAudioRowHeight;
+    final out = <_GridEntry>[];
+    var row = <MediaItem>[];
+    var sum = 0.0;
+
+    List<double> widthsFor(List<MediaItem> items, double scale) => [
+          for (final it in items) audioWidthOf(it) * scale,
+        ];
+
+    void flush({required bool fill}) {
+      final gaps = _gap * (row.length - 1);
+      final avail = width - gaps;
+      final natural = row.fold<double>(0, (s, it) => s + audioWidthOf(it));
+      // 铺满：整行等比缩放到正好填满；末行：不缩，留白。
+      var scale = fill && natural > 0 ? avail / natural : 1.0;
+      if (fill && scale < 1.0) scale = 1.0; // 横向不压，宁可换行
+      var ws = widthsFor(row, scale);
+      if (fill) {
+        // 缩放后仍有余量（scale 被 1.0 卡住时）：摊给最后一张，别留缝。
+        final used = ws.fold<double>(0, (s, w) => s + w);
+        final rest = avail - used;
+        if (rest > 0.5 && ws.isNotEmpty) {
+          ws[ws.length - 1] = ws.last + rest;
+        }
+      }
+      out.add(_RowEntry(List<MediaItem>.of(row), h, ws));
+      row = <MediaItem>[];
+      sum = 0;
+    }
+
+    for (final item in list) {
+      final w = audioWidthOf(item);
+      if (row.isNotEmpty && sum + _gap + w > width) {
+        flush(fill: true);
+      }
+      row.add(item);
+      sum += (row.length == 1 ? 0 : _gap) + w;
+    }
+    if (row.isNotEmpty) flush(fill: false);
     return out;
   }
 

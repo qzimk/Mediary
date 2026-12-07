@@ -98,6 +98,16 @@ class Library extends ChangeNotifier {
   /// 用户选择的分组方式，见 [kGroupModes]。默认按天，不是按中心。
   String groupId = 'day';
 
+  /// 首页的展示档：`modules` 智能模块墙 / `grid` 网格 / `list` 列表。
+  ///
+  /// 放在 Library 而不是 home.dart 的 State 里，一是切页面回来还停在同一档，
+  /// 二是回归脚本能用 `home=grid` 驱动它出图——首页不靠注入鼠标验收。
+  String homeView = 'modules';
+
+  /// 首页浏览档的类型胶囊：`all` / `image` / `video` / `audio` / `doc`。
+  /// 与侧栏的全局类型过滤分开——在首页翻一翻不该改掉整个库的口径。
+  String homeFilter = 'all';
+
   /// 旧开关保留：按天 ⇄ 不分组。
   bool get groupByDay => groupId == 'day';
   set groupByDay(bool v) => groupId = v ? 'day' : 'none';
@@ -2082,6 +2092,9 @@ class Library extends ChangeNotifier {
       _pushNav();
     }
     page = id;
+    // 从图片页带着列宽瀑布流走进听觉页：那个视图对音频没有意义（等宽横条
+    // 会被摆成一排方块），就地换成行式。反过来不管——图片页需要它。
+    if (audioContext && view == LibraryView.waterfall) view = LibraryView.masonry;
     selected.clear();
     anchorId = null;
     _bumpSelection();
@@ -2211,7 +2224,28 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 当前是不是「只有音频」的语境：听觉中心、旧的音频类型页，或在任意页把
+  /// 类型筛选切到音频。
+  ///
+  /// 这个判断只为一件事服务：**听觉没有「竖向瀑布流」**。列宽瀑布流的逻辑是
+  /// 宽度固定、高度随竖图拉长，那是给照片用的；音频卡是等高的横条，套进去
+  /// 只会得到一排高矮相同的方块，白占一屏。所以音频语境里直接不给这个选项。
+  bool get audioContext => page == 'center:audio' || page == 'audio' || filterCategory == 'audio';
+
+  /// 当前语境下能选的视图。音频少了列宽瀑布流，其余都在。
+  List<LibraryView> get availableViews => audioContext
+      ? const [
+          LibraryView.masonry,
+          LibraryView.grid,
+          LibraryView.timeline,
+          LibraryView.folder,
+          LibraryView.list,
+        ]
+      : LibraryView.values;
+
   void setView(LibraryView v) {
+    // 音频页被旧设置带进列宽瀑布流时，落回行式：那里才有「宽度 = 时长」。
+    if (audioContext && v == LibraryView.waterfall) v = LibraryView.masonry;
     view = v;
     _persistPrefs();
     notifyListeners();
@@ -2258,12 +2292,32 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 首页档位：modules / grid / list。
+  void setHomeView(String id) {
+    if (!const ['modules', 'grid', 'list'].contains(id)) return;
+    if (homeView == id) return;
+    homeView = id;
+    _persistPrefs();
+    notifyListeners();
+  }
+
+  /// 首页类型胶囊。只认那五个值，别的静默忽略。
+  void setHomeFilter(String id) {
+    if (!const ['all', 'image', 'video', 'audio', 'doc'].contains(id)) return;
+    if (homeFilter == id) return;
+    homeFilter = id;
+    notifyListeners();
+  }
+
   void toggleFilter(String key, [String? value]) {
     switch (key) {
       case 'fav':
         filterFav = !filterFav;
       case 'category':
         filterCategory = filterCategory == value ? null : value;
+        // 「类型 = 音频」也是一种听觉语境：此刻列表里只剩歌，列宽瀑布流同样
+        // 没有意义，跟着换回行式，免得用户看到一排方块还不知道为什么。
+        if (filterCategory == 'audio' && view == LibraryView.waterfall) view = LibraryView.masonry;
       case 'size':
         filterSize = filterSize == value ? null : value;
       case 'time':

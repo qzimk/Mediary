@@ -143,7 +143,74 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
       );
     }
   }
+  // 兜底：老一点的 CBR mp3、或用导出工具重新封装的文件常常只写 ID3 不写 Xing 帧，
+  // 标签里读不到时长（duration=0），但码率还在。按「字节 × 8 ÷ kbps」估一个：
+  // 误差主要来自 ID3/封面占的几十 KB，几秒量级，总比卡上空白强，也绝不覆盖已有的准确值。
+  final known = meta?.durationMs ?? 0;
+  if (ext != 'wav' && known <= 0) {
+    final br = meta?.bitrateKbps;
+    if (br != null && br >= 8) {
+      try {
+        final bytes = size ?? await File(path).length();
+        final ms = (bytes * 8 / br).round();
+        if (ms > 0) {
+          meta = AudioMeta(
+            durationMs: ms,
+            sampleRate: meta!.sampleRate,
+            bitrateKbps: meta.bitrateKbps,
+            channels: meta.channels,
+            title: meta.title,
+            artist: meta.artist,
+            album: meta.album,
+            year: meta.year,
+            loudness: meta.loudness,
+            wave: meta.wave,
+          );
+        }
+      } catch (_) {
+        // 读不到大小就放弃估算，保持原样。
+      }
+    }
+  }
   return meta;
+}
+
+/// 一首歌的内嵌封面。
+///
+/// 单独一个类型、而不是塞进 [AudioMeta]：封面是几十 KB 到几 MB 的二进制，
+/// 放进索引 JSON 会把 20 万条的索引撑成几百 MB，而且扫描期每首都要读整文件。
+/// 需要的时候按需取一次，结果落在 `.covers/` 里，之后就是纯文件读取。
+class AudioCover {
+  const AudioCover(this.bytes, this.mime);
+  final Uint8List bytes;
+  final String mime;
+}
+
+/// 取一首歌的内嵌封面。没有标签图、格式不支持、文件坏了都返回 null。
+///
+/// 优先正面封面（`coverFront`），没有就退第一个图（很多 mp3 只写了 APIC 不写 type）。
+/// 调用方负责放到 isolate 里跑：`readMetadata(getImage: true)` 会把整个文件读进内存。
+AudioCover? probeCoverSync(String path, {int? size}) {
+  final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (!kAudioExts.contains(ext)) return null;
+  if (size != null && size > kAudioMaxBytes) return null;
+  try {
+    final m = readMetadata(File(path), getImage: true);
+    if (m.pictures.isEmpty) return null;
+    Picture? front;
+    for (final p in m.pictures) {
+      if (p.pictureType == PictureType.coverFront) {
+        front = p;
+        break;
+      }
+    }
+    front ??= m.pictures.first;
+    if (front.bytes.isEmpty) return null;
+    final mime = front.mimetype.trim().isEmpty ? 'image/jpeg' : front.mimetype.trim().toLowerCase();
+    return AudioCover(front.bytes, mime);
+  } catch (_) {
+    return null;
+  }
 }
 
 String? _clean(String? s) {

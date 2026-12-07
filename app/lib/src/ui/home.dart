@@ -8,6 +8,7 @@ import '../thumbs.dart';
 import 'collections.dart' show CoverMosaic;
 import 'common.dart';
 import 'content_thumb.dart';
+import 'context_menu.dart';
 import 'scroll_memory.dart';
 
 /// Home feed (PRD 2.0 §4): modules are composed at runtime, each with an
@@ -34,6 +35,47 @@ class _HomeFeedState extends State<HomeFeed> {
     final greet = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 19 ? '下午好' : '晚上好';
     final previewable = lib.previewableCount;
 
+    /// 首页自己的三档视图，照 Figma 首页那套：**模块**(智能编排) / **网格** /
+    /// **列表**。前一种是「机器替我挑」，后两种是「我要自己翻」——两件事都放
+    /// 在同一页，靠标题行右侧的分段切，不另开页面。档位存在 Library 上，
+    /// 所以离开首页再回来还是同一档。
+    final view = lib.homeView;
+
+    final children = <Widget>[
+      _Masthead(lib: lib, greet: greet, previewable: previewable, view: view, onView: lib.setHomeView),
+    ];
+    if (view != 'modules') {
+      children.add(const SizedBox(height: 14));
+      children.add(_BrowseBody(key: ValueKey(view), lib: lib, thumbs: widget.thumbs, view: view, onOpen: widget.onOpen));
+      children.add(const SizedBox(height: 14));
+      children.add(_StatusModule(lib: lib));
+    } else if (modules.isEmpty) {
+      children.add(_EmptyHome(lib: lib));
+    } else {
+      for (final module in modules) {
+        children.addAll([
+          _ModuleCard(
+            key: ValueKey(module.id),
+            module: module,
+            lib: lib,
+            thumbs: widget.thumbs,
+            collapsed: _collapsed.contains(module.id),
+            whyOpen: _why.contains(module.id),
+            onToggleCollapse: () => setState(() {
+              if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
+            }),
+            onToggleWhy: () => setState(() {
+              if (!_why.remove(module.id)) _why.add(module.id);
+            }),
+            onHide: () => lib.setModuleHidden(module.id, true),
+            onOpen: widget.onOpen,
+          ),
+          const SizedBox(height: 16),
+        ]);
+      }
+      children.add(_StatusModule(lib: lib));
+    }
+
     return ScrollMemory(
       lib: lib,
       // 首页是模块墙，不是文件流：不做渐进载入。
@@ -42,33 +84,8 @@ class _HomeFeedState extends State<HomeFeed> {
         controller: controller,
         padding: const EdgeInsets.fromLTRB(22, 4, 22, 44),
         child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _Masthead(lib: lib, greet: greet, previewable: previewable),
-          if (modules.isEmpty)
-            _EmptyHome(lib: lib)
-          else
-            for (final module in modules) ...[
-              _ModuleCard(
-                key: ValueKey(module.id),
-                module: module,
-                lib: lib,
-                thumbs: widget.thumbs,
-                collapsed: _collapsed.contains(module.id),
-                whyOpen: _why.contains(module.id),
-                onToggleCollapse: () => setState(() {
-                  if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
-                }),
-                onToggleWhy: () => setState(() {
-                  if (!_why.remove(module.id)) _why.add(module.id);
-                }),
-                onHide: () => lib.setModuleHidden(module.id, true),
-                onOpen: widget.onOpen,
-              ),
-              const SizedBox(height: 16),
-            ],
-          _StatusModule(lib: lib),
-        ],
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
         ),
       ),
     );
@@ -76,10 +93,18 @@ class _HomeFeedState extends State<HomeFeed> {
 }
 
 class _Masthead extends StatelessWidget {
-  const _Masthead({required this.lib, required this.greet, required this.previewable});
+  const _Masthead({
+    required this.lib,
+    required this.greet,
+    required this.previewable,
+    required this.view,
+    required this.onView,
+  });
   final Library lib;
   final String greet;
   final int previewable;
+  final String view;
+  final void Function(String) onView;
 
   @override
   Widget build(BuildContext context) {
@@ -119,6 +144,15 @@ class _Masthead extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 16),
+              // 搜索入口：Figma 首页顶上永远有一格搜索。这里不自造输入框，
+              // 点下去进「全部文件」——那边才有完整的结果页、过滤器与键盘流，
+              // 首页再长一个半残的搜索框只会把两条路搞混。
+              _HomeSearchPill(onTap: () => lib.setPage('all')),
+              const SizedBox(width: 10),
+              // 三档视图：模块是「机器挑给我的」，网格/列表是「我自己翻」。
+              // 分段控件放在右上角固定位置，跟 Figma 首页那一排筛选同一处。
+              _HomeViewSwitch(view: view, onView: onView),
+              const SizedBox(width: 10),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
@@ -299,6 +333,391 @@ class _ModuleCard extends StatelessWidget {
 /// 原来是 8 张等宽等高的小卡——八张一样大，就没有一张是「主角」，眼睛
 /// 不知道先落哪儿。Figma 那份首页靠一块大图立住版面，其余四张做陪衬，
 /// 一屏之内就有「主—次」的层次；顺带好处是同样宽度下每张图都更大。
+/// 首页右上角的三档视图切换。形态照 Figma 首页那排分段控件：一条 26 高的
+/// 胶囊底，选中项是一块略亮的实心片。放在标题行右侧的固定位置，不随内容滚动。
+/// 首页的搜索入口：一格「搜索内容」，点了进全部文件页。
+class _HomeSearchPill extends StatelessWidget {
+  const _HomeSearchPill({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF),
+              borderRadius: BorderRadius.circular(Radii.pill),
+              border: Border.all(color: Pal.line, width: Strokes.hairline),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.search, size: 13, color: hover ? Pal.text2 : Pal.text3),
+                const SizedBox(width: 6),
+                Text('搜索内容', style: Tx.faint.copyWith(color: hover ? Pal.text2 : Pal.text3)),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _HomeViewSwitch extends StatelessWidget {
+  const _HomeViewSwitch({required this.view, required this.onView});
+  final String view;
+  final void Function(String) onView;
+
+  static const _items = <(String, String, IconData)>[
+    ('modules', '模块', Icons.auto_awesome),
+    ('grid', '网格', Icons.grid_view_rounded),
+    ('list', '列表', Icons.view_list_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 26,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: const Color(0x0AFFFFFF),
+        borderRadius: BorderRadius.circular(Radii.control),
+        border: Border.all(color: Pal.line, width: Strokes.hairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final e in _items)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onView(e.$1),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  decoration: BoxDecoration(
+                    color: view == e.$1 ? const Color(0x1FFFFFFF) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(Radii.chip),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(e.$3, size: 12, color: view == e.$1 ? Pal.text : Pal.text4),
+                      const SizedBox(width: 5),
+                      Text(e.$2, style: TextStyle(fontSize: 11, color: view == e.$1 ? Pal.text : Pal.text3)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 网格/列表这两档「自己翻」的视图。
+///
+/// 为什么不复用模块墙里的 `_GridBody` 直接铺全库：模块墙的每块都有自己的
+/// 主题（最近、按目录、按类型），而这里是**一条连续的流**——所以顶部给一个
+/// 明确的范围标尺（名称 + 总数 + 出口），下面才是铺满的格子，避免用户以为
+/// 这还是某个模块的延伸。
+class _BrowseBody extends StatelessWidget {
+  const _BrowseBody({super.key, required this.lib, required this.thumbs, required this.view, required this.onOpen});
+  final Library lib;
+  final ThumbEngine thumbs;
+  final String view;
+  final void Function(MediaItem) onOpen;
+
+  static const int _cap = 160;
+
+  /// 类型胶囊：Figma 首页那排文件类型过滤。只作用在这一档浏览器里，
+  /// 不去动侧栏的全局类型开关——首页翻一翻不该改变整个库的口径。
+  static const _types = <(String, String)>[
+    ('all', '全部'),
+    ('image', '图片'),
+    ('video', '视频'),
+    ('audio', '音频'),
+    ('doc', '文档'),
+  ];
+
+  static bool _match(MediaItem i, String type) {
+    switch (type) {
+      case 'image':
+        return i.kind == MediaKind.image || i.kind == MediaKind.svg;
+      case 'video':
+        return i.kind == MediaKind.video;
+      case 'audio':
+        return i.kind == MediaKind.audio;
+      case 'doc':
+        return i.kind == MediaKind.pdf ||
+            i.kind == MediaKind.text ||
+            i.kind == MediaKind.markdown ||
+            i.kind == MediaKind.office ||
+            i.kind == MediaKind.code ||
+            i.kind == MediaKind.json ||
+            i.kind == MediaKind.csv ||
+            i.kind == MediaKind.html;
+      default:
+        return true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final type = lib.homeFilter;
+    final all = lib.items;
+    final pool = type == 'all' ? all : all.where((i) => _match(i, type)).toList();
+    final shown = pool.take(_cap).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text('全部内容', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text)),
+            const SizedBox(width: 8),
+            Text('${pool.length} 项', style: Tx.faint),
+            const Spacer(),
+            for (final t in _types)
+              _TypeChip(label: t.$2, active: type == t.$1, onTap: () => lib.setHomeFilter(t.$1)),
+            const SizedBox(width: 6),
+            _MiniButton(label: '在全部文件中打开', onTap: () => lib.setPage('all')),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (view == 'grid')
+          _GridBody(lib: lib, thumbs: thumbs, items: shown, onOpen: onOpen)
+        else
+          _BrowseTable(lib: lib, thumbs: thumbs, items: shown, onOpen: onOpen),
+        if (pool.length > shown.length)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text('这里只铺前 $_cap 项；完整列表与筛选在「全部文件」。', style: Tx.faint),
+          ),
+      ],
+    );
+  }
+}
+
+/// 类型胶囊：24 高、选中实心、未选只在 hover 时提亮。
+class _TypeChip extends StatelessWidget {
+  const _TypeChip({required this.label, required this.active, required this.onTap});
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            height: 24,
+            margin: const EdgeInsets.only(right: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active ? const Color(0x1FFFFFFF) : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
+              borderRadius: BorderRadius.circular(Radii.pill),
+              border: Border.all(color: active ? const Color(0x26FFFFFF) : Pal.line, width: Strokes.hairline),
+            ),
+            child: Text(
+              label,
+              style: Tx.faint.copyWith(color: active ? Pal.text : (hover ? Pal.text2 : Pal.text3)),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+/// 列表档：带表头的表，而不是一串没有列名的行。
+/// 表头的存在本身就是「这是个列表视图」的宣言，也让「修改时间」这一列
+/// 有地方落脚——Figma 首页切到列表时左边也有列名。
+class _BrowseTable extends StatefulWidget {
+  const _BrowseTable({required this.lib, required this.thumbs, required this.items, required this.onOpen});
+  final Library lib;
+  final ThumbEngine thumbs;
+  final List<MediaItem> items;
+  final void Function(MediaItem) onOpen;
+
+  @override
+  State<_BrowseTable> createState() => _BrowseTableState();
+}
+
+class _BrowseTableState extends State<_BrowseTable> {
+  /// 列名可以点：Figma 首页切到列表就是一张真表，表头能按哪列排就点哪列。
+  /// 这里的大小写/方向都是页内状态，不动全局排序——首页是「翻一眼」，
+  /// 不是把整个库重排。
+  String _by = 'modified';
+  bool _asc = false;
+
+  void _tap(String key) {
+    setState(() {
+      if (_by == key) {
+        _asc = !_asc;
+      } else {
+        _by = key;
+        _asc = key == 'name'; // 名字默认正序，时间默认倒序（新的在上面）
+      }
+    });
+  }
+
+  List<MediaItem> get _sorted {
+    final list = [...widget.items];
+    int cmp(MediaItem a, MediaItem b) {
+      switch (_by) {
+        case 'name':
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        case 'kind':
+          return a.kind.label.compareTo(b.kind.label);
+        default:
+          return a.modified.compareTo(b.modified);
+      }
+    }
+
+    list.sort(cmp);
+    return _asc ? list : list.reversed.toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _sorted;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+          child: Row(
+            children: [
+              Expanded(child: _HeadCell(label: '名称', active: _by == 'name', asc: _asc, onTap: () => _tap('name'))),
+              SizedBox(width: 96, child: _HeadCell(label: '类型', active: _by == 'kind', asc: _asc, onTap: () => _tap('kind'))),
+              SizedBox(width: 78, child: _HeadCell(label: '修改时间', active: _by == 'modified', asc: _asc, onTap: () => _tap('modified'))),
+            ],
+          ),
+        ),
+        Container(height: Strokes.hairline, color: Pal.line),
+        for (final item in rows)
+          _BrowseRow(lib: widget.lib, thumbs: widget.thumbs, item: item, items: rows, onOpen: widget.onOpen),
+      ],
+    );
+  }
+}
+
+/// 表头单元格：hover 才亮、激活列带方向箭头。整列只有 12px 高，
+/// 指针区域得自己撑满，否则点起来像在点空气。
+class _HeadCell extends StatelessWidget {
+  const _HeadCell({required this.label, required this.active, required this.asc, required this.onTap});
+  final String label;
+  final bool active;
+  final bool asc;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Tx.faint.copyWith(color: active ? Pal.text2 : (hover ? Pal.text3 : Pal.text4)),
+                ),
+              ),
+              if (active) ...[
+                const SizedBox(width: 3),
+                Icon(asc ? Icons.arrow_upward : Icons.arrow_downward, size: 10, color: Pal.text3),
+              ],
+            ],
+          ),
+        ),
+      );
+    });
+  }
+}
+
+class _BrowseRow extends StatelessWidget {
+  const _BrowseRow({required this.lib, required this.thumbs, required this.item, required this.items, required this.onOpen});
+  final Library lib;
+  final ThumbEngine thumbs;
+  final MediaItem item;
+  final List<MediaItem> items;
+  final void Function(MediaItem) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return RightClickRegion(
+      onRightClick: (pos) {
+        lib.select(item, list: items);
+        showFileMenu(context, lib, item, pos, onOpen: () => onOpen(item));
+      },
+      child: HoverBuilder(builder: (context, hover) {
+        return GestureDetector(
+          onTap: () {
+            lib.select(item, list: items);
+            onOpen(item);
+          },
+          child: Container(
+            height: 42,
+            margin: const EdgeInsets.only(bottom: 1),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(
+              color: hover ? const Color(0x08FFFFFF) : Colors.transparent,
+              borderRadius: BorderRadius.circular(Radii.control),
+            ),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(Radii.chip),
+                  child: SizedBox(
+                    width: 34,
+                    height: 26,
+                    child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || item.kind == MediaKind.audio
+                        ? ContentThumb(item: item, thumbs: thumbs, dense: true)
+                        : KindArtwork(item: item, compact: true),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text2)),
+                ),
+                // 音频把时长并进类型列：行内缩略图只有 34×26，盖读数会糊成一团。
+                SizedBox(
+                  width: 96,
+                  child: Text(
+                    item.kind == MediaKind.audio && item.duration != null && item.duration! > 0
+                        ? '${item.kind.label} · ${fmtDur(item.duration!)}'
+                        : item.kind.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Tx.faint,
+                  ),
+                ),
+                SizedBox(width: 78, child: Text(relTime(item.modified), style: Tx.faint)),
+              ],
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
 class _StripBody extends StatelessWidget {
   const _StripBody({required this.lib, required this.thumbs, required this.items, required this.onOpen});
   final Library lib;
@@ -394,7 +813,7 @@ class _ListBody extends StatelessWidget {
                       child: SizedBox(
                         width: 38,
                         height: 30,
-                        child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
+                        child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || item.kind == MediaKind.audio
                             ? ContentThumb(item: item, thumbs: thumbs, dense: true)
                             : KindArtwork(item: item, compact: true),
                       ),
@@ -520,11 +939,20 @@ class _HomeTileState extends State<HomeTile> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
+    // 音频卡交给 ContentThumb：它认识专辑封面（`_audioCoverSquare` 会自己铺
+    // 封面、压标题、摆播放键、报时长）。首页原先一律走 KindArtwork，所以同一首
+    // 歌在资料库里是一张封面、在首页是一个音符图标——同一个文件两张脸。
+    final isAudio = item.kind == MediaKind.audio;
+    return RightClickRegion(
+      onRightClick: (pos) {
+        widget.lib.select(item, list: const []);
+        showFileMenu(context, widget.lib, item, pos, onOpen: () => widget.onOpen(item));
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
         onTap: () {
           widget.lib.select(item, list: const []);
           widget.onOpen(item);
@@ -540,7 +968,7 @@ class _HomeTileState extends State<HomeTile> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
+                item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || isAudio
                     ? ContentThumb(item: item, thumbs: widget.thumbs, dense: true)
                     : KindArtwork(item: item, dense: true),
                 if (item.kind == MediaKind.video)
@@ -552,35 +980,59 @@ class _HomeTileState extends State<HomeTile> {
                       child: const Icon(Icons.play_arrow_rounded, size: 18, color: Color(0xE6FFFFFF)),
                     ),
                   ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0x00000000), Color(0xD9000000)],
+                // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
+                // 文件名更值得看），这里再盖一层就是同一首歌写两遍。
+                if (!isAudio)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0x00000000), Color(0xD9000000)],
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white)),
+                          if (widget.tall)
+                            Text(
+                              '${item.kind.label} · ${fmtDate(item.when)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 8.5, color: Color(0x99FFFFFF)),
+                            ),
+                        ],
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white)),
-                        if (widget.tall)
-                          Text(
-                            '${item.kind.label} · ${fmtDate(item.when)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 8.5, color: Color(0x99FFFFFF)),
-                          ),
-                      ],
-                    ),
                   ),
-                ),
-                if (item.duration != null && item.duration! > 0)
+                // 右上角这一格是「信息」位：平时报时长，鼠标进来让给「…」。
+                // 两者同时存在会挤成两块小 chip，而时长在悬停时本来也不是
+                // 用户要下手的地方——手是要去点菜单的。
+                if (_hover)
+                  Positioned(
+                    right: 6,
+                    top: 6,
+                    child: GestureDetector(
+                      onTapDown: (d) {
+                        widget.lib.select(item, list: const []);
+                        showFileMenu(context, widget.lib, item, d.globalPosition, onOpen: () => widget.onOpen(item));
+                      },
+                      child: Container(
+                        width: 22,
+                        height: 18,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(color: const Color(0xCC0A0C0F), borderRadius: BorderRadius.circular(Radii.chip)),
+                        child: const Icon(Icons.more_horiz_rounded, size: 14, color: Color(0xE6FFFFFF)),
+                      ),
+                    ),
+                  )
+                else if (!isAudio && item.duration != null && item.duration! > 0)
                   Positioned(
                     right: 6,
                     top: 6,
@@ -594,6 +1046,7 @@ class _HomeTileState extends State<HomeTile> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
