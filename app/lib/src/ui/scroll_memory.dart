@@ -308,6 +308,12 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     _controller.jumpTo(_controller.position.maxScrollExtent);
     await SchedulerBinding.instance.endOfFrame;
     final before = _controller.offset;
+    if (traceEnabled) {
+      traceLog('WHEELFLICK 起甩 vis=${widget.lib.filteredLoaded}'
+          '/${widget.lib.filteredTotal} loading=${widget.lib.viewLoading}'
+          ' pending=${widget.lib.viewPending}'
+          ' max=${_controller.position.maxScrollExtent.round()}');
+    }
     final t0 = DateTime.now();
     for (var i = 0; i < count; i++) {
       GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
@@ -321,6 +327,13 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final moved = _controller.offset - before;
     final want = count * 120.0;
+    if (traceEnabled) {
+      traceLog('WHEELFLICK 收尾 vis=${widget.lib.filteredLoaded}'
+          '/${widget.lib.filteredTotal} loading=${widget.lib.viewLoading}'
+          ' pending=${widget.lib.viewPending}'
+          ' max=${_controller.position.maxScrollExtent.round()}'
+          ' off=${_controller.offset.round()}');
+    }
     traceLog('WHEELFLICK n=$count moved=${moved.round()} want=${want.round()}'
         ' ratio=${(moved / want).toStringAsFixed(2)}'
         ' lag=${DateTime.now().difference(t0).inMilliseconds}ms');

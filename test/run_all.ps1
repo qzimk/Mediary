@@ -111,6 +111,23 @@ function Get-NewCrashDump {
     Select-Object -First 1
 }
 
+# 事件日志兜底：WER 有时既不落 dump 也不给退出码，只有一条 Application Error。
+function Get-RecentCrashEvent {
+  $since = if ($script:appStartTime) { $script:appStartTime.AddSeconds(-10) } else { (Get-Date).AddMinutes(-3) }
+  try {
+    $evts = Get-WinEvent -FilterHashtable @{
+      LogName = 'Application'; ProviderName = 'Application Error'; StartTime = $since
+    } -MaxEvents 20 -ErrorAction Stop
+  }
+  catch { return $null }
+  foreach ($e in $evts) {
+    if ($e.Message -notmatch 'mediary\.exe') { continue }
+    if ($e.Message -match '(?i)c0000005') { return '0xC0000005（GPU/驱动访问违例，事件日志）' }
+    if ($e.Message -match '(?i)c0000409') { return '0xC0000409（栈保护/快速失败，事件日志）' }
+  }
+  return $null
+}
+
 function Get-DeathInfo {
   $code = $null
   try {
@@ -119,11 +136,20 @@ function Get-DeathInfo {
   }
   catch { $code = $null }
   if ($null -eq $code) {
+    # WER 写 dump 是异步的：进程刚没的那一刻目录里往往还没有文件。等一小会儿
+    # 再判，别把「GPU 崩了」误记成「我们的 Dart 崩了」——后者会挡住提交，前者
+    # 只该记环境级。这两类混一起，门禁就成了掷骰子。
     $dump = Get-NewCrashDump
+    for ($i = 0; $i -lt 5 -and -not $dump; $i++) {
+      Start-Sleep -Milliseconds 500
+      $dump = Get-NewCrashDump
+    }
     if ($dump) {
       $script:crashDumps.Add($dump.FullName)
       return ("原生崩溃（无退出码，新 dump {0}）" -f $dump.Name)
     }
+    $ev = Get-RecentCrashEvent
+    if ($ev) { return ("原生崩溃 {0}" -f $ev) }
     return '进程退出（读不到退出码）'
   }
   # ExitCode 是 Int32，0xC0000005 这类值在 PS 里是负数；先扩成 Int64 再取低 32 位，
@@ -723,7 +749,15 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   }
   else {
     $badFlick = @($flickRows | Where-Object { $_.ratio -lt 0.85 })
-    if ($badFlick.Count -gt 0) {
+    # 与 F4 同一口径：C8 期间进程被原生崩溃/画面冻结/截图带走打断过，这一轮的
+    # 甩轮数据不作判决。重启后的实例页面状态是重置的，量的不是「触底补批跟不
+    # 跟手」；把它算成产品回归，就成了「崩溃一次 → 顺带判你滚轮坏」。
+    $c8Restart = @($script:restarts | Where-Object { $_.name -like 'C8*' })
+    if ($badFlick.Count -gt 0 -and $c8Restart.Count -gt 0) {
+      $why = ($c8Restart | ForEach-Object { $_.why }) -join ', '
+      Add-Result -Name 'F6-滚轮跟手' -Status 'FLAKY' -Detail ("C8 期间重启过（{0}），本轮甩轮数据不作判决：{1}" -f $why, (($badFlick | ForEach-Object { "甩 {0} 格走 {1}/{2}px" -f $_.n, $_.moved, $_.want }) -join '; '))
+    }
+    elseif ($badFlick.Count -gt 0) {
       Add-Result -Name 'F6-滚轮跟手' -Status 'FAIL' -Detail (($badFlick | ForEach-Object { "甩 {0} 格只走 {1}/{2}px（{3}）" -f $_.n, $_.moved, $_.want, $_.ratio }) -join '; ')
     }
     else {
