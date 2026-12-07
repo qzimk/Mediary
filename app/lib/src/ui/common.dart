@@ -532,7 +532,14 @@ class SectionLabel extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(2, 16, 2, 8),
       child: Row(
         children: [
-          Text(text.toUpperCase(), style: Tx.label),
+          // 不再 toUpperCase、不再用大字距小字（那是英文 eyebrow 的写法，
+          // 中文被撑开就散）。照 Figma 的 .section-name：12/500，读作目录项。
+          Text(text,
+              style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Pal.text2,
+                  height: 1.2)),
           const SizedBox(width: 8),
           if (trailing != null) Expanded(child: trailing!),
         ],

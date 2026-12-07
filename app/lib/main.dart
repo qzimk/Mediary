@@ -161,6 +161,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           Shell.debugOpenFirstKind?.call(line.substring(10).trim());
         } else if (line == 'side=expand') {
           Shell.debugExpandSidebar?.call();
+        } else if (line == 'side=collapse') {
+          Shell.debugCollapseSidebar?.call();
         } else if (line == 'close') {
           Shell.debugClosePreview?.call();
         } else if (line == 'back') {

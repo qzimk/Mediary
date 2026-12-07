@@ -94,7 +94,9 @@ class _Masthead extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF171C23), Color(0xFF0E1115)],
+          // 首页大横幅：冷蓝（0xFF171C23 → 0xFF0E1115）换成中性两档，
+          // 和整站 zinc 一致；横幅靠底色差分层，不靠色相。
+          colors: [Pal.bg2, Pal.bg],
         ),
       ),
       child: Column(

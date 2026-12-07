@@ -644,11 +644,12 @@ class _Empty extends StatelessWidget {
 }
 
 /// Re-exported helper so other pages can reuse the same menu styling.
+/// 改 07 日：底色 0xFF14181E（冷蓝残渣）→ bg3；圆角对齐 Radii.sheet；内边距 8。
 MenuStyle menuStyle() => const MenuStyle(
-      backgroundColor: WidgetStatePropertyAll(Color(0xFF14181E)),
+      backgroundColor: WidgetStatePropertyAll(Pal.bg3),
       elevation: WidgetStatePropertyAll(24),
-      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.field)))),
-      padding: WidgetStatePropertyAll(EdgeInsets.all(6)),
+      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+      padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
     );
 
 /// A compact cover row used by the inspector's "related" block.
