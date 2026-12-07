@@ -749,6 +749,12 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   }
   else {
     $badFlick = @($flickRows | Where-Object { $_.ratio -lt 0.85 })
+    # 页面本身就没有下一批（例如 masonry 的「关注度阈值 60」把 1874 条筛成 67 条，
+    # 67 条全部已加载）：这时候滚轮到底不动是**对**的，不是「滚轮空转」。
+    # 起甩行的 `vis=已载/总数` 能直接判出来，别把「没有更多」记成产品回归。
+    $noMore = @($segLines | Where-Object {
+        $_ -match 'WHEELFLICK 起甩 vis=(\d+)/(\d+)' -and [int]$Matches[1] -ge [int]$Matches[2]
+      })
     # 与 F4 同一口径：C8 期间进程被原生崩溃/画面冻结/截图带走打断过，这一轮的
     # 甩轮数据不作判决。重启后的实例页面状态是重置的，量的不是「触底补批跟不
     # 跟手」；把它算成产品回归，就成了「崩溃一次 → 顺带判你滚轮坏」。
@@ -756,6 +762,9 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     if ($badFlick.Count -gt 0 -and $c8Restart.Count -gt 0) {
       $why = ($c8Restart | ForEach-Object { $_.why }) -join ', '
       Add-Result -Name 'F6-滚轮跟手' -Status 'FLAKY' -Detail ("C8 期间重启过（{0}），本轮甩轮数据不作判决：{1}" -f $why, (($badFlick | ForEach-Object { "甩 {0} 格走 {1}/{2}px" -f $_.n, $_.moved, $_.want }) -join '; '))
+    }
+    elseif ($badFlick.Count -gt 0 -and $noMore.Count -ge $badFlick.Count) {
+      Add-Result -Name 'F6-滚轮跟手' -Status 'SKIP' -Detail ("本页已全部加载（{0}），没有下一批可等——不是滚轮空转；要量得先让页面有未加载的内容" -f (($noMore | Select-Object -First 1) -replace '.*vis=', 'vis='))
     }
     elseif ($badFlick.Count -gt 0) {
       Add-Result -Name 'F6-滚轮跟手' -Status 'FAIL' -Detail (($badFlick | ForEach-Object { "甩 {0} 格只走 {1}/{2}px（{3}）" -f $_.n, $_.moved, $_.want, $_.ratio }) -join '; ')
