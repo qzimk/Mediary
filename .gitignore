@@ -10,8 +10,12 @@ app/windows/flutter/ephemeral/
 **/build/
 *.iml
 
-# 索引服务缓存（扫描结果、日志）
+# 索引服务缓存（扫描结果、日志、专辑封面缓存）
 service/.cache/
+service/.covers/
+
+# 音频验证素材（截图取样用，不参与源码）
+_audio_demo/
 
 # 每跑一次都会变的测试报告
 test/reports/
