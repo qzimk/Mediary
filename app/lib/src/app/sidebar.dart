@@ -68,7 +68,7 @@ class Sidebar extends StatelessWidget {
                     children: [
                       const Text('Mediary',
                           style: TextStyle(
-                              fontSize: 14.5,
+                              fontSize: 15,
                               height: 1.1,
                               fontWeight: FontWeight.w600,
                               color: Pal.text,
@@ -76,7 +76,7 @@ class Sidebar extends StatelessWidget {
                       const SizedBox(height: 3),
                       Text('本地媒体库',
                           style: TextStyle(
-                              fontSize: 9.5, height: 1.1, color: Pal.text4)),
+                              fontSize: 10, height: 1.1, color: Pal.text4)),
                     ],
                   ),
                 ),
@@ -109,26 +109,58 @@ class Sidebar extends StatelessWidget {
                   onTap: () => lib.setPage(page.id),
                 ),
               const SizedBox(height: 14),
-              // 设备（盘符）排在分类之前：这是「整台设备」唯一的入口，
-              // 放在侧栏最下面时 632px 高的窗口里根本滚不到，等于没有。
+              // 设备 → 磁盘 → 文件夹，是三层关系，不能摊成三个并列标题。
+              //
+              // 以前这里是「设备」标题下面直接列 C 盘 / E 盘，而「文件夹」那
+              // 一组列的是「本机」——一个整机来源。结果三层被搅成两锅粥：
+              // 设备这一栏里全是磁盘，磁盘这一层根本不存在，文件夹里放着的
+              // 却是设备本身。现在按真实层级排：整机是父节点，盘挂在它下面，
+              // 用户添加的文件夹再挂在盘下面，缩进一级一级退。
               _sectionHeader('设备'),
-              // 默认按盘符切分：索引里本来就有 C/D/E 各盘的绝对路径，
-              // 侧栏直接把真实盘符列出来，比让用户自己「添加文件夹」直观。
-              for (final d in lib.drives)
-                _NavItem(
-                  icon: Icons.storage_rounded,
-                  label: '${d.letter} 盘',
-                  count: d.count,
-                  active: lib.page == 'drive:${d.letter}',
-                  onTap: () => lib.setPage('drive:${d.letter}'),
-                ),
+              _NavItem(
+                icon: Icons.computer_outlined,
+                label: '这台电脑',
+                count: counts['all'],
+                active: lib.page == Library.devicePage,
+                onTap: () => lib.setPage(Library.devicePage),
+              ),
+              _sectionHeader('磁盘', indent: Insets.lg),
               if (lib.drives.isEmpty)
                 const Padding(
-                  padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
-                  child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
-                ),
-              const SizedBox(height: 4),
-              _sectionHeader('分类'),
+                  padding: EdgeInsets.fromLTRB(9 + Insets.lg, 2, 9, 8),
+                  child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
+                )
+              else
+                for (final d in lib.drives)
+                  _NavItem(
+                    icon: Icons.storage_rounded,
+                    label: '${d.letter} 盘',
+                    count: d.count,
+                    indent: Insets.lg,
+                    active: lib.page == 'drive:${d.letter}',
+                    onTap: () => lib.setPage('drive:${d.letter}'),
+                  ),
+              _sectionHeader('文件夹',
+                  indent: Insets.x3l,
+                  trailing: SoftIconButton(
+                      icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹')),
+              if (lib.folderSources.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(9 + Insets.x3l, 2, 9, 8),
+                  child: Text('还没有添加文件夹\n整机文件已经在上面两层的索引里',
+                      style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
+                )
+              else
+                for (final source in lib.folderSources)
+                  _SourceItem(
+                    lib: lib,
+                    id: source.id,
+                    name: source.name,
+                    count: lib.sourceCounts[source.id] ?? 0,
+                    active: lib.page == 'source:${source.id}',
+                    isDemo: source.isDemo,
+                    indent: Insets.x3l,
+                  ),
               for (final page in kCenterPages)
                 _NavItem(
                   icon: page.icon,
@@ -186,24 +218,8 @@ class Sidebar extends StatelessWidget {
                     },
                   ),
               const SizedBox(height: 10),
-              _sectionHeader('文件夹',
-                  trailing: SoftIconButton(
-                      icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹')),
-              if (lib.sources.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
-                  child: Text('还没有目录\n添加一个文件夹开始索引', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
-                )
-              else
-                for (final source in lib.sources)
-                  _SourceItem(
-                    lib: lib,
-                    id: source.id,
-                    name: source.name,
-                    count: lib.items.where((i) => i.sourceId == source.id).length,
-                    active: lib.page == 'source:${source.id}',
-                    isDemo: source.isDemo,
-                  ),
+              // 「文件夹」不在这里重复一遍：它是「设备 → 磁盘」下面的第三层，
+              // 已经在上面的设备分组里出现过了。这一栏只留集合。
             ],
           ),
         ),
@@ -327,14 +343,30 @@ class Sidebar extends StatelessWidget {
                     lib.setPage('col:${view.collection.id}');
                   },
                 ),
-              if (lib.sources.isNotEmpty) _GapRule(),
-              for (final source in lib.sources)
+              _GapRule(),
+              // 折叠态同样按「设备 → 磁盘 → 文件夹」排：整机一枚、盘符若干、
+              // 用户添加的文件夹跟在后面。这里只有图标，层级靠分隔线表达。
+              _NavIcon(
+                icon: Icons.computer_outlined,
+                label: '这台电脑',
+                active: lib.page == Library.devicePage,
+                onTap: () => lib.setPage(Library.devicePage),
+              ),
+              for (final d in lib.drives)
                 _NavIcon(
-                  icon: source.isDemo ? Icons.science_outlined : Icons.folder_outlined,
-                  label: source.name,
-                  active: lib.page == 'source:${source.id}',
-                  onTap: () => lib.setPage('source:${source.id}'),
+                  icon: Icons.storage_rounded,
+                  label: '${d.letter} 盘',
+                  active: lib.page == 'drive:${d.letter}',
+                  onTap: () => lib.setPage('drive:${d.letter}'),
                 ),
+              if (lib.folderSources.isNotEmpty)
+                for (final source in lib.folderSources)
+                  _NavIcon(
+                    icon: Icons.folder_outlined,
+                    label: source.name,
+                    active: lib.page == 'source:${source.id}',
+                    onTap: () => lib.setPage('source:${source.id}'),
+                  ),
             ],
           ),
         ),
@@ -368,10 +400,13 @@ TextStyle _sectionStyle() =>
 /// 原来每个分组头各写一套 padding（9,6,2,6 / 9,6,9,6），于是「设备」和
 /// 「分类」的基线差 1px、上间距靠 `SizedBox(14)` 一个一个人肉补。这里收成
 /// 一个函数：所有分组头同高同距，缩进跟导航项的文字对齐（9 + 34 行内 8 = 17）。
-Widget _sectionHeader(String label, {Widget? trailing}) => SizedBox(
+///
+/// [indent] 用于表达层级：磁盘比设备退一级、文件夹再退一级。层级靠缩进说，
+/// 不靠字号或颜色——不然同一栏里会出现三套强调方式。
+Widget _sectionHeader(String label, {Widget? trailing, double indent = 0}) => SizedBox(
       height: Rows.section,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(9, 0, 2, 0),
+        padding: EdgeInsets.fromLTRB(9 + indent, 0, 2, 0),
         child: Row(
           children: [
             Text(label, style: _sectionStyle()),
@@ -499,7 +534,7 @@ class _RecentModes extends StatelessWidget {
           chip('previewed', '最近预览', lib.recentPreviewedCount),
           const Spacer(),
           Text('查看 = 打开过详情（信息面板）· 预览 = 打开过大图',
-              style: Tx.faint.copyWith(fontSize: 9.5)),
+              style: Tx.faint.copyWith(fontSize: 10)),
         ],
       ),
     );
@@ -510,8 +545,11 @@ class _RecentModes extends StatelessWidget {
    关注度：默认只降权，阈值由用户在每个视图里自己抬起来
 ------------------------------------------------------------ */
 class _AttentionMenu extends StatelessWidget {
-  const _AttentionMenu({required this.lib});
+  const _AttentionMenu({required this.lib, this.iconOnly = false});
   final Library lib;
+
+  /// 同 `_TypeMenu.iconOnly`：窄顶栏下只留图标。
+  final bool iconOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -523,6 +561,7 @@ class _AttentionMenu extends StatelessWidget {
         return ToolButton(
           icon: Icons.auto_awesome,
           label: '关注度',
+          iconOnly: iconOnly,
           active: cut > 0 || lib.attentionShowHidden,
           tooltip: cut > 0 ? '本视图隐藏关注度低于 $cut 的文件' : '本视图只降权，不隐藏',
           onTap: () => controller.isOpen ? controller.close() : controller.open(),
@@ -571,7 +610,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
             Text('「${lib.view.label}」的关注度', style: Tx.body2.copyWith(color: Pal.text)),
             const SizedBox(height: 3),
             Text('分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。',
-                style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+                style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
             const SizedBox(height: 10),
             Row(
               children: [
@@ -597,7 +636,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
                 ),
                 SizedBox(
                   width: 34,
-                  child: Text('$cutValue', textAlign: TextAlign.right, style: Tx.faint.copyWith(fontSize: 10.5)),
+                  child: Text('$cutValue', textAlign: TextAlign.right, style: Tx.faint.copyWith(fontSize: 10)),
                 ),
               ],
             ),
@@ -605,7 +644,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
               cutValue == 0
                   ? '不隐藏：低关注度只排到每组末尾'
                   : '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
-              style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5, color: cutValue > 0 ? Pal.accent2 : Pal.text4),
+              style: Tx.faint.copyWith(fontSize: 10, height: 1.5, color: cutValue > 0 ? Pal.accent2 : Pal.text4),
             ),
             const SizedBox(height: 8),
             GestureDetector(
@@ -655,12 +694,12 @@ class _AttentionPanelState extends State<_AttentionPanel> {
                     setState(() => _cut = 0);
                     lib.setAttentionCut(0);
                   },
-                  child: Text('本视图恢复只降权', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10.5)),
+                  child: Text('本视图恢复只降权', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10)),
                 ),
                 const SizedBox(width: 12),
                 GestureDetector(
                   onTap: lib.applyAttentionCutToAllViews,
-                  child: Text('应用到所有视图', style: Tx.faint.copyWith(fontSize: 10.5)),
+                  child: Text('应用到所有视图', style: Tx.faint.copyWith(fontSize: 10)),
                 ),
               ],
             ),
@@ -705,7 +744,7 @@ class AttentionOfferCard extends StatelessWidget {
           ),
           const SizedBox(height: 5),
           Text('多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。',
-              style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+              style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
           const SizedBox(height: 11),
           Row(
             children: [
@@ -721,11 +760,11 @@ class AttentionOfferCard extends StatelessWidget {
                 onTap: lib.dismissAttentionOffer,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  child: Text('以后再说', style: Tx.faint.copyWith(fontSize: 10.5)),
+                  child: Text('以后再说', style: Tx.faint.copyWith(fontSize: 10)),
                 ),
               ),
               const Spacer(),
-              Text('可在「关注度」里随时改', style: Tx.faint.copyWith(fontSize: 9)),
+              Text('可在「关注度」里随时改', style: Tx.faint.copyWith(fontSize: 10)),
             ],
           ),
         ],
@@ -750,7 +789,7 @@ class _OfferButton extends StatelessWidget {
           color: filled ? Pal.accentSoft : const Color(0x0AFFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
         ),
-        child: Text(label, style: Tx.dim.copyWith(color: filled ? Pal.accent2 : Pal.text3, fontSize: 10.5)),
+        child: Text(label, style: Tx.dim.copyWith(color: filled ? Pal.accent2 : Pal.text3, fontSize: 10)),
       ),
     );
   }
@@ -760,9 +799,12 @@ class _OfferButton extends StatelessWidget {
    当前视图的文件类型过滤（kind 级，只影响这一个视图）
 ------------------------------------------------------------ */
 class _TypeMenu extends StatelessWidget {
-  const _TypeMenu({required this.lib, required this.view});
+  const _TypeMenu({required this.lib, required this.view, this.iconOnly = false});
   final Library lib;
   final LibraryView view;
+
+  /// 顶栏变窄时只留图标：页面名是定位用的，比按钮上的字更重要。
+  final bool iconOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -780,7 +822,7 @@ class _TypeMenu extends StatelessWidget {
                 Text('「${view.label}」只看这些类型', style: Tx.body2.copyWith(color: Pal.text)),
                 const SizedBox(height: 3),
                 Text('只作用于当前视图，不动全局设置；文件仍在索引里。',
-                    style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+                    style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
               ],
             ),
           ),
@@ -805,7 +847,7 @@ class _TypeMenu extends StatelessWidget {
                     child: Text(g.kind.label,
                         style: Tx.body2.copyWith(color: lib.isKindShownHere(g.kind) ? Pal.text2 : Pal.text4)),
                   ),
-                  Text('${g.exts.length} 种', style: Tx.faint.copyWith(fontSize: 9.5)),
+                  Text('${g.exts.length} 种', style: Tx.faint.copyWith(fontSize: 10)),
                   const SizedBox(width: 6),
                   Icon(
                     lib.isKindShownHere(g.kind) ? Icons.check_box : Icons.check_box_outline_blank,
@@ -823,12 +865,12 @@ class _TypeMenu extends StatelessWidget {
             children: [
               GestureDetector(
                 onTap: lib.showAllKindsInView,
-                child: Text('本视图全部显示', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10.5)),
+                child: Text('本视图全部显示', style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10)),
               ),
               const SizedBox(width: 12),
               GestureDetector(
                 onTap: lib.clearViewKindOverride,
-                child: Text('跟随全局', style: Tx.faint.copyWith(fontSize: 10.5)),
+                child: Text('跟随全局', style: Tx.faint.copyWith(fontSize: 10)),
               ),
             ],
           ),
@@ -838,6 +880,7 @@ class _TypeMenu extends StatelessWidget {
         return ToolButton(
           icon: Icons.filter_alt_outlined,
           label: '类型',
+          iconOnly: iconOnly,
           active: hidden > 0,
           tooltip: hidden > 0 ? '本视图隐藏了 $hidden 个类型' : '配置本视图显示的文件类型',
           onTap: () => controller.isOpen ? controller.close() : controller.open(),
@@ -854,12 +897,15 @@ class _NavItem extends StatefulWidget {
     required this.active,
     required this.onTap,
     this.count,
+    this.indent = 0,
   });
   final IconData icon;
   final String label;
   final bool active;
   final VoidCallback onTap;
   final int? count;
+  /// 层级缩进：磁盘 16、文件夹 32。
+  final double indent;
 
   @override
   State<_NavItem> createState() => _NavItemState();
@@ -881,25 +927,25 @@ class _NavItemState extends State<_NavItem> {
           duration: const Duration(milliseconds: 140),
           margin: const EdgeInsets.only(bottom: 1),
           height: 31,
-          padding: const EdgeInsets.symmetric(horizontal: 9),
+          padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
           decoration: BoxDecoration(
             color: active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
             children: [
-              Icon(widget.icon, size: 15, color: active ? Pal.accent : Pal.text3),
+              Icon(widget.icon, size: 16, color: active ? Pal.accent : Pal.text3),
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
                   widget.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, color: active ? Colors.white : Pal.text2),
+                  style: TextStyle(fontSize: 12, color: active ? Colors.white : Pal.text2),
                 ),
               ),
               if (widget.count != null && widget.count! > 0)
-                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10.5, color: active ? Pal.accent : Pal.text4)),
+                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10, color: active ? Pal.accent : Pal.text4)),
             ],
           ),
         ),
@@ -916,6 +962,7 @@ class _SourceItem extends StatefulWidget {
     required this.count,
     required this.active,
     this.isDemo = false,
+    this.indent = 0,
   });
   final Library lib;
   final String id;
@@ -923,6 +970,7 @@ class _SourceItem extends StatefulWidget {
   final int count;
   final bool active;
   final bool isDemo;
+  final double indent;
 
   @override
   State<_SourceItem> createState() => _SourceItemState();
@@ -959,7 +1007,7 @@ class _SourceItemState extends State<_SourceItem> {
           duration: const Duration(milliseconds: 140),
           margin: const EdgeInsets.only(bottom: 1),
           height: 31,
-          padding: const EdgeInsets.symmetric(horizontal: 9),
+          padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
           decoration: BoxDecoration(
             color: widget.active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
             borderRadius: BorderRadius.circular(Radii.control),
@@ -980,7 +1028,7 @@ class _SourceItemState extends State<_SourceItem> {
                   widget.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, color: widget.active ? Colors.white : Pal.text2),
+                  style: TextStyle(fontSize: 12, color: widget.active ? Colors.white : Pal.text2),
                 ),
               ),
               if (_hover)
@@ -992,7 +1040,7 @@ class _SourceItemState extends State<_SourceItem> {
                   ),
                 )
               else
-                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10.5)),
+                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10)),
             ],
           ),
         ),

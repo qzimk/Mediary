@@ -118,7 +118,7 @@ class InspectorPanel extends StatelessWidget {
                     const SizedBox(width: 6),
                     GestureDetector(
                       onTap: lib.clearSelection,
-                      child: const Text('清除', style: TextStyle(fontSize: 11, color: Pal.accent)),
+                      child: const Text('清除', style: TextStyle(fontSize: 12, color: Pal.accent)),
                     ),
                   ],
                 ),
@@ -203,7 +203,7 @@ class _InspectorBody extends StatelessWidget {
                             children: const [
                               Icon(Icons.fullscreen, size: 13, color: Colors.white),
                               SizedBox(width: 5),
-                              Text('打开预览', style: TextStyle(fontSize: 10.5, color: Colors.white)),
+                              Text('打开预览', style: TextStyle(fontSize: 10, color: Colors.white)),
                             ],
                           ),
                         ),
@@ -215,7 +215,7 @@ class _InspectorBody extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          Text(item.name, style: Tx.h2.copyWith(fontSize: 13.5)),
+          Text(item.name, style: Tx.h2.copyWith(fontSize: 13)),
           const SizedBox(height: 3),
           Text(item.dir.isEmpty ? '根目录' : item.dir, style: Tx.faint, maxLines: 2, overflow: TextOverflow.ellipsis),
           const SizedBox(height: 12),
@@ -448,7 +448,7 @@ class _InspectorBody extends StatelessWidget {
                         ),
                         Text(
                           '自动',
-                          style: Tx.faint.copyWith(fontSize: 9, color: Pal.text4),
+                          style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4),
                         ),
                         const SizedBox(width: 2),
                         GestureDetector(
@@ -478,7 +478,7 @@ class _InspectorBody extends StatelessWidget {
                       ],
                     ),
                   ),
-                Text('归类由系统自动判断；点 ✕ 删除误判，点图钉把它固化成标签。', style: Tx.faint.copyWith(fontSize: 9.5, height: 1.5)),
+                Text('归类由系统自动判断；点 ✕ 删除误判，点图钉把它固化成标签。', style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
               ],
             );
           }),
@@ -613,7 +613,7 @@ class _AttentionBlock extends StatelessWidget {
               if (manual != null) ...[
                 const SizedBox(width: 6),
                 Text(manual == 'keep' ? '手动关注' : '手动不关注',
-                    style: Tx.faint.copyWith(fontSize: 9, color: Pal.accent2)),
+                    style: Tx.faint.copyWith(fontSize: 10, color: Pal.accent2)),
               ],
               const Spacer(),
               _AttnChip(
@@ -644,13 +644,13 @@ class _AttentionBlock extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             a.reasons.isEmpty ? '没有明显的高低信号，按普通文件处理。' : a.reasons.join(' · '),
-            style: Tx.faint.copyWith(fontSize: 9, height: 1.5),
+            style: Tx.faint.copyWith(fontSize: 10, height: 1.5),
           ),
           if (score < kAttentionLow && lib.attentionCutHere > 0)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text('低于本视图阈值 ${lib.attentionCutHere}，在这里被隐藏（可开「显示隐藏」找回）',
-                  style: Tx.faint.copyWith(fontSize: 9, color: const Color(0xFFE8A05A))),
+                  style: Tx.faint.copyWith(fontSize: 10, color: const Color(0xFFE8A05A))),
             ),
         ],
       ),
@@ -682,7 +682,7 @@ class _AttnChip extends StatelessWidget {
           children: [
             Icon(icon, size: 11, color: active ? Pal.accent2 : Pal.text3),
             const SizedBox(width: 4),
-            Text(label, style: Tx.faint.copyWith(fontSize: 9.5, color: active ? Pal.accent2 : Pal.text3)),
+            Text(label, style: Tx.faint.copyWith(fontSize: 10, color: active ? Pal.accent2 : Pal.text3)),
           ],
         ),
       ),
@@ -741,7 +741,7 @@ class _TagInputState extends State<_TagInput> {
                 isDense: true,
                 border: InputBorder.none,
                 hintText: '添加标签，回车确认',
-                hintStyle: TextStyle(fontSize: 10.5, color: Pal.text4),
+                hintStyle: TextStyle(fontSize: 10, color: Pal.text4),
               ),
               onSubmitted: (_) => _submit(),
               onTap: () => setState(() => _focus = true),

@@ -64,6 +64,95 @@ class TaskScheduler {
   Timer? _bulkTimer;
   bool _suspended = false;
 
+  /* ---------------- 冷启动安静期与内存压力 ----------------
+     这两条是「宁可慢，也别崩」的落点。
+
+     实测过的崩法：双击桌面快捷方式，进程起来 4–8 秒内直接消失，事件日志里
+     是 `nvwgf2umx.dll 0xC0000005`（NVIDIA 的 D3D11 用户态驱动）。崩溃不在
+     Dart 里，而是**纹理上传过密**把驱动送走：冷启动那一刻，索引一次性灌进
+     十八万条、恢复的滚动位置又是几万像素，一屏卡片、集合封面、首页模块同时
+     开始解图，几十张纹理挤在几帧里上传，驱动先崩，进程随后。
+
+     所以启动不再「尽快把能看到的东西全画出来」，而是分两段：
+       ① [calm] 安静期（默认 3 秒）：前台照常、可见档降到 1、后台档完全停摆；
+       ② [pressure] 内存压力：RSS 超阈值就再降一档，等它落回去才恢复。
+
+     代价是首屏出图慢一两秒——这正是「宁愿慢一点处理完不重要的事件」。 */
+
+  /// 安静期终点。启动后由 `boot()` 设置。
+  DateTime _calmUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 内存压力档位：0 正常，1 高压（只在临界时用）。
+  int _pressure = 0;
+
+  /// RSS 探针。桌面端由 `main()` 注入（`dart:io` 的 ProcessInfo），
+  /// web 端不注入，压力档永远为 0。
+  int Function()? rssProbe;
+
+  /// 高压阈值：这台机器实测稳定运行在 350–500MB，到 1.4GB 说明已经在
+  /// 「解码结果来不及释放」的区间里，再往上就是上面那条崩溃路径。
+  static const int pressureHighBytes = 1400 * 1024 * 1024;
+  static const int pressureLowBytes = 1000 * 1024 * 1024;
+
+  Timer? _memTimer;
+  DateTime _pressureUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get calm => DateTime.now().isBefore(_calmUntil);
+  int get pressure => _pressure;
+
+  /// 启动时调一次：[calm] 内后台档不干活，[watchMemory] 决定要不要看内存。
+  void boot({Duration calmFor = const Duration(seconds: 3), bool watchMemory = true}) {
+    _calmUntil = DateTime.now().add(calmFor);
+    // 安静期内不空转，到点自动唤醒后台档。
+    _bulkTimer?.cancel();
+    _bulkTimer = Timer(calmFor, () {
+      _bulkTimer = null;
+      _pump();
+    });
+    if (watchMemory) {
+      _memTimer ??= Timer.periodic(const Duration(seconds: 2), (_) => _sampleMemory());
+    }
+  }
+
+  void _sampleMemory() {
+    final probe = rssProbe;
+    if (probe == null) return;
+    int rss;
+    try {
+      rss = probe();
+    } catch (_) {
+      return;
+    }
+    if (rss <= 0) return;
+    final now = DateTime.now();
+    if (rss >= pressureHighBytes) {
+      final was = _pressure;
+      _pressure = 1;
+      _pressureUntil = now.add(const Duration(seconds: 10));
+      if (was == 0) _pump();
+    } else if (_pressure > 0 && (rss <= pressureLowBytes || now.isAfter(_pressureUntil))) {
+      // 落回去就恢复，但至少要维持 10 秒——免得在阈值上下来回抖。
+      _pressure = 0;
+      _pump();
+    }
+  }
+
+  /// 某一档此刻实际允许的并发数。
+  int limitOf(TaskTier tier) {
+    final base = limits[tier]!;
+    if (tier == TaskTier.interactive) {
+      // 用户点下去的那一下永远不让位；压力下也只从 3 收到 2。
+      return _pressure > 0 ? (base > 1 ? 2 : base) : base;
+    }
+    if (tier == TaskTier.visible) {
+      if (calm || _pressure > 0) return 1;
+      return base;
+    }
+    // 后台档：安静期与高压期都不跑。
+    if (calm || _pressure > 0) return 0;
+    return base;
+  }
+
   int pendingOf(TaskTier tier) => _queue[tier]!.length;
   int runningOf(TaskTier tier) => _running[tier]!;
   int startedOf(TaskTier tier) => _started[tier]!;
@@ -72,7 +161,8 @@ class TaskScheduler {
   String get stats {
     String one(TaskTier t) =>
         '${t.name}:${_running[t]}/${_queue[t]!.length}(${_started[t]})';
-    return TaskTier.values.map(one).join(' ');
+    return '${TaskTier.values.map(one).join(' ')}'
+        ' calm=${calm ? 1 : 0} pressure=$_pressure';
   }
 
   /// 用户刚动过（按下、滚动、切图）。后台批量任务据此让路。
@@ -120,18 +210,22 @@ class TaskScheduler {
   }
 
   void _drain(TaskTier tier) {
-    while (_queue[tier]!.isNotEmpty && _running[tier]! < limits[tier]!) {
+    final limit = limitOf(tier);
+    while (_queue[tier]!.isNotEmpty && _running[tier]! < limit) {
       _start(_queue[tier]!.removeAt(0));
     }
   }
 
   void _drainBulk() {
     const tier = TaskTier.bulk;
-    while (_queue[tier]!.isNotEmpty && _running[tier]! < limits[tier]!) {
+    if (limitOf(tier) <= 0) return;
+    while (_queue[tier]!.isNotEmpty && _running[tier]! < limitOf(tier)) {
       final now = DateTime.now();
       var wait = _interactUntil.difference(now);
       final gap = _bulkNextAt.difference(now);
       if (gap > wait) wait = gap;
+      // 安静期没到点就不开后台活；到点由 boot() 里那个定时器唤醒。
+      if (calm) return;
       if (wait > Duration.zero) {
         // 到点再回来；不轮询、不空转。
         _bulkTimer?.cancel();

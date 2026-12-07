@@ -1273,6 +1273,7 @@ class Library extends ChangeNotifier {
 
   /* ---------------- queries ---------------- */
   String get pageTitle {
+    if (page == devicePage) return '这台电脑';
     if (page.startsWith('source:')) {
       final id = page.substring(7);
       final s = sources.firstWhere((e) => e.id == id, orElse: () => LibrarySource(id: id, name: '文件来源', addedAt: DateTime.now()));
@@ -1340,14 +1341,21 @@ class Library extends ChangeNotifier {
   /// 以前侧栏只列用户手动添加的文件夹，索引里明明有 C 盘十几万条，
   /// 界面上却没有任何入口按盘进入——这就是「拿不到整个设备的文件」。
   List<({String letter, int count})> get drives {
-    final map = <String, int>{};
-    for (final i in items) {
-      final d = driveOf(i);
-      if (d == null) continue;
-      map[d] = (map[d] ?? 0) + 1;
+    // 盘符和「这台电脑」必须用同一套口径：都在 `_runCounts` 里按
+    // `isTypeShown` 过滤后累加。以前这里的数字是「该盘未过滤的总条数」，
+    // 于是侧栏上出现过 C 盘 7975 却挂在「这台电脑 6749」下面的笑话——
+    // 父节点比子节点还少。顺带把每次 build 都遍历 18 万条的老账也清了。
+    if (_driveCounts.isEmpty) {
+      final seen = <String>{};
+      for (final i in items) {
+        final d = driveOf(i);
+        if (d != null) seen.add(d);
+      }
+      final keys = seen.toList()..sort();
+      return [for (final k in keys) (letter: k, count: 0)];
     }
-    final keys = map.keys.toList()..sort();
-    return [for (final k in keys) (letter: k, count: map[k]!)];
+    final keys = _driveCounts.keys.toList()..sort();
+    return [for (final k in keys) (letter: k, count: _driveCounts[k]!)];
   }
 
   void toggleTypeVisibility(String ext) {
@@ -1375,8 +1383,39 @@ class Library extends ChangeNotifier {
     toast('已恢复默认隐藏字符流文件（Markdown、文本、日志、字幕）');
   }
 
+  /// 「这台电脑」：整机入口。
+  ///
+  /// 以前侧栏把盘符直接挂在「设备」这个标题下面，等于把「设备」和「磁盘」
+  /// 混成一件事；而「文件夹」里列的又是「本机」这个整机来源——三层关系全
+  /// 错位。现在页面口径跟着层级走：`device` = 整机，`drive:C` = 某个盘，
+  /// `source:*` = 用户添加的文件夹。
+  static const String devicePage = 'device';
+
+  /// 按盘、按来源的**同一口径**可见计数（随 `counts()` 一起刷新）。
+  /// 侧栏三层都用它，父节点才不会比子节点少。
+  Map<String, int> get driveCounts => _driveCounts;
+  Map<String, int> get sourceCounts => _sourceCounts;
+  Map<String, int> _driveCounts = const {};
+  Map<String, int> _sourceCounts = const {};
+
+  /// 用户手动添加、且不是「本机 / 示例库」的来源＝真正的文件夹。
+  List<LibrarySource> get folderSources =>
+      sources.where((s) => !s.isMachine && !s.isDemo).toList();
+
+  /// 某个盘下面挂着的文件夹（路径以 `X:\` 开头的那批来源）。
+  ///
+  /// 来源模型里没有存绝对路径（桌面端统一由本机索引服务喂数据，浏览器端只有
+  /// 文件夹名），所以这里只按「来源本身是否声明过盘符」来判断，判不出就
+  /// 留在「文件夹」这一层的顶层，不硬塞进某个盘。
+  List<LibrarySource> foldersOfDrive(String letter) {
+    final up = letter.toUpperCase();
+    return folderSources.where((s) => s.id.toUpperCase().startsWith('$up:')).toList();
+  }
+
   bool _inPage(MediaItem i) {
     if (!isCollectedExt(i.ext)) return false;
+    // 整机：所有盘、所有来源，只看展示口径。
+    if (page == devicePage) return true;
     if (page.startsWith('center:')) {
       if (centerOf(i).name != page.substring(7)) return false;
       // 单类型入口：选了就只看这一类，仍在本中心内。
@@ -1875,6 +1914,10 @@ class Library extends ChangeNotifier {
     final byKind = <MediaKind, int>{};
     final byCenter = <MediaCenter, int>{};
     final groups = <MediaCenter, Map<MediaGroup, int>>{};
+    // 侧栏「磁盘 / 文件夹」两层的计数，和 `all` 走同一个可见性门，父子
+    // 数字才对得上（见 sidebar 里那句「这台电脑 ≥ 各盘之和」的注释）。
+    final byDrive = <String, int>{};
+    final bySource = <String, int>{};
     var all = 0, fav = 0, recentCount = 0, detailCount = 0;
     var yields = 0;
     final slice = Stopwatch()..start();
@@ -1883,6 +1926,9 @@ class Library extends ChangeNotifier {
       final i = snapshot[index];
       if (isTypeShown(i.ext)) {
         all++;
+        final dl = driveOf(i);
+        if (dl != null) byDrive[dl] = (byDrive[dl] ?? 0) + 1;
+        bySource[i.sourceId] = (bySource[i.sourceId] ?? 0) + 1;
         byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
         final center = centerOf(i);
         byCenter[center] = (byCenter[center] ?? 0) + 1;
@@ -1917,6 +1963,8 @@ class Library extends ChangeNotifier {
     c['collections'] = sets;
     _countsCache = c;
     _countsVersion = version;
+    _driveCounts = byDrive;
+    _sourceCounts = bySource;
     _groupCountsCache
       ..clear()
       ..addAll({for (final e in groups.entries) e.key.name: e.value});

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/scheduler.dart';
 
 /// 缩略图「入场」节流。
@@ -42,8 +44,25 @@ class ThumbPace {
   static double _emaMs = 0;
   static bool _watching = false;
 
+  /// 「慢出图」窗口：深位置恢复、拖滚动条大跨度跳位之后，视口里那一屏卡片
+  /// 会同时要图。正常配额是每帧 1–3 张，在这台机器上仍然会在 300ms 内往
+  /// 驱动里塞进几十张纹理——事件日志里那条 `nvwgf2umx.dll 0xC0000005` 就是
+  /// 这条路径攒出来的。窗口期内改成「每 34ms 一张」（约 29 张/秒），出图慢
+  /// 一点，但不再有纹理尖峰。
+  static DateTime _slowUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  static bool _slowArmed = false;
+  static const int slowGapMs = 34;
+
+  static bool get _slow => DateTime.now().isBefore(_slowUntil);
+
+  /// 进入「慢出图」窗口。
+  static void slow([Duration d = const Duration(milliseconds: 700)]) {
+    final until = DateTime.now().add(d);
+    if (until.isAfter(_slowUntil)) _slowUntil = until;
+  }
+
   /// 每一次「放行」都会让下一次绘制多一张新纹理；配额按当前帧表现动态给。
-  static int get quota => _quota;
+  static int get quota => _slow ? minPerFrame : _quota;
 
   static int get queued => _queue.length;
 
@@ -73,6 +92,11 @@ class ThumbPace {
   /// 排队执行 [f]；本帧还有额度就立刻执行。
   static void schedule(void Function() f) {
     _watch();
+    if (_slow) {
+      _queue.add(f);
+      _armSlow();
+      return;
+    }
     if (_budget > 0) {
       _budget--;
       f();
@@ -81,6 +105,23 @@ class ThumbPace {
     }
     _queue.add(f);
     _arm();
+  }
+
+  /// 慢速档：按固定间隔一张一张放进下一帧，不再按帧配额放。
+  static void _armSlow() {
+    if (_slowArmed) return;
+    _slowArmed = true;
+    Timer(const Duration(milliseconds: slowGapMs), () {
+      _slowArmed = false;
+      if (_queue.isEmpty) return;
+      final f = _queue.removeAt(0);
+      try {
+        f();
+      } catch (_) {
+        // 单张失败不影响队列。
+      }
+      if (_queue.isNotEmpty) _armSlow();
+    });
   }
 
   static void _arm() {

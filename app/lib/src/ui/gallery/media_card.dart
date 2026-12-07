@@ -170,7 +170,7 @@ class _MediaCardState extends State<MediaCard> {
                           child: Text(
                             fmtDur(item.duration!),
                             style: const TextStyle(
-                                fontSize: 9.5,
+                                fontSize: 10,
                                 color: Color(0xE6FFFFFF),
                                 height: 1.2,
                                 fontFeatures: [FontFeature.tabularFigures()]),
@@ -211,7 +211,7 @@ class _MediaCardState extends State<MediaCard> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                          fontSize: 11.5,
+                                          fontSize: 12,
                                           color: Colors.white,
                                           height: 1.3,
                                           fontWeight: FontWeight.w500),
@@ -246,7 +246,7 @@ class _MediaCardState extends State<MediaCard> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
-                                              fontSize: 9.5,
+                                              fontSize: 10,
                                               color: Color(0x99FFFFFF),
                                               height: 1.3,
                                               fontFeatures: [

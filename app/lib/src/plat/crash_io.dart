@@ -45,6 +45,15 @@ void crashLog(String where, Object error, [StackTrace? stack]) {
   _append('_crash.log', buf.toString());
 }
 
+/// 当前 RSS（字节）。任务调度器的内存压力档读它；拿不到时返回 -1。
+int currentRssBytes() {
+  try {
+    return ProcessInfo.currentRss;
+  } catch (_) {
+    return -1;
+  }
+}
+
 /// 当前进程的内存读数 + 图片缓存占用。
 String memoryLine() {
   var rss = -1;

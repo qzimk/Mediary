@@ -269,7 +269,7 @@ class _MenuRowState extends State<_MenuRow> {
                   widget.item.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Tx.body2.copyWith(fontSize: 12.5, color: color),
+                  style: Tx.body2.copyWith(fontSize: 12, color: color),
                 ),
               ),
             ],

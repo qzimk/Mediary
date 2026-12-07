@@ -41,6 +41,12 @@ void main() {
   // 崩溃/内存取证先装：后面任何一步炸了都要留下线索。
   installCrashHandlers();
   installMemoryWatch();
+  // 任务调度器的两把闸：冷启动安静期（前 3 秒不出后台活、可见档只放 1 张）
+  // 与内存压力档（RSS 超阈值就再降一档）。这两条不是"优化"，是止损——
+  // 双击快捷方式启动后 4–8 秒内的闪退，事件日志落在 `nvwgf2umx.dll`
+  // （NVIDIA 的 D3D11 用户态驱动），就是纹理上传过密把驱动送走。
+  TaskScheduler.instance.rssProbe = currentRssBytes;
+  TaskScheduler.instance.boot(calmFor: const Duration(seconds: 3));
   // 视频内核（media_kit → libmpv）必须在 runApp 之前起来：它会装载解码
   // 动态库、建 mpv 实例。放晚了第一段视频会白屏等它。
   MediaKit.ensureInitialized();

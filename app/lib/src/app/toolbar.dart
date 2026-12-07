@@ -34,7 +34,15 @@ class Toolbar extends StatelessWidget {
     final tight = box.maxWidth < 1120;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 14, 8),
-      child: Row(
+      // 两行：上面一行只放「我在哪」+ 搜索 + 面板开关，下面一行放过滤/排序/
+      // 视图/密度。以前全挤在一行里，一旦页面是库页（多出五个过滤控件），
+      // 右侧定宽控件先把宽度吃光，被 `Expanded` 包着的页面名就只剩几个像素
+      // ——侧栏点进「这台电脑」时顶栏左上角是空的，就是这个原因。
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
         children: [
           Expanded(
             child: Row(
@@ -118,7 +126,7 @@ class Toolbar extends StatelessWidget {
                       isDense: true,
                       border: InputBorder.none,
                       hintText: '搜索：名字、w>2560、竖、暖、dur>3m、artist:、dup…',
-                      hintStyle: TextStyle(fontSize: 11.5, color: Pal.text4),
+                      hintStyle: TextStyle(fontSize: 12, color: Pal.text4),
                     ),
                   ),
                   ),
@@ -135,10 +143,25 @@ class Toolbar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          if (isLibrary) ...[
-          _TypeMenu(lib: lib, view: lib.view),
+          ToolButton(
+            icon: Icons.vertical_split,
+            iconOnly: true,
+            // 视图图标缩到 13px 后，Material 字形（~80% 名义尺寸）要用 16
+            // 才能和它们视觉等大。
+            iconSize: 16,
+            active: showInspector,
+            tooltip: '信息面板',
+            onTap: onToggleInspector,
+          ),
+        ],
+      ),
+          if (isLibrary)
+            Padding(
+              padding: const EdgeInsets.only(left: 26, top: 6),
+              child: Row(children: [
+          _TypeMenu(lib: lib, view: lib.view, iconOnly: false),
           const SizedBox(width: 8),
-          _AttentionMenu(lib: lib),
+          _AttentionMenu(lib: lib, iconOnly: false),
           const SizedBox(width: 8),
           MenuAnchor(
             style: menuStyle(),
@@ -180,9 +203,8 @@ class Toolbar extends StatelessWidget {
               final current = kSorts.firstWhere((s) => s.id == lib.sortId, orElse: () => kSorts.first);
               return ToolButton(
                 icon: Icons.swap_vert,
-                label: tight ? null : current.label.split(' · ').first,
-                iconOnly: tight,
-                tooltip: tight ? '排序 · ${current.label.split(' · ').first}' : null,
+                label: current.label.split(' · ').first,
+                tooltip: '排序 · ${current.label.split(' · ').first}',
                 onTap: () => controller.open(),
               );
             },
@@ -211,7 +233,7 @@ class Toolbar extends StatelessWidget {
                             children: [
                               Text(g.label, style: Tx.body2.copyWith(color: lib.groupId == g.id ? Pal.accent2 : Pal.text2)),
                               const SizedBox(height: 2),
-                              Text(g.hint, style: Tx.faint.copyWith(fontSize: 9.5)),
+                              Text(g.hint, style: Tx.faint.copyWith(fontSize: 10)),
                             ],
                           ),
                         ),
@@ -225,9 +247,8 @@ class Toolbar extends StatelessWidget {
               final current = kGroupModes.firstWhere((g) => g.id == lib.groupId, orElse: () => kGroupModes.first);
               return ToolButton(
                 icon: Icons.segment,
-                label: tight ? null : current.label,
-                iconOnly: tight,
-                tooltip: tight ? '分组 · ${current.label}' : null,
+                label: current.label,
+                tooltip: '分组 · ${current.label}',
                 active: lib.groupId != 'none',
                 onTap: () => controller.isOpen ? controller.close() : controller.open(),
               );
@@ -262,18 +283,8 @@ class Toolbar extends StatelessWidget {
           // 不展开成下拉：它只有三个值，而工具栏右侧已经没有空位再塞一个
           // 带文字的控件了；三根条的形态本身就在说明「一屏放几张」。
           _DensityButton(lib: lib),
-          ],
-          const SizedBox(width: 8),
-          ToolButton(
-            icon: Icons.vertical_split,
-            iconOnly: true,
-            // 视图图标缩到 13px 后，Material 字形（~80% 名义尺寸）要用 16
-            // 才能和它们视觉等大。
-            iconSize: 16,
-            active: showInspector,
-            tooltip: '信息面板',
-            onTap: onToggleInspector,
-          ),
+              ]),
+            ),
         ],
       ),
     );

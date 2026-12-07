@@ -68,7 +68,7 @@ class _MonthBlock extends StatelessWidget {
             children: [
               Text('${month.year} 年 ${month.month} 月',
                   style: const TextStyle(
-                      fontSize: 14,
+                      fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: Pal.text)),
               const SizedBox(width: 10),
@@ -166,7 +166,7 @@ class _MonthBlock extends StatelessWidget {
                       '${date.day}',
                       style: TextStyle(
                         fontFamily: Tx.family,
-                        fontSize: 11,
+                        fontSize: 12,
                         height: 1.0,
                         fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
                         color: isToday

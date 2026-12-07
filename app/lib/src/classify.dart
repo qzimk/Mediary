@@ -234,6 +234,40 @@ String? sniffSignature(Uint8List? bytes) {
   return null;
 }
 
+/// 这段字节是不是**动图**（GIF / APNG / 动态 WebP）。
+///
+/// 只给「要不要放动画」这一个决定用，所以判据取宽松的一侧：
+///   * GIF87a/GIF89a → 算动图（单帧 GIF 播起来也只是一张静止画面，无副作用）；
+///   * PNG 里有 `acTL` 块 → APNG；
+///   * WebP 是 `VP8X` 容器且带 `ANIM` 块 → 动态 WebP。
+///
+/// 为什么要看字节而不是扩展名：`.png` 里装 GIF 的结果是「网格里在动、点开是
+/// 静图」。判断口径必须来自内容，扩展名只配当兜底。
+bool sniffAnimated(Uint8List b) {
+  if (b.length < 12) return false;
+  if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return true;
+  bool has(String tag) {
+    final t = tag.codeUnits;
+    final end = b.length < 4096 ? b.length : 4096;
+    for (var i = 0; i + t.length <= end; i++) {
+      var ok = true;
+      for (var k = 0; k < t.length; k++) {
+        if (b[i + k] != t[k]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  if (b[0] == 0x89 && b[1] == 0x50) return has('acTL');
+  final isRiff = b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46;
+  if (isRiff && has('WEBP')) return has('ANIM');
+  return false;
+}
+
 const Map<String, List<String>> _sigAllows = {
   'PNG': ['png'],
   'JPEG': ['jpg', 'jpeg', 'jpe'],

@@ -574,6 +574,11 @@ class ThumbEngine {
 
   bool _canUseOriginal(MediaItem item, Uint8List bytes, ImageProbe probe) {
     if (!_directExts.contains(item.ext)) return false;
+    // 动图不进卡片。以前这里把原字节直接交出去，`Image.memory` 认出 GIF 就在
+    // 网格里循环播放——一张 1600px 的动图，每帧都要重新上传纹理，既吃 GPU，
+    // 也让「卡片」越权替文件决定了它该不该动（预览那边按扩展名判断，同一个
+    // 文件点开反而是一张静图）。现在卡片一律只放第一帧，动起来是预览的事。
+    if (sniffAnimated(bytes)) return false;
     if (bytes.length > kDirectThumbMaxBytes) return false;
     final w = probe.width, h = probe.height;
     if (w <= 0 || h <= 0) return false;

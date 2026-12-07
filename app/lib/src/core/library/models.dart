@@ -20,9 +20,9 @@ class NavPage {
 }
 
 const List<NavPage> kPages = [
-  NavPage('recap', '智能首页', Icons.auto_awesome),
-  NavPage('all', '全部文件', Icons.layers),
-  NavPage('collections', '内容集合', Icons.grid_view_rounded),
+  NavPage('recap', '智能首页', Icons.auto_awesome_outlined),
+  NavPage('all', '全部文件', Icons.layers_outlined),
+  NavPage('collections', '内容集合', Icons.grid_view_outlined),
   NavPage('dups', '重复图片', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),

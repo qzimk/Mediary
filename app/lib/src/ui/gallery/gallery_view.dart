@@ -194,7 +194,7 @@ class GallerySkeleton extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 '正在整理  ${lib.viewScanned} / ${lib.viewSourceTotal}',
-                style: Tx.faint.copyWith(fontSize: 11),
+                style: Tx.faint.copyWith(fontSize: 12),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -350,7 +350,7 @@ class GroupFilterBar extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                 color: selected ? Pal.accent : const Color(0xB3FFFFFF),
               ),
