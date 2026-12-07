@@ -257,6 +257,11 @@ class Toolbar extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 6),
+          // 密度：三根竖条，点一下换一档（紧凑 → 标准 → 宽松 → 紧凑）。
+          // 不展开成下拉：它只有三个值，而工具栏右侧已经没有空位再塞一个
+          // 带文字的控件了；三根条的形态本身就在说明「一屏放几张」。
+          _DensityButton(lib: lib),
           ],
           const SizedBox(width: 8),
           ToolButton(
@@ -285,6 +290,65 @@ MenuStyle menuStyle() {
     shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
     padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
   );
+}
+
+class _DensityButton extends StatefulWidget {
+  const _DensityButton({required this.lib});
+  final Library lib;
+
+  @override
+  State<_DensityButton> createState() => _DensityButtonState();
+}
+
+class _DensityButtonState extends State<_DensityButton> {
+  bool _hover = false;
+
+  static const _labels = ['紧凑', '标准', '宽松'];
+
+  @override
+  Widget build(BuildContext context) {
+    final d = widget.lib.density.clamp(0, 2);
+    return Tooltip(
+      message: '视图密度 · ${_labels[d]}',
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          onTap: () => widget.lib.setDensity((d + 1) % 3),
+          child: Container(
+            width: 30,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _hover ? Pal.bg1 : Colors.transparent,
+              borderRadius: BorderRadius.circular(Radii.field),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                for (var i = 0; i < 3; i++)
+                  Padding(
+                    padding: EdgeInsets.only(right: i == 2 ? 0 : 2.5),
+                    child: Container(
+                      width: 2.5,
+                      // 三根 8 / 12 / 16 的条：长度差就是「密 → 疏」。
+                      height: const [8.0, 12.0, 16.0][i],
+                      decoration: BoxDecoration(
+                        color: i <= d ? Pal.text : Pal.text4,
+                        borderRadius: BorderRadius.circular(1.2),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ViewButton extends StatefulWidget {

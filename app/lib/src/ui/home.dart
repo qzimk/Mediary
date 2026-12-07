@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'dart:math' as math;
-
 import '../library.dart';
 import '../design/tokens.dart';
 import '../models.dart';
@@ -67,7 +65,7 @@ class _HomeFeedState extends State<HomeFeed> {
                 onHide: () => lib.setModuleHidden(module.id, true),
                 onOpen: widget.onOpen,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
             ],
           _StatusModule(lib: lib),
         ],
@@ -88,7 +86,7 @@ class _Masthead extends StatelessWidget {
     final total = lib.items.length;
     final pct = total == 0 ? 0 : (previewable / total * 100).round();
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(Radii.panel),
         gradient: const LinearGradient(
@@ -103,40 +101,45 @@ class _Masthead extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('$greet，这是你的内容首页', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600, color: Pal.text)),
-                    const SizedBox(height: 4),
+                    // 标题抬到 24：它是这一页唯一的「大标题」，之前 19px 和
+                    // 下面模块标题 13.5 只差一档半，一进首页分不出谁是标题。
+                    Text('$greet，这是你的内容首页', style: Tx.display),
+                    const SizedBox(height: 6),
                     Text(
                       '模块按规则自动生成：越常用的内容越靠前，同一文件不会在多个模块里重复出现。',
-                      style: Tx.dim.copyWith(color: Pal.text3),
+                      style: Tx.dim.copyWith(color: Pal.text3, fontSize: 12),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 16),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
-                  color: const Color(0x14FFFFFF),
+                  color: const Color(0x0FFFFFFF),
                   borderRadius: BorderRadius.circular(Radii.pill),
+                  border: Border.all(color: Pal.line, width: Strokes.hairline),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.auto_awesome, size: 12, color: Pal.accent),
-                    const SizedBox(width: 6),
-                    Text('已自动整理', style: Tx.faint.copyWith(color: Pal.accent2, letterSpacing: 0.6)),
+                    const Icon(Icons.auto_awesome, size: 11, color: Pal.text2),
+                    const SizedBox(width: 5),
+                    Text('已自动整理', style: Tx.faint.copyWith(color: Pal.text2)),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
           Wrap(
-            spacing: 18,
-            runSpacing: 6,
+            spacing: 26,
+            runSpacing: 8,
             children: [
               _Meter(label: '内容', value: '$total'),
               _Meter(label: '可直接预览', value: '$pct%'),
@@ -157,12 +160,21 @@ class _Meter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(value, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text2)),
-        const SizedBox(width: 5),
-        Text(label, style: Tx.faint),
+        // 数字在上、标签在下：数字是内容，标签只是注解，读的顺序才对。
+        Text(value,
+            style: const TextStyle(
+                fontSize: 18,
+                height: 1.1,
+                fontWeight: FontWeight.w600,
+                color: Pal.text2,
+                fontFamily: Tx.family,
+                fontFamilyFallback: FontStack.fallback)),
+        const SizedBox(height: 3),
+        Text(label, style: Tx.faint.copyWith(fontSize: 10)),
       ],
     );
   }
@@ -211,7 +223,7 @@ class _ModuleCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text(module.title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Pal.text)),
+                        Text(module.title, style: Tx.h2.copyWith(fontSize: 15)),
                         const SizedBox(width: 8),
                         Text(module.caption, style: Tx.faint),
                       ],
@@ -282,6 +294,11 @@ class _ModuleCard extends StatelessWidget {
   }
 }
 
+/// 媒体带：左边一张大的，右边四张小的（2.2fr + 4×1fr，统一 218 高）。
+///
+/// 原来是 8 张等宽等高的小卡——八张一样大，就没有一张是「主角」，眼睛
+/// 不知道先落哪儿。Figma 那份首页靠一块大图立住版面，其余四张做陪衬，
+/// 一屏之内就有「主—次」的层次；顺带好处是同样宽度下每张图都更大。
 class _StripBody extends StatelessWidget {
   const _StripBody({required this.lib, required this.thumbs, required this.items, required this.onOpen});
   final Library lib;
@@ -291,26 +308,27 @@ class _StripBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visible = items.take(8).toList();
+    if (items.isEmpty) return const SizedBox.shrink();
+    final hero = items.first;
+    final rest = items.skip(1).take(4).toList();
+    const gap = 8.0;
     return SizedBox(
-      height: 156,
-      child: LayoutBuilder(builder: (context, c) {
-        const gap = 8.0;
-        final n = visible.isEmpty ? 1 : visible.length;
-        final tile = math.min(202.0, (c.maxWidth - gap * (n - 1)) / n);
-        return Row(
-          children: [
-            for (var i = 0; i < visible.length; i++)
-              Padding(
-                padding: EdgeInsets.only(right: i == visible.length - 1 ? 0 : gap),
-                child: SizedBox(
-                  width: tile,
-                  child: HomeTile(item: visible[i], lib: lib, thumbs: thumbs, onOpen: onOpen, tall: true),
-                ),
-              ),
+      height: Rows.strip,
+      child: Row(
+        children: [
+          Expanded(
+            flex: 22,
+            child: HomeTile(item: hero, lib: lib, thumbs: thumbs, onOpen: onOpen, tall: true),
+          ),
+          for (final item in rest) ...[
+            const SizedBox(width: gap),
+            Expanded(
+              flex: 10,
+              child: HomeTile(item: item, lib: lib, thumbs: thumbs, onOpen: onOpen, tall: true),
+            ),
           ],
-        );
-      }),
+        ],
+      ),
     );
   }
 }

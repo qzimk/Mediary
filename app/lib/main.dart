@@ -65,6 +65,20 @@ void main() {
   if (kTracePointer) {
     traceReset();
     traceLog('BOOT pid-start');
+    // 渲染异常也进日志。Release 里 build/layout 抛的错只会让画面停在上一帧，
+    // 现象是「窗口不刷新、日志一片安静」——没有这一行，就分不清到底是
+    // 「没安排帧」还是「每一帧都在抛」。
+    final prevOnError = FlutterError.onError;
+    FlutterError.onError = (details) {
+      traceLog('ERR ${details.exceptionAsString()}');
+      final st = details.stack;
+      if (st != null) {
+        for (final l in st.toString().split('\n').skip(1).take(3)) {
+          traceLog('  ${l.trim()}');
+        }
+      }
+      prevOnError?.call(details);
+    };
     // 在最外层截指针数据包：确认到底是「引擎没送来」还是「框架/hitTest 丢了」。
     final prev = WidgetsBinding.instance.platformDispatcher.onPointerDataPacket;
     WidgetsBinding.instance.platformDispatcher.onPointerDataPacket = (packets) {
@@ -178,6 +192,22 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           if (dy != null) debugScrollJump?.call(dy);
         } else if (line.startsWith('search=')) {
           lib.setQuery(line.substring(7));
+        } else if (line.startsWith('select=')) {
+          // 选中前 N 个：选择条是「有选中才出现」的组件，回归脚本要能
+          // 不注入鼠标就把它调出来。
+          final n = int.tryParse(line.substring(7).trim()) ?? 0;
+          final list = lib.filteredForSelection().take(n).toList();
+          if (list.isEmpty) {
+            lib.clearSelection();
+          } else {
+            lib.selectAll(list);
+          }
+          traceLog('DBG select n=${list.length}');
+        } else if (line.startsWith('density=')) {
+          final d = int.tryParse(line.substring(8).trim());
+          if (d != null) lib.setDensity(d);
+        } else if (line.startsWith('colrows=')) {
+          lib.setCollectionRows(line.substring(8).trim() == '1');
         } else if (line.startsWith('view=')) {
           final v = line.substring(5).trim();
           for (final candidate in LibraryView.values) {

@@ -24,6 +24,11 @@ class CollectionsPage extends StatefulWidget {
 class _CollectionsPageState extends State<CollectionsPage> {
   String _tab = 'smart';
 
+  /// 封面墙 ⇄ 行式列表，选择存在 Library 里（跟着偏好一起持久化）。
+  /// 封面墙适合「挑」，行式适合「核」——一个集合有多少成员、规则是什么，
+  /// 横着读一眼就比四宫格清楚。
+  bool get _rows => widget.lib.collectionRows;
+
   @override
   Widget build(BuildContext context) {
     final all = widget.lib.buildCollections(includeHidden: true);
@@ -51,14 +56,22 @@ class _CollectionsPageState extends State<CollectionsPage> {
               const SizedBox(width: 6),
               _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => setState(() => _tab = 'manual')),
               const Spacer(),
+              _LayoutToggle(
+                rows: _rows,
+                onPick: (v) => widget.lib.setCollectionRows(v),
+              ),
+              const SizedBox(width: 8),
               GestureDetector(
                 onTap: _create,
                 child: Container(
                   height: 30,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
-                    color: const Color(0x1FE8B473),
+                    // 原来是 0x1FE8B473 的暖琥珀——换 zinc 之前那一版的残渣，
+                    // 在一屏中性灰里只有它是黄的。现在跟分段控件同一档面。
+                    color: Pal.accentSoft,
                     borderRadius: BorderRadius.circular(Radii.control),
+                    border: Border.all(color: Pal.accentLine, width: Strokes.hairline),
                   ),
                   child: const Row(
                     children: [
@@ -103,6 +116,23 @@ class _CollectionsPageState extends State<CollectionsPage> {
                 : _tab == 'tag'
                     ? '还没有标签集合。在信息面板里给文件加一个标签，这里就会出现对应的集合。'
                     : '还没有手动集合。点右上角新建，或在信息面板里把选中内容加进来。')
+          else if (_rows)
+            // 行式：一条集合一行，104 高（[Rows.collection]）。
+            // 钉固置顶规则与封面墙完全一致，只是换了个排法。
+            Column(
+              children: [
+                for (final v in _sorted(smart, tag, manual))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: CollectionRow(
+                      lib: widget.lib,
+                      view: v,
+                      onOpen: widget.onOpen,
+                      onMenu: (action) => _menu(v, action),
+                    ),
+                  ),
+              ],
+            )
           else
             LayoutBuilder(builder: (context, c) {
               // 集合数量是十几到几十的量级，给它开多套视图没有意义；
@@ -113,21 +143,11 @@ class _CollectionsPageState extends State<CollectionsPage> {
               if (cols < 3) cols = 3;
               if (cols > 6) cols = 6;
               final w = (c.maxWidth - gap * (cols - 1)) / cols;
-              // 钉固即时置顶：钉固不触发集合重算，所以顺序在这里补一次，
-              // 让「刚钉住的那张」立刻移到最前，而不是等下次数据变化。
-              final list = [
-                ...(_tab == 'smart' ? smart : _tab == 'tag' ? tag : manual)
-              ]..sort((a, b) {
-                  final pa = widget.lib.isPinned(a.collection.id);
-                  final pb = widget.lib.isPinned(b.collection.id);
-                  if (pa != pb) return pa ? -1 : 1;
-                  return b.count.compareTo(a.count);
-                });
               return Wrap(
                 spacing: gap,
                 runSpacing: gap,
                 children: [
-                  for (final v in list)
+                  for (final v in _sorted(smart, tag, manual))
                     SizedBox(
                       width: w,
                       child: CollectionCard(
@@ -174,6 +194,19 @@ class _CollectionsPageState extends State<CollectionsPage> {
         ),
       ),
     );
+  }
+
+  /// 钉固即时置顶：钉固不触发集合重算，所以顺序在这里补一次，
+  /// 让「刚钉住的那张」立刻移到最前，而不是等下次数据变化。
+  List<CollectionView> _sorted(
+      List<CollectionView> smart, List<CollectionView> tag, List<CollectionView> manual) {
+    final base = _tab == 'smart' ? smart : _tab == 'tag' ? tag : manual;
+    return [...base]..sort((a, b) {
+        final pa = widget.lib.isPinned(a.collection.id);
+        final pb = widget.lib.isPinned(b.collection.id);
+        if (pa != pb) return pa ? -1 : 1;
+        return b.count.compareTo(a.count);
+      });
   }
 
   Future<void> _create() async {
@@ -301,6 +334,170 @@ class _Tab extends StatelessWidget {
         child: Text(label, style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
       ),
     );
+  }
+}
+
+/// 集合的两种读法：封面墙 ⇄ 行式。
+///
+/// 只放两个图标、不写字：它在标题行右侧，旁边还有「新建手动集合」，
+/// 再塞两个文字按钮这一行就要换行了。
+class _LayoutToggle extends StatelessWidget {
+  const _LayoutToggle({required this.rows, required this.onPick});
+  final bool rows;
+  final void Function(bool rows) onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(IconData icon, bool active, String tip, VoidCallback tap) {
+      return Tooltip(
+        message: tip,
+        waitDuration: const Duration(milliseconds: 400),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: tap,
+            child: Container(
+              width: 26,
+              height: 24,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: active ? Pal.bg3 : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.chip + 2),
+              ),
+              child: Icon(icon, size: 14, color: active ? Pal.text : Pal.text4),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.control),
+      ),
+      child: Row(
+        children: [
+          cell(Icons.grid_view_rounded, !rows, '封面墙', () => onPick(false)),
+          const SizedBox(width: 2),
+          cell(Icons.view_list_rounded, rows, '行式列表', () => onPick(true)),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一条集合：左边一小块封面，右边名字 / 规则 / 规模。
+///
+/// 与封面墙相比，行式多给了一行「智能 · 12 个文件」——名字长得像的时候
+/// （「2024 交付」「2024 交付 B」）封面墙只能靠点进去分辨，行式横着看就够。
+class CollectionRow extends StatelessWidget {
+  const CollectionRow({
+    super.key,
+    required this.lib,
+    required this.view,
+    required this.onOpen,
+    this.onMenu,
+  });
+  final Library lib;
+  final CollectionView view;
+  final void Function(MediaItem) onOpen;
+  final void Function(String action)? onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = view.collection;
+    final pinned = lib.isPinned(c.id);
+    return HoverBuilder(builder: (context, hover) {
+      return GestureDetector(
+        onTap: () {
+          lib.recordCollectionOpen(c.id);
+          lib.setPage('col:${c.id}');
+        },
+        child: Container(
+          height: Rows.collection,
+          padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: hover ? const Color(0x0AFFFFFF) : Colors.transparent,
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(
+                color: hover ? Pal.lineStrong : Colors.transparent,
+                width: Strokes.hairline),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(Radii.card),
+                child: SizedBox(
+                  // 正方形：拼贴布局是按 1:1 设计的（左大 + 右列 / 四宫格），
+                  // 拉伸成 4:3 时会空出一块暗角。
+                  width: 88,
+                  height: 88,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(color: Pal.bg1),
+                    child: CoverMosaic(view: view, thumbs: lib.thumbs),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(c.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Tx.body.copyWith(
+                                  color: Pal.text, fontWeight: FontWeight.w600)),
+                        ),
+                        if (pinned) ...[
+                          const SizedBox(width: 6),
+                          const Icon(Icons.push_pin, size: 11, color: Pal.text3),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(c.ruleLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Tx.faint.copyWith(color: Pal.text3)),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${c.tag ? '标签' : (c.smart ? '智能' : '手动')} · ${view.count} 个文件',
+                      style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text('${view.count}',
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: Pal.text2,
+                      fontFamily: Tx.family,
+                      fontFamilyFallback: FontStack.fallback,
+                      height: 1.1)),
+              const SizedBox(width: 10),
+              if (onMenu != null)
+                _MiniMenu(
+                  smart: c.smart,
+                  pinned: pinned,
+                  hover: true,
+                  onAction: onMenu!,
+                ),
+              const SizedBox(width: 2),
+            ],
+          ),
+        ),
+      );
+    });
   }
 }
 

@@ -295,11 +295,25 @@ class _GroupHeader extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: Pal.accent),
           const SizedBox(width: 7),
-          Text(label,
-              style: const TextStyle(
-                  fontSize: 13, fontWeight: FontWeight.w600, color: Pal.text2)),
+          // 分组名可以是整条文件夹路径，不设上限就会把右侧的计数和横线
+          // 挤出屏外（debug 里报 RenderFlex overflowed by 218px）。
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Pal.text2)),
+          ),
           const SizedBox(width: 8),
-          if (sub != null) Text(sub!, style: Tx.faint),
+          if (sub != null)
+            Flexible(
+              child: Text(sub!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Tx.faint),
+            ),
           const SizedBox(width: 10),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),

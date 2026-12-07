@@ -69,6 +69,9 @@ class _VirtualGridState extends State<VirtualGrid> {
   /// 的旧卡不播——否则滚动全程每张新出现的卡都在淡入，比不播更吵。
   final Map<String, DateTime> _revealDeadline = {};
 
+  /// cacheKey → 在这一批里排第几个。只给前 [Motion.staggerMax] 个做错峰。
+  final Map<String, int> _revealOrder = {};
+
   @override
   void didUpdateWidget(covariant VirtualGrid old) {
     super.didUpdateWidget(old);
@@ -77,7 +80,9 @@ class _VirtualGridState extends State<VirtualGrid> {
     if (after <= before || before < 0) return;
     final until = DateTime.now().add(const Duration(milliseconds: 380));
     for (var i = before; i < after; i++) {
-      _revealDeadline[widget.items[i].cacheKey] = until;
+      final k = widget.items[i].cacheKey;
+      _revealDeadline[k] = until;
+      _revealOrder[k] = i - before;
     }
   }
 
@@ -88,8 +93,9 @@ class _VirtualGridState extends State<VirtualGrid> {
   /// 高度——三层各管各的，重排不会传导成滚动卡顿。
   Object _token() {
     // Identity + length is enough: Library hands out a fresh list per change.
+    // 密度并进 token：列宽变了必须重排计划，否则切密度后列数不变。
     return Object.hash(identityHashCode(widget.sections), widget.items.length,
-        widget.sections.length, widget.mode.index);
+        widget.sections.length, widget.mode.index, widget.lib.density);
   }
 
   void _buildPlan(double width) {
@@ -100,7 +106,8 @@ class _VirtualGridState extends State<VirtualGrid> {
       }
       switch (widget.mode) {
         case GridMode.square:
-          final columns = ((width + _gap) / (172 + _gap)).floor().clamp(2, 12);
+          final target = 172 * widget.lib.densityScale;
+          final columns = ((width + _gap) / (target + _gap)).floor().clamp(2, 12);
           final tile = (width - _gap * (columns - 1)) / columns;
           for (var i = 0; i < section.items.length; i += columns) {
             final row = section.items.skip(i).take(columns).toList();
@@ -241,7 +248,7 @@ class _VirtualGridState extends State<VirtualGrid> {
   /// 切片保证不切断任何一张卡，带间接缝 ≤ 一个间距。计划是 O(n·列数)
   /// 纯算术，滚动条照常读实际布局高度。
   List<_GridEntry> _columns(List<MediaItem> list, double width) {
-    const targetColW = 208.0;
+    final targetColW = 208 * widget.lib.densityScale;
     final columns = ((width + _gap) / (targetColW + _gap)).floor().clamp(2, 7);
     final colW = (width - _gap * (columns - 1)) / columns;
 
@@ -465,7 +472,7 @@ class _VirtualGridState extends State<VirtualGrid> {
     }
     return _RevealIn(
       key: ValueKey('rv:$key'),
-      seed: key.hashCode,
+      order: _revealOrder[key] ?? 999,
       onDone: () {
         if (_revealDeadline.remove(key) == null) return;
         if (mounted) setState(() {});
@@ -683,21 +690,24 @@ class _PlainWave extends CustomPainter {
       old.color != color || old.peaks.length != peaks.length;
 }
 
-/// 新一批卡片的入场：淡入 + 上浮，错峰几十毫秒，像内容从底部涌上来。
+/// 新一批卡片的入场：上浮，前 4 个错峰，像内容从底部涌上来。
 ///
-/// 时长 240ms、位移 14px，刻意不做弹跳——加载是「有份量」，不是「活泼」。
+/// 时长 220ms、位移 14px，刻意不做弹跳——加载是「有份量」，不是「活泼」。
+/// 错峰改成「按下标、只错前 4 个」：之前是 `seed % 5 × 16`，等于给每张卡随机
+/// 挑一档延迟，长列表滚起来每一屏都在重播楼梯，尾部永远晚 64ms 落位。现在
+/// 第 5 个起一起动，尾部是齐的，帧预算也更平（同时起点 ≤ 4 个）。
 class _RevealIn extends StatefulWidget {
   const _RevealIn({
     super.key,
     required this.child,
-    required this.seed,
+    required this.order,
     this.onDone,
   });
 
   final Widget child;
 
-  /// 用来错峰（同一个 key 稳定，动画不会重播）。
-  final int seed;
+  /// 在这一批里的序号（0 起）。只影响前 [Motion.staggerMax] 个的延迟。
+  final int order;
   final VoidCallback? onDone;
 
   @override
@@ -708,7 +718,7 @@ class _RevealInState extends State<_RevealIn>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 240),
+    duration: const Duration(milliseconds: 220),
   );
   late final Animation<double> _t =
       CurvedAnimation(parent: _c, curve: Curves.easeOutCubic);
@@ -716,7 +726,10 @@ class _RevealInState extends State<_RevealIn>
   @override
   void initState() {
     super.initState();
-    final delay = Duration(milliseconds: (widget.seed.abs() % 5) * 16);
+    final step = widget.order < 0 || widget.order >= Motion.staggerMax
+        ? 0
+        : widget.order;
+    final delay = Motion.stagger * step;
     if (delay == Duration.zero) {
       _run();
     } else {
