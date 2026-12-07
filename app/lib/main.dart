@@ -187,6 +187,17 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 分段帧统计：测试用「先标记、只做滚动、再标记」把进页重建和
           // 持续交互分开量，避免一次性重建被算进滚动预算。
           FrameSampler.markSegment(line.substring(5).trim());
+        } else if (line.startsWith('wheel=')) {
+          // 滚轮跟手探针：框架内合成若干个滚轮 tick，逐个记延迟与位移。
+          // 用来判「触底补批、卡片正在进内存的时候，滚轮还跟不跟手」。
+          final n = int.tryParse(line.substring(6).trim()) ?? 40;
+          traceLog('DBG wheel n=$n ready=${debugWheelPump != null}');
+          debugWheelPump?.call(n);
+        } else if (line.startsWith('wheelflick=')) {
+          // 甩一下：同一帧里连发 N 格，量「本该走多少 / 实际走了多少」。
+          final n = int.tryParse(line.substring(11).trim()) ?? 24;
+          traceLog('DBG wheelflick n=$n ready=${debugWheelFlick != null}');
+          debugWheelFlick?.call(n);
         } else if (line.startsWith('scroll=')) {
           final dy = double.tryParse(line.substring(7).trim());
           if (dy != null) debugScrollJump?.call(dy);

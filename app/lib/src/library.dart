@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'attention.dart';
@@ -492,6 +493,25 @@ class Library extends ChangeNotifier {
   /// 分帧展开让总高度跟着真实插入的条目连续长高，滑块与内容始终对得上，
   /// 顺带把「加载」这一段变成看得见的生长，而不是一次瞬移。
   static const int _revealStep = 10;
+
+  /// 滚轮压在底部时的一次「补货」条数。
+  ///
+  /// 分帧展开用的是 16ms 一拍的定时器节拍，它跟用户的滚轮不是同一个时钟：
+  /// 用户一格滚轮推 120–300px，而列表这一刻只有那么高——`pointerScroll`
+  /// 到顶就夹住，多出来的位移被丢掉，看起来就是「滚轮卡住不动」。
+  /// 所以滚轮到底时不走定时器，直接同步多放若干条出来，让这一格有地方可走。
+  ///
+  /// 一帧只补一次：甩一下滚轮会在一帧里打进十几二十个事件，若每个事件都补
+  /// 36 条，这一帧就要布局八九百张卡，反而把 UI 线程钉死。补齐交给「记账」：
+  /// 被夹掉的位移记在滚轮那一侧，随后每帧补一批、补一格。
+  static const int _wheelBurst = 16;
+  bool _burstArmed = true;
+
+  /// 滚轮刚推过底部的这段时间里，展开节拍加速（[ _revealStep ] → 这个值）。
+  static const int _revealStepFast = 20;
+  DateTime _wheelDemandAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool get _wheelHot =>
+      DateTime.now().difference(_wheelDemandAt).inMilliseconds < 400;
   int _viewGeneration = 0;
   String _viewKey = '';
   /// 上一次任务的「身份」：页面 + 查询 + 视图。同一身份下的重算是刷新，
@@ -1604,6 +1624,31 @@ class Library extends ChangeNotifier {
     _stepReveal();
   }
 
+  /// 滚轮已经顶到底：同步把内容推出来，不等分帧展开的节拍。
+  ///
+  /// 与 [loadMoreItems] 的区别是不设 250ms 冷却、不受 `_revealing` 闸门限制，
+  /// 一次直接多放 [_wheelBurst] 条进可见列表——因为调用方（滚轮）此刻正拿着
+  /// 一格位移无处可去，它必须在本帧内拿到能容纳这格位移的内容长度。
+  /// 调用方随后会把这一格被夹掉的位移记账，等布局把高度长出来再补上。
+  void wheelBurst() {
+    _wheelDemandAt = DateTime.now();
+    if (_viewLoading) return;
+    if (!_burstArmed) return;
+    final gap = _viewAll.length - _viewLimit;
+    if (gap > 0) {
+      // 本帧只补一次，下一帧重新武装（补完会 notify，必然有下一帧）。
+      _burstArmed = false;
+      SchedulerBinding.instance.addPostFrameCallback((_) => _burstArmed = true);
+      _viewLimit += gap < _wheelBurst ? gap : _wheelBurst;
+      _viewVisible = _viewAll.take(_viewLimit).toList(growable: false);
+      if (_revealTarget < _viewLimit) _revealTarget = _viewLimit;
+      notifyListeners();
+      return;
+    }
+    // `_viewAll` 也见底了：说明这一页真没更多了，或者新一轮扫描还没回来。
+    loadMoreItems();
+  }
+
   /// 把一批按 [_revealStep] 条一帧地放进可见列表。
   ///
   /// 每一帧都 `notifyListeners()`，布局计划跟着真实条目重算，`maxScrollExtent`
@@ -1617,7 +1662,8 @@ class Library extends ChangeNotifier {
       viewBatchSignal.value++; // 数字落定，提示条换成最终计数
       return;
     }
-    _viewLimit += remain < _revealStep ? remain : _revealStep;
+    final step = _wheelHot ? _revealStepFast : _revealStep;
+    _viewLimit += remain < step ? remain : step;
     _viewVisible = _viewAll.take(_viewLimit).toList(growable: false);
     notifyListeners();
     if (_viewLimit >= _revealTarget) {

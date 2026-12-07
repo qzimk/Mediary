@@ -2,9 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart'
-    show DragStartBehavior, PointerScrollEvent;
+    show
+        DragStartBehavior,
+        GestureBinding,
+        PointerDeviceKind,
+        PointerScrollEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart' show RenderBox, ScrollDirection;
 import 'package:flutter/scheduler.dart';
 
 import '../library.dart';
@@ -16,6 +20,17 @@ import '../plat/trace.dart';
 
 /// 回归脚本用的滚动手柄：由当前挂载的 [ScrollMemory] 注册。
 void Function(double dy)? debugScrollJump;
+
+/// 回归脚本用的「滚轮跟手」探针：由当前挂载的 [ScrollMemory] 注册。
+///
+/// 系统级注入滚轮（PostMessage / SendInput）在 Impeller 下拿不到，
+/// 但**框架内合成** `PointerScrollEvent` 走的是同一条命中测试 →
+/// PointerSignalResolver → `ScrollPosition.pointerScroll` 路径，
+/// 延迟与位移都是真值，可以拿来判「加载图片时滚轮还跟不跟手」。
+void Function(int count)? debugWheelPump;
+
+/// 回归脚本用的「甩一下滚轮」探针：同一帧内连发 [count] 格。
+void Function(int count)? debugWheelFlick;
 
 /// 全站不要系统滚动条：网页里那条灰条既不跟主题走，也不记录位置。
 /// 只保留滚动手势，竖条由 [SlimScrollbar] 自己画。
@@ -91,6 +106,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       final max = _controller.position.maxScrollExtent;
       _controller.jumpTo(dy.clamp(0.0, max));
     };
+    debugWheelPump = (count) => unawaited(_wheelPump(count));
+    debugWheelFlick = (count) => unawaited(_wheelFlick(count));
   }
 
   @override
@@ -109,6 +126,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     }
     // 换页面 / 换视图：换槽位，各自记住各自的偏移。
     if (_slot != widget.lib.scrollKey) {
+      _pendingWheel = 0;
       _controller.removeListener(_onScroll);
       if (!_restoring) {
         widget.lib.rememberScroll(
@@ -130,9 +148,163 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     widget.lib.rememberScroll(_slot, _controller.offset);
   }
 
+  /// 滚轮顶到底、被 `ScrollPosition` 夹掉的那部分位移。
+  ///
+  /// `pointerScroll` 会先把 pixels 夹在 maxScrollExtent 之内，多出来的位移
+  /// 直接丢弃——内容还没长出来时，这一格滚轮就等于被吞了，用户看到的是
+  /// 「滚轮卡住不动」。这里把被吞掉的部分记账，等内容长高再一格格补回去。
+  double _pendingWheel = 0;
+  bool _draining = false;
+
+  void _drainWheel() {
+    if (_draining || _pendingWheel <= 0) return;
+    _draining = true;
+    final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
+    void pump() {
+      if (!mounted || !_controller.hasClients || _pendingWheel <= 0) {
+        _pendingWheel = 0;
+        _draining = false;
+        return;
+      }
+      final pos = _controller.position;
+      // 每帧也补一批：内容长多快，欠下的位移就还多快。
+      widget.lib.wheelBurst();
+      final room = pos.maxScrollExtent - pos.pixels;
+      if (room > 0.5) {
+        final take = _pendingWheel < room ? _pendingWheel : room;
+        _pendingWheel -= take;
+        pos.jumpTo(pos.pixels + take);
+        if (_pendingWheel <= 0) {
+          _draining = false;
+          return;
+        }
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        // 到底了就是到底了：别让补位移的循环一直挂着。
+        _pendingWheel = 0;
+        _draining = false;
+        return;
+      }
+      if (room <= 0.5 && !widget.lib.hasMoreItems) {
+        // 已经没有任何东西可以再长出来了，欠着的位移作废。
+        _pendingWheel = 0;
+        _draining = false;
+        return;
+      }
+      if (!SchedulerBinding.instance.hasScheduledFrame) {
+        // 分帧展开是 16ms 定时器排的帧，跨过两个定时器之间这一小段可能
+        // 一帧都没排；自己排一帧，别让「还账」停在这里。
+        SchedulerBinding.instance.scheduleFrame();
+      }
+      SchedulerBinding.instance.addPostFrameCallback((_) => pump());
+    }
+
+    SchedulerBinding.instance.addPostFrameCallback((_) => pump());
+  }
+
+  /// 滚轮跟手探针（回归脚本用）。
+  ///
+  /// 连发 [count] 个滚轮 tick，逐个记录「事件发出 → 这一帧画完」的延迟、
+  /// 实际位移、发出时距底部还有多少、以及期间是否在补批。判据只看两件事：
+  /// 每个 tick 有没有把视口推动、以及从发轮到画完最长等了多久。
+  Future<void> _wheelPump(int count) async {
+    if (!_controller.hasClients) {
+      traceLog('WHEELBENCH 未就绪：没有滚动客户端');
+      return;
+    }
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      traceLog('WHEELBENCH 未就绪：拿不到区域');
+      return;
+    }
+    final at = box
+        .localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
+    final revs0 = widget.lib.viewBatchSignal.value;
+    final started = DateTime.now();
+    // 从「已经贴底」起步：这正是用户觉得滚轮卡住的那一刻。
+    _controller.jumpTo(_controller.position.maxScrollExtent);
+    await SchedulerBinding.instance.endOfFrame;
+    var maxLag = 0;
+    var worstAt = -1;
+    var totalMove = 0.0;
+    var missed = 0;
+    for (var i = 0; i < count; i++) {
+      final before = _controller.offset;
+      final extent = _controller.position.maxScrollExtent - before;
+      final t0 = DateTime.now();
+      GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
+        device: 1,
+        position: at,
+        scrollDelta: const Offset(0, 120),
+        kind: PointerDeviceKind.mouse,
+      ));
+      final drew = await Future.any<bool>([
+        SchedulerBinding.instance.endOfFrame.then((_) => true),
+        Future<bool>.delayed(const Duration(milliseconds: 600), () => false),
+      ]);
+      final lag = DateTime.now().difference(t0).inMilliseconds;
+      final moved = _controller.offset - before;
+      if (moved.abs() < 1) missed++;
+      if (lag > maxLag) {
+        maxLag = lag;
+        worstAt = i;
+      }
+      totalMove += moved;
+      traceLog('WHEEL i=$i lag=$lag drew=$drew moved=${moved.round()}'
+          ' extent=${extent.round()} rev=${widget.lib.viewBatchSignal.value}');
+      if (i + 1 < count) {
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+    }
+    final elapsed = DateTime.now().difference(started).inMilliseconds;
+    traceLog('WHEELBENCH n=$count maxLag=$maxLag worst=$worstAt'
+        ' total=${totalMove.round()} missed=$missed'
+        ' batches=${widget.lib.viewBatchSignal.value - revs0} ms=$elapsed');
+  }
+
+  /// 快速连续滚轮（一次「甩」）：同一帧内打入 [count] 格，每格 120px。
+  ///
+  /// 这才是 real world 里滚轮卡住的样子——手一甩，事件在同一帧里连发，
+  /// 而内容是一帧一帧长出来的。判据只有一条：这一甩总共该走多少，实际
+  /// 走了多少；差额就是被 `maxScrollExtent` 夹掉、也就是用户感受到的
+  /// 「滚轮空转」。
+  Future<void> _wheelFlick(int count) async {
+    if (!_controller.hasClients) {
+      traceLog('WHEELFLICK 未就绪：没有滚动客户端');
+      return;
+    }
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      traceLog('WHEELFLICK 未就绪：拿不到区域');
+      return;
+    }
+    final at = box
+        .localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
+    _controller.jumpTo(_controller.position.maxScrollExtent);
+    await SchedulerBinding.instance.endOfFrame;
+    final before = _controller.offset;
+    final t0 = DateTime.now();
+    for (var i = 0; i < count; i++) {
+      GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
+        device: 1,
+        position: at,
+        scrollDelta: const Offset(0, 120),
+        kind: PointerDeviceKind.mouse,
+      ));
+    }
+    await SchedulerBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final moved = _controller.offset - before;
+    final want = count * 120.0;
+    traceLog('WHEELFLICK n=$count moved=${moved.round()} want=${want.round()}'
+        ' ratio=${(moved / want).toStringAsFixed(2)}'
+        ' lag=${DateTime.now().difference(t0).inMilliseconds}ms');
+  }
+
   @override
   void dispose() {
     widget.lib.flushScroll();
+    if (debugWheelPump != null) debugWheelPump = null;
     _controller.removeListener(_onScroll);
     _controller.dispose();
     super.dispose();
@@ -148,12 +320,15 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       // （PointerScrollEvent，中键自动滚动在浏览器里也走这里）能抓到。
       // 拖滚动条是 jumpTo，不产生指针信号，所以「拖滚动条永不展开」不受影响。
       onPointerSignal: (e) {
-        if (widget.progressive &&
-            e is PointerScrollEvent &&
-            e.scrollDelta.dy > 0 &&
-            _controller.hasClients &&
-            _controller.position.extentAfter < 900) {
-          widget.lib.loadMoreItems();
+        if (!widget.progressive || e is! PointerScrollEvent) return;
+        if (e.scrollDelta.dy <= 0 || !_controller.hasClients) return;
+        final pos = _controller.position;
+        if (pos.extentAfter >= 900) return;
+        // 内容不够了：先同步把下一段推出来，再处理这一格被夹掉的位移。
+        widget.lib.wheelBurst();
+        if (pos.extentAfter <= 1) {
+          _pendingWheel += e.scrollDelta.dy;
+          _drainWheel();
         }
       },
       child: Stack(
