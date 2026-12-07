@@ -255,8 +255,19 @@ class Library extends ChangeNotifier {
 
   int get attentionCutHere => viewAttentionCut[view.name] ?? 0;
 
+  /// 关注度那一套（隐藏 / 沉底）只对「筛选性」页面成立：智能首页、三个
+  /// 中心这类地方，「把我大概不想看的沉下去」是真整理。而「这台电脑 /
+  /// 某个盘 / 某个文件夹 / 全部文件」是全景入口——用户点进去就是要看那里
+  /// 到底有什么，再按关注度藏掉大半，界面上就等于「E 盘只有 1641 个文件」。
+  bool get attentionScopedPage =>
+      page != devicePage &&
+      page != 'all' &&
+      !page.startsWith('drive:') &&
+      !page.startsWith('source:');
+
   /// 这条文件在当前视图里是否被关注度隐藏。
   bool isAttentionHidden(MediaItem i) {
+    if (!attentionScopedPage) return false;
     final cut = attentionCutHere;
     if (cut <= 0) return false;
     final manual = attentionOverrides[i.rel];
@@ -975,7 +986,27 @@ class Library extends ChangeNotifier {
         scanNote = '';
       }
       notifyListeners();
+      _scheduleLocalTopUp();
     }
+  }
+
+  /// 首屏那 8000 条只是「够画一屏」，不是「这台机器只有 8000 个文件」。
+  ///
+  /// 多盘机器上这 8000 条常常整块被第一个盘占满：侧栏「磁盘」里第二个盘
+  /// 根本不出现，第一个盘的计数永远停在 8000。所以首屏出来之后（先让人
+  /// 有东西看）再静默地把 limit 放开到全量补一次，补完侧栏与计数才准。
+  bool _localTopUpQueued = false;
+
+  void _scheduleLocalTopUp() {
+    if (_localLimit == 0 || localTotal <= 0) return;
+    if (_localTopUpQueued) return;
+    _localTopUpQueued = true;
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      _localTopUpQueued = false;
+      if (_localLimit == 0 || !localOnline) return;
+      _localLimit = 0;
+      refreshLocal();
+    });
   }
 
   LibrarySource _ensureLocalSource() {
@@ -1619,7 +1650,8 @@ class Library extends ChangeNotifier {
       // 否则用户会看到隐藏项被挪到末尾，误以为是排序被改了。
       final cut = attentionCutHere;
       // 已经按关注度排序时分母就是关注度本身，再沉底会把顺序打乱。
-      final shouldSink = cut <= 0 && attentionSink && sortId != 'attention';
+      // 全景页也不沉底：点进某个盘就是看那里的时间/名称顺序。
+      final shouldSink = attentionScopedPage && cut <= 0 && attentionSink && sortId != 'attention';
       var lowCount = 0;
       if (shouldSink) {
         final low = <MediaItem>[];
@@ -1648,7 +1680,8 @@ class Library extends ChangeNotifier {
       _viewVisible = matched.take(_viewLimit).toList(growable: false);
       _viewLoading = false;
       _attnHiddenInView = hiddenByAttn;
-      _maybeOfferAttention(lowCount);
+      // 全景页不弹「要不要藏掉低关注」：那里本来就不做关注度筛选。
+      if (attentionScopedPage) _maybeOfferAttention(lowCount);
       notifyListeners();
     } on _CancelledJob {
       // 新页面 / 新筛选已接管，旧任务安静退出。
