@@ -351,6 +351,13 @@ class _ShellState extends State<Shell> {
                             onOpen: _openPreview,
                           ),
                         ),
+                        /// 选择条：选中才出现，贴着状态栏上沿（sticky），
+                        /// 不浮在内容上——浮层会盖住最后一行卡片，而这里是
+                        /// 「你正在对一批东西做事」的常驻提示，本来就该占位。
+                        _SelectionBar(
+                          lib: lib,
+                          onOpen: _openPreview,
+                        ),
                         StatusBar(
                           lib: lib,
                           thumbs: widget.thumbs,
@@ -458,6 +465,110 @@ class _ShellState extends State<Shell> {
       BuildProbe.add(swBuild.elapsedMicroseconds, tag: 'shell');
     }
     return out;
+  }
+}
+
+/// 选择条：选中才出现，贴着状态栏上沿（sticky），
+/// 不浮在内容上——浮层会盖住最后一行卡片，而这里是「你正在对一批东西做事」
+/// 的常驻提示，本来就该占位。
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({required this.lib, required this.onOpen});
+  final Library lib;
+  final void Function(MediaItem) onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    // 选择条只认选中集合。挂在自己的 selectionRev 上，选中一变就单独重建，
+    // 不必指望外层整棵树跟着刷（外层刷新时机由图库主导，靠不住）。
+    return ValueListenableBuilder<int>(
+      valueListenable: lib.selectionRev,
+      builder: (context, _, __) {
+        final n = lib.selected.length;
+        final all = lib.filteredForSelection();
+        return AnimatedSize(
+          duration: Motion.layout,
+          curve: Motion.standard,
+          alignment: Alignment.bottomCenter,
+          child: n == 0
+              ? const SizedBox(width: double.infinity, height: 0)
+              : Container(
+                  height: 40,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 10, 0),
+                  decoration: BoxDecoration(
+                    color: Pal.bg1,
+                    border: Border(
+                      top: BorderSide(color: Pal.line, width: Strokes.hairline),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Text('已选 $n 项',
+                          style: Tx.body2.copyWith(
+                              color: Pal.text, fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 14),
+                      _SelAction(label: '全选', onTap: () => lib.selectAll(all)),
+                      _SelAction(
+                        label: '收藏',
+                        onTap: () {
+                          for (final item in all) {
+                            if (lib.selected.contains(item.id) &&
+                                !lib.isFav(item)) {
+                              lib.toggleFav(item);
+                            }
+                          }
+                        },
+                      ),
+                      _SelAction(
+                        label: '预览',
+                        onTap: () {
+                          final picked = all.where(
+                              (i) => lib.selected.contains(i.id)).toList();
+                          if (picked.isNotEmpty) onOpen(picked.first);
+                        },
+                      ),
+                      const Spacer(),
+                      Text('Esc 取消 · 空格预览',
+                          style: Tx.faint.copyWith(fontSize: 10)),
+                      const SizedBox(width: 8),
+                      SoftIconButton(
+                        icon: Icons.close,
+                        size: 24,
+                        tooltip: '取消选择',
+                        onTap: lib.clearSelection,
+                      ),
+                    ],
+                  ),
+                ),
+        );
+      },
+    );
+  }
+}
+
+class _SelAction extends StatelessWidget {
+  const _SelAction({required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: 24,
+          margin: const EdgeInsets.only(right: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: hover ? Pal.bg3 : Colors.transparent,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Text(label,
+              style: Tx.dim.copyWith(color: hover ? Pal.text : Pal.text2)),
+        ),
+      );
+    });
   }
 }
 

@@ -82,6 +82,15 @@ class Library extends ChangeNotifier {
   MediaGroup? filterGroup;
 
   LibraryView view = LibraryView.masonry;
+
+  /// 视图密度：0 紧凑 / 1 标准 / 2 宽松。
+  ///
+  /// 只作用于「每列多宽」这一个量，不动间距、不动字号——密度调的是「一屏能
+  /// 放几张」，不是把整个界面缩一圈。所有视图都读它，所以换视图不会跳变。
+  int density = 1;
+
+  /// 集合页的排法：true = 行式列表，false = 封面墙。记住选择。
+  bool collectionRows = false;
   String sortId = 'modified-desc';
 
   /// 用户选择的分组方式，见 [kGroupModes]。默认按天，不是按中心。
@@ -662,6 +671,11 @@ class Library extends ChangeNotifier {
         }
         final rm = map['recentMode'] as String?;
         if (rm == 'viewed' || rm == 'previewed') recentMode = rm!;
+        // 视图密度：0 紧凑 / 1 标准 / 2 宽松。旧存档没有这个键就到标准档，
+        // 不写迁移代码——它只影响列宽，不影响任何数据。
+        final d = map['density'];
+        if (d is int && d >= 0 && d <= 2) density = d;
+        collectionRows = (map['collectionRows'] as bool?) ?? false;
         final attnRaw = map['attnOverrides'] as Map<String, dynamic>?;
         if (attnRaw != null) {
           attentionOverrides = attnRaw.map((k, v) => MapEntry(k, '$v'));
@@ -760,6 +774,8 @@ class Library extends ChangeNotifier {
         'hiddenTypes': hiddenTypes.toList()..sort(),
         'viewKinds': viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
         'recentMode': recentMode,
+        'density': density,
+        'collectionRows': collectionRows,
         'attnOverrides': attentionOverrides,
         'attnCut': viewAttentionCut,
         'attnSink': attentionSink,
@@ -2076,6 +2092,25 @@ class Library extends ChangeNotifier {
 
   void setView(LibraryView v) {
     view = v;
+    _persistPrefs();
+    notifyListeners();
+  }
+
+  void setDensity(int d) {
+    final v = d.clamp(0, 2);
+    if (v == density) return;
+    density = v;
+    _persistPrefs();
+    notifyListeners();
+  }
+
+  /// 密度对目标列宽的倍率。1 档是基准（172 / 208 那些数都是它），
+  /// 紧凑档把列压窄约 18%，宽松档放大 26%——列数因此会差 1–2 列。
+  double get densityScale => const [0.82, 1.0, 1.26][density.clamp(0, 2)];
+
+  void setCollectionRows(bool rows) {
+    if (rows == collectionRows) return;
+    collectionRows = rows;
     _persistPrefs();
     notifyListeners();
   }

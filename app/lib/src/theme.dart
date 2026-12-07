@@ -27,24 +27,101 @@ class Pal {
   static const Color heart = Color(0xFFF472B6);
   static const Color green = Color(0xFF8FD9A8);
   static const Color danger = Color(0xFFE0695F);
+
+  /// 纸张：文档预览的底色。它是整个深色界面里唯一「亮面」，
+  /// 靠这一块白纸把 A4 一类的东西跟照片区分开（Figma 的 .doc-preview）。
+  static const Color paper = Color(0xFFDEDDD8);
+  /// 纸上的字迹线：不是真字，只是三根线示意「这页有字」。
+  static const Color paperInk = Color(0xFFA9A8A2);
+}
+
+/// 字重系统。
+///
+/// 之前整站是在「这一款字体恰好有 400/700」的前提下写死的：`w500` 撞上只有
+/// 400 和 700 的字面，引擎按 CSS 规则回落到 400，`w600` 回落到 700——于是
+/// 「中等强调」和「正文字重」在屏幕上是同一档，层级只剩颜色在撑。
+///
+/// Figma 那份稿子用的是 400 / 550 / 620 三档——那是可变字重的写法，我们这个
+/// 字面给不了。这里把「想要几档」和「这档实际落到哪个文件」拆开：调用点只写
+/// 语义（[regular]/[medium]/[semi]/[bold]），落档由 [FontStack.resolve] 算。
+/// 将来换成可变字面，只改 `FontStack.shipped` 和字体文件，调用点一行不动。
+class Fw {
+  const Fw._();
+  static const FontWeight regular = FontWeight.w400;
+  static const FontWeight medium = FontWeight.w500;
+  static const FontWeight semi = FontWeight.w600;
+  static const FontWeight bold = FontWeight.w700;
+
+  /// Figma 的 550 / 620（CSS 数值档位）。我们这版字面没有中间档，
+  /// 这两个常量只用来表达「比正文重一点」「比半粗轻一点」的意图，
+  /// 真正的落脚点在 [FontStack.resolve]。
+  static const double emphasis = 550;
+  static const double strong = 620;
+}
+
+/// 字体栈：主字面 + 兜底链 + 它实际带了的字重。
+///
+/// 「整个系统不应该基于唯一字体设计」——中文界面尤其如此：用户换字体、
+/// 系统缺字、或者哪天把主字面换成可变版，字重和字形都不该跟着塌。所以：
+/// * 每个 [TextStyle] 都带同一条兜底链（西文先落到 Segoe UI Variable，
+///   中文落到微软雅黑/思源黑体，都不会掉进某个随机 fallback）；
+/// * 字重先按 [shipped] 归一，再由引擎匹配——不再让 500 与 400 撞成同一档。
+class FontStack {
+  const FontStack._();
+  static const String primary = 'NotoSansSC';
+
+  /// 主字面缺字或缺档时按顺序接手的字面。Segoe UI Variable 在 Win11 上是
+  /// 可变字重（300–700），中文则交给雅黑/思源。
+  static const List<String> fallback = <String>[
+    'Segoe UI Variable Text',
+    'Segoe UI',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'Noto Sans SC',
+  ];
+
+  /// 主字面真实带了的字重（assets/fonts 下只有 Regular 与 Bold）。
+  /// 换字面时只改这一行：`[300, 400, 500, 600, 700]`。
+  static const List<int> shipped = <int>[400, 700];
+
+  /// CSS 字重匹配：≤500 先往轻里找，>500 先往重里找，都没有才反向。
+  static FontWeight resolve(FontWeight want) {
+    final v = want.value;
+    final exact = shipped.contains(v);
+    if (exact) return want;
+    final lighter = shipped.where((w) => w < v).toList()..sort((a, b) => b - a);
+    final heavier = shipped.where((w) => w > v).toList()..sort();
+    final pick = v <= 500
+        ? (lighter.isNotEmpty ? lighter.first : heavier.first)
+        : (heavier.isNotEmpty ? heavier.first : lighter.first);
+    return FontWeight.values.firstWhere((w) => w.value == pick);
+  }
 }
 
 class Tx {
-  static const String family = 'NotoSansSC';
-  static const h1 = TextStyle(fontFamily: family, fontSize: 19, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.3, height: 1.2);
-  static const h2 = TextStyle(fontFamily: family, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
-  static const body = TextStyle(fontFamily: family, fontSize: 13, color: Pal.text, height: 1.5);
-  static const body2 = TextStyle(fontFamily: family, fontSize: 12.5, color: Pal.text2, height: 1.5);
-  static const dim = TextStyle(fontFamily: family, fontSize: 11.5, color: Pal.text3, height: 1.5);
-  static const faint = TextStyle(fontFamily: family, fontSize: 10.5, color: Pal.text4, height: 1.4);
-  static const label = TextStyle(fontFamily: family, fontSize: 11, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
-  static const mono = TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', height: 1.6);
+  static const String family = FontStack.primary;
+  static const h1 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 19, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.3, height: 1.2);
+  static const h2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
+  /// 首页 / 页面级大标题（Figma 的 24px 那一档）
+  static const display = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 24, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.4, height: 1.15);
+  /// 区块标题（Figma 的 18px 那一档）
+  static const h3 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
+  static const body = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 13, color: Pal.text, height: 1.5);
+  static const body2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12.5, color: Pal.text2, height: 1.5);
+  static const dim = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 11.5, color: Pal.text3, height: 1.5);
+  static const faint = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10.5, color: Pal.text4, height: 1.4);
+  static const label = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 11, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
+  /// 分组标签 / 目录项（Figma .section-name：12 / 500，无大写无字距）
+  static const section = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text2, height: 1.2);
+  static const mono = TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', fontFamilyFallback: FontStack.fallback, height: 1.6);
 
   /// 数字专用：等宽字形（tabular figures）。
   /// 体积、数量、时长会随加载进度变化，比例字形会让整行文字左右抖一下；
   /// 等宽后「3.40 KB → 12.10 KB」只是数字变宽，位置不动。
   static const num = TextStyle(
     fontFamily: family,
+    fontFamilyFallback: FontStack.fallback,
     fontSize: 11.5,
     color: Pal.text2,
     height: 1.4,

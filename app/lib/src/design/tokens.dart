@@ -23,6 +23,35 @@ class Insets {
   static const double lg = 16;
   static const double xl = 24;
   static const double xxl = 32;
+
+  /// 页面左右留白。22 是「内容区自己的一圈呼吸」，比卡片内距大一档，
+  /// 但不至于像 24 那样把一屏的卡片挤掉一列。
+  static const double gutter = 22;
+  /// 页面底部的余白：比顶部的密，内容才不会「悬在半空」。
+  static const double gutterBottom = 44;
+}
+
+/// 行高节奏（照 Figma 的 .section-label / .document-row / .collection-row）。
+///
+/// 这些不是「随手一个像素」，而是三种密度层次：目录行最矮（28），
+/// 内容行居中（104），视觉行最松（144）。一张屏上同时出现这三档，
+/// 疏密才有节奏；全是 40 或全是 80 就会读成一堆等价的盒子。
+class Rows {
+  const Rows._();
+  /// 分组标签 / 侧栏目录项
+  static const double section = 28;
+  /// 紧凑列表行（文件名 + 路径）
+  static const double compact = 44;
+  /// 列表视图里的单行文件
+  static const double list = 56;
+  /// 文档行：左侧一张纸，右侧两列元数据
+  static const double doc = 104;
+  /// 集合行：小封面 + 名字 + 规则 + 计数
+  static const double collection = 104;
+  /// 首页媒体带
+  static const double strip = 218;
+  /// 底部播放坞（留档，尚未启用）
+  static const double dock = 64;
 }
 
 /// 圆角：按「角色」分，而不是按数值分。
@@ -106,8 +135,15 @@ class Motion {
   static const Duration overlay = Duration(milliseconds: 180);
   /// 新批次入场：一次 240ms 就够，再长会觉得列表在拖
   static const Duration reveal = Duration(milliseconds: 240);
-  /// 错峰步长：同一帧里不要所有卡一起动
-  static const Duration stagger = Duration(milliseconds: 16);
+  /// 错峰步长：同一帧里不要所有卡一起动。
+  ///
+  /// 12-07 改口径：只给**前 4 个**做错峰（Figma 的 `stagger 34ms` + 只错首屏）。
+  /// 之前是「seed % 5 × 16」，看起来是封顶的，其实是按哈希随机挑 0–4 档，
+  /// 长列表里每一屏都在重播这套梯子，最后一张永远晚 64ms 落位；
+  /// 改成「按下标错峰、超过第 4 个不再等」之后，列表尾部是齐的。
+  static const Duration stagger = Duration(milliseconds: 28);
+  /// 参与错峰的最大个数。
+  static const int staggerMax = 4;
   /// 一批新内容被视为「刚落地」的时间窗
   static const Duration batch = Duration(milliseconds: 380);
   /// Tooltip 延迟

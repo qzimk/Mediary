@@ -54,11 +54,13 @@ class Sidebar extends StatelessWidget {
         // 侧栏这一列本来就该安静（对比折叠态：一枚白 M，无底无框），字标自己
         // 站得住；高度 12+34+10=56，与顶栏同高，展开/折叠时导航不跳。
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
+          padding: const EdgeInsets.fromLTRB(14, 11, 8, 11),
           child: SizedBox(
             height: 34,
             child: Row(
               children: [
+                const MediaryMark(size: 20),
+                const SizedBox(width: 9),
                 Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -109,15 +111,7 @@ class Sidebar extends StatelessWidget {
               const SizedBox(height: 14),
               // 设备（盘符）排在分类之前：这是「整台设备」唯一的入口，
               // 放在侧栏最下面时 632px 高的窗口里根本滚不到，等于没有。
-              Padding(
-                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
-                child: Row(
-                  children: [
-                    Text('设备', style: _sectionStyle()),
-                    const Spacer(),
-                  ],
-                ),
-              ),
+              _sectionHeader('设备'),
               // 默认按盘符切分：索引里本来就有 C/D/E 各盘的绝对路径，
               // 侧栏直接把真实盘符列出来，比让用户自己「添加文件夹」直观。
               for (final d in lib.drives)
@@ -133,11 +127,8 @@ class Sidebar extends StatelessWidget {
                   padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
                   child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
                 ),
-              const SizedBox(height: 14),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
-                child: Text('分类', style: _sectionStyle()),
-              ),
+              const SizedBox(height: 4),
+              _sectionHeader('分类'),
               for (final page in kCenterPages)
                 _NavItem(
                   icon: page.icon,
@@ -146,24 +137,16 @@ class Sidebar extends StatelessWidget {
                   active: lib.page == page.id,
                   onTap: () => lib.setPage(page.id),
                 ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               // 「集合」是一个可钉固的品类，不是自动铺开的清单：侧栏只留
               // 用户亲手钉住的集合，剩下的都在「内容集合」页里管理。
-              Padding(
-                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
-                child: Row(
-                  children: [
-                    Text('集合', style: _sectionStyle()),
-                    const Spacer(),
-                    SoftIconButton(
-                      icon: Icons.tune,
-                      size: 22,
-                      onTap: () => lib.setPage('collections'),
-                      tooltip: '管理集合与钉固',
-                    ),
-                  ],
-                ),
-              ),
+              _sectionHeader('集合',
+                  trailing: SoftIconButton(
+                    icon: Icons.tune,
+                    size: 22,
+                    onTap: () => lib.setPage('collections'),
+                    tooltip: '管理集合与钉固',
+                  )),
               if (pinnedCollections.isEmpty)
                 GestureDetector(
                   onTap: () => lib.setPage('collections'),
@@ -202,17 +185,10 @@ class Sidebar extends StatelessWidget {
                       lib.setPage('col:${view.collection.id}');
                     },
                   ),
-              const SizedBox(height: 14),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
-                child: Row(
-                  children: [
-                    Text('文件夹', style: _sectionStyle()),
-                    const Spacer(),
-                    SoftIconButton(icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹'),
-                  ],
-                ),
-              ),
+              const SizedBox(height: 10),
+              _sectionHeader('文件夹',
+                  trailing: SoftIconButton(
+                      icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹')),
               if (lib.sources.isEmpty)
                 const Padding(
                   padding: EdgeInsets.fromLTRB(9, 2, 9, 8),
@@ -302,17 +278,13 @@ class Sidebar extends StatelessWidget {
               child: GestureDetector(
                 onTap: onToggleCollapsed,
                 child: Container(
-                  width: 30,
-                  height: 30,
+                  width: 32,
+                  height: 32,
                   alignment: Alignment.center,
-                  // 只有一个字母，没有底、没有描边、没有渐变。Pixtale 的品牌位
-                  // 就是这么安静：一枚白字，剩下全交给照片。
-                  child: const Text('M',
-                      style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Pal.text,
-                          letterSpacing: 0.5)),
+                  // 图形品牌位：两枚错开的面（见 MediaryMark）。
+                  // 展开态在字标左边是同一枚，20px；折叠轨这一枚 20px 居中，
+                  // 因为 56 的轨道上左右各 12，32 的热区里再居中就对得上网格。
+                  child: const MediaryMark(size: 20),
                 ),
               ),
             ),
@@ -390,6 +362,25 @@ class Sidebar extends StatelessWidget {
 /// 12px medium，读起来是目录项，不是装饰。
 TextStyle _sectionStyle() =>
     const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
+
+/// 分组头：固定 28 高、上边距 16、下边距 4。
+///
+/// 原来每个分组头各写一套 padding（9,6,2,6 / 9,6,9,6），于是「设备」和
+/// 「分类」的基线差 1px、上间距靠 `SizedBox(14)` 一个一个人肉补。这里收成
+/// 一个函数：所有分组头同高同距，缩进跟导航项的文字对齐（9 + 34 行内 8 = 17）。
+Widget _sectionHeader(String label, {Widget? trailing}) => SizedBox(
+      height: Rows.section,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(9, 0, 2, 0),
+        child: Row(
+          children: [
+            Text(label, style: _sectionStyle()),
+            const Spacer(),
+            if (trailing != null) trailing,
+          ],
+        ),
+      ),
+    );
 
 class _GapRule extends StatelessWidget {
   const _GapRule();

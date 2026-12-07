@@ -534,18 +534,58 @@ class SectionLabel extends StatelessWidget {
         children: [
           // 不再 toUpperCase、不再用大字距小字（那是英文 eyebrow 的写法，
           // 中文被撑开就散）。照 Figma 的 .section-name：12/500，读作目录项。
-          Text(text,
-              style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: Pal.text2,
-                  height: 1.2)),
+          Text(text, style: Tx.section),
           const SizedBox(width: 8),
           if (trailing != null) Expanded(child: trailing!),
         ],
       ),
     );
   }
+}
+
+/// 品牌位：两枚错开的「面」。
+///
+/// 之前折叠轨上是一枚字母 M——它什么也不表示，只是占了个位置；展开态那边
+/// 更糟，曾经是一块渐变方块 + 全大写英文标语。这里换成图形：两枚同尺寸的
+/// 圆角面错开 3px，后面一枚只描边、前面一枚填实，读作「一叠素材」。
+/// 它只有 20–22px，必须靠对比（实心 vs 描边）立住，所以不加渐变、不加投影。
+class MediaryMark extends StatelessWidget {
+  const MediaryMark({super.key, this.size = 22, this.color = Pal.text});
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _MarkPainter(color)),
+    );
+  }
+}
+
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width;
+    final r = Radius.circular(s * 0.17);
+    final w = s * 0.62;
+    final off = s * 0.16;
+    final back = RRect.fromRectAndRadius(Rect.fromLTWH(off, off, w, w), r);
+    final front = RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, w, w), r);
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = s * 0.075
+      ..color = color.withValues(alpha: 0.42);
+    canvas.drawRRect(back, stroke);
+    canvas.drawRRect(front, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MarkPainter old) => old.color != color;
 }
 
 class ToastView extends StatelessWidget {
@@ -557,7 +597,7 @@ class ToastView extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xF21A1F27),
+        color: const Color(0xF2212124),
         borderRadius: BorderRadius.circular(Radii.sheet),
         // 浮层是唯一该有描边的对象：它盖在任意内容上，需要一条边界把自己托起来。
         border: Border.all(color: Pal.lineStrong, width: Strokes.hairline),
