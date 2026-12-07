@@ -163,6 +163,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     if (_draining || _pendingWheel <= 0) return;
     _draining = true;
     final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
+    // 整页匹配正常一两秒内落地，真卡住也别无限挂着还账循环。
+    final hardStop = DateTime.now().add(const Duration(seconds: 8));
     void pump() {
       if (!mounted || !_controller.hasClients || _pendingWheel <= 0) {
         _pendingWheel = 0;
@@ -182,14 +184,25 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           return;
         }
       }
-      if (DateTime.now().isAfter(deadline)) {
-        // 到底了就是到底了：别让补位移的循环一直挂着。
+      if (DateTime.now().isAfter(deadline) && !widget.lib.viewLoading) {
+        // 到底了就是到底了：别让补位移的循环一直挂着。但整页匹配还没跑完
+        // （`viewLoading`）不算到底——那一轮落地之后范围才会长，欠着的位移
+        // 得留着，否则「切页立刻甩一下」就等于被吞了。
         _pendingWheel = 0;
         _draining = false;
         return;
       }
-      if (room <= 0.5 && !widget.lib.hasMoreItems) {
-        // 已经没有任何东西可以再长出来了，欠着的位移作废。
+      if (DateTime.now().isAfter(hardStop)) {
+        _pendingWheel = 0;
+        _draining = false;
+        return;
+      }
+      if (room <= 0.5 && !widget.lib.hasMoreItems && !widget.lib.viewLoading) {
+        // 已经没有任何东西可以再长出来了，欠着的位移作废。整库重扫期间
+        // （`viewLoading`）不算「没有了」——那一轮回来会带新条目，先挂着。
+        if (traceEnabled) {
+          traceLog('DRAIN zero: no more items (pending=${_pendingWheel.round()})');
+        }
         _pendingWheel = 0;
         _draining = false;
         return;
@@ -276,6 +289,15 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       traceLog('WHEELFLICK 未就绪：没有滚动客户端');
       return;
     }
+    // 整页匹配（`viewLoading`）还没落地时，列表本身还没长齐，这一甩量的
+    // 不是「触底补批跟不跟手」，而是「页面还没建完」。先等它落地（最多 3s）。
+    var waited = 0;
+    while (widget.lib.viewLoading && waited < 3000) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      waited += 100;
+      if (!mounted) return;
+    }
+    if (waited > 0) traceLog('WHEELFLICK 等页面匹配 ${waited}ms');
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) {
       traceLog('WHEELFLICK 未就绪：拿不到区域');
@@ -900,7 +922,11 @@ class _BatchNoticeState extends State<BatchNotice> {
                 ),
                 const SizedBox(width: 9),
                 Text(
-                  '正在载入下一批 · 已显示 $_shown / $_total',
+                  // 两种状态说两件事：正在加载时给「还要等」，提交完给「已到位」。
+                  // 用同一句话糊过去，用户没法判断滚动范围到底放开没有。
+                  widget.lib.viewPending
+                      ? '正在加载下一批 · 已显示 $_shown / $_total'
+                      : '已载入 $_shown / $_total · 继续滚动查看更多',
                   style: const TextStyle(
                     fontSize: 12,
                     height: 1.2,

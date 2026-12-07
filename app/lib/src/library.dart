@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'attention.dart';
@@ -483,32 +482,26 @@ class Library extends ChangeNotifier {
      改成可取消的协作式任务：每 128–256 项让出一次事件循环，先画骨架屏，
      再提交结果；滚动时只增量展开下一批，不一次性构造整个大分类。 */
   static const int _firstBatch = 120;
-  static const int _nextBatch = 120;
 
-  /// 一批 120 条分多少帧落进列表：每帧 10 条，约 190ms 展开完。
+  /// 后续每批条数。
   ///
-  /// 一次性把 120 条塞进 `_viewVisible`，布局计划同一帧就把内容总高从
-  /// ~5,300 抬到 ~11,300，滚动条按比例立刻缩掉一半，而这时没有一张卡片
-  /// 真正布局过、缩略图更没有开始解——观感就是「滑块先跳、内容后到」。
-  /// 分帧展开让总高度跟着真实插入的条目连续长高，滑块与内容始终对得上，
-  /// 顺带把「加载」这一段变成看得见的生长，而不是一次瞬移。
-  static const int _revealStep = 10;
+  /// 整段提交意味着这一批要在一帧里全部参与布局（瀑布流要先量出总高才知道
+  /// `maxScrollExtent`），120 条一次落地的单帧 build 实测 ~360ms，顶到门禁
+  /// 400ms 的天花板。降到 60 条，单次提交的时间砍半，代价只是批次密一点。
+  static const int _nextBatch = 60;
 
-  /// 滚轮压在底部时的一次「补货」条数。
+  /// 一批 120 条**整段提交**：先亮状态条，确认这批就绪，再一次性放行。
   ///
-  /// 分帧展开用的是 16ms 一拍的定时器节拍，它跟用户的滚轮不是同一个时钟：
-  /// 用户一格滚轮推 120–300px，而列表这一刻只有那么高——`pointerScroll`
-  /// 到顶就夹住，多出来的位移被丢掉，看起来就是「滚轮卡住不动」。
-  /// 所以滚轮到底时不走定时器，直接同步多放若干条出来，让这一格有地方可走。
-  ///
-  /// 一帧只补一次：甩一下滚轮会在一帧里打进十几二十个事件，若每个事件都补
-  /// 36 条，这一帧就要布局八九百张卡，反而把 UI 线程钉死。补齐交给「记账」：
-  /// 被夹掉的位移记在滚轮那一侧，随后每帧补一批、补一格。
-  static const int _wheelBurst = 16;
-  bool _burstArmed = true;
+  /// 旧做法是每帧 10 条地往外长，总高跟着卡片一点点爬、滚动条一起爬。问题
+  /// 是加载过程中滚动范围一直在变：滚轮压在底部时 `pointerScroll` 会按当时
+  /// 的 `maxScrollExtent` 反复夹掉位移，滚动条也在跳。现在改成一次交易——
+  /// 提示条先出现（「正在加载 · 已显示 240 / 8000」），这批备齐之后整段提交，
+  /// 提交那一帧滚动范围与滚动条高度一起长到位；加载期间新区域不放开滚动。
+  static const Duration _commitHold = Duration(milliseconds: 150);
 
-  /// 滚轮刚推过底部的这段时间里，展开节拍加速（[ _revealStep ] → 这个值）。
-  static const int _revealStepFast = 20;
+  /// 滚轮正压在底部时的提交等待（比 [_commitHold] 短一截）：这时候用户手上
+  /// 正推着滚轮，等太久会被读成「滚不动」。
+  static const Duration _commitHoldHot = Duration(milliseconds: 80);
   DateTime _wheelDemandAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool get _wheelHot =>
       DateTime.now().difference(_wheelDemandAt).inMilliseconds < 400;
@@ -530,6 +523,9 @@ class Library extends ChangeNotifier {
   /// `hasMoreItems` 在这段时间里仍为真，没有这道闸门，滚到底会一路叠批。
   bool _revealing = false;
   int _revealTarget = 0;
+
+  /// 正在等一批提交（=提示条应该显示「正在加载」而不是「已载入」）。
+  bool get viewPending => _revealing;
 
   /* ---------------- 滚动位置记忆 ----------------
      每个「页面 × 视图」记一个偏移量，写进 localStorage。切视图、切页面、
@@ -1659,58 +1655,47 @@ class Library extends ChangeNotifier {
     if (capped <= _viewLimit) return;
     _revealTarget = capped;
     _revealing = true;
-    viewBatchSignal.value++; // 立刻给回执：这一批开始进来了
-    _stepReveal();
+    // 先把状态条点亮，条目一条都不加：这一刻滚动范围还是旧的，用户滚到底
+    // 会停在那儿看着提示，而不是滚进一片还没布局出来的空白。
+    notifyListeners();
+    viewBatchSignal.value++;
+    _scheduleCommit();
   }
 
-  /// 滚轮已经顶到底：同步把内容推出来，不等分帧展开的节拍。
+  /// 状态条露过脸之后，整段提交这一批。
   ///
-  /// 与 [loadMoreItems] 的区别是不设 250ms 冷却、不受 `_revealing` 闸门限制，
-  /// 一次直接多放 [_wheelBurst] 条进可见列表——因为调用方（滚轮）此刻正拿着
-  /// 一格位移无处可去，它必须在本帧内拿到能容纳这格位移的内容长度。
-  /// 调用方随后会把这一格被夹掉的位移记账，等布局把高度长出来再补上。
+  /// 提交是一次性的：`_viewLimit` 直接跳到目标，可见列表整块换掉，`notify`
+  /// 一帧到位。于是 `maxScrollExtent` 与滚动条长度在同一帧长出来，而不是
+  /// 一边滚一边爬。带 [_commitHold] 是为了让「正在加载」真的能被看见——
+  /// 从内存里取 60 条是微秒级的事，不留一点窗口，提示条就是一闪的假动作。
+  void _scheduleCommit() {
+    final gen = _viewGeneration;
+    final hold = _wheelHot ? _commitHoldHot : _commitHold;
+    Future<void>.delayed(hold, () {
+      if (!_revealing || gen != _viewGeneration) return;
+      final target = _revealTarget;
+      _revealing = false;
+      if (target <= _viewLimit) {
+        notifyListeners();
+        return;
+      }
+      _viewLimit = target;
+      _viewVisible = _viewAll.take(_viewLimit).toList(growable: false);
+      notifyListeners();
+      viewBatchSignal.value++; // 数字落定：提示条换成「已载入」并淡出
+    });
+  }
+
+  /// 滚轮已经顶到底：请求下一批（不再就地加条目）。
+  ///
+  /// 以前这里会同步多放十几条，好让这一格滚轮当帧就有地方可走；改成整段
+  /// 提交之后，加载期间本来就不该放开新区域的滚动——被 `maxScrollExtent`
+  /// 夹掉的位移由调用方记账（见 `ScrollMemory._drainWheel`），等提交那一帧
+  /// 范围长出来再补回去。这里只负责把「有人在推」这件事记下来，让提交窗口
+  /// 缩到 [_commitHoldHot]。
   void wheelBurst() {
     _wheelDemandAt = DateTime.now();
-    if (_viewLoading) return;
-    if (!_burstArmed) return;
-    final gap = _viewAll.length - _viewLimit;
-    if (gap > 0) {
-      // 本帧只补一次，下一帧重新武装（补完会 notify，必然有下一帧）。
-      _burstArmed = false;
-      SchedulerBinding.instance.addPostFrameCallback((_) => _burstArmed = true);
-      _viewLimit += gap < _wheelBurst ? gap : _wheelBurst;
-      _viewVisible = _viewAll.take(_viewLimit).toList(growable: false);
-      if (_revealTarget < _viewLimit) _revealTarget = _viewLimit;
-      notifyListeners();
-      return;
-    }
-    // `_viewAll` 也见底了：说明这一页真没更多了，或者新一轮扫描还没回来。
     loadMoreItems();
-  }
-
-  /// 把一批按 [_revealStep] 条一帧地放进可见列表。
-  ///
-  /// 每一帧都 `notifyListeners()`，布局计划跟着真实条目重算，`maxScrollExtent`
-  /// 于是连续爬升——滚动条的比例是「内容长出来的结果」，不再是「先跳到目标值、
-  /// 等元素慢慢补」。
-  void _stepReveal() {
-    if (!_revealing) return;
-    final remain = _revealTarget - _viewLimit;
-    if (remain <= 0) {
-      _revealing = false;
-      viewBatchSignal.value++; // 数字落定，提示条换成最终计数
-      return;
-    }
-    final step = _wheelHot ? _revealStepFast : _revealStep;
-    _viewLimit += remain < step ? remain : step;
-    _viewVisible = _viewAll.take(_viewLimit).toList(growable: false);
-    notifyListeners();
-    if (_viewLimit >= _revealTarget) {
-      _revealing = false;
-      viewBatchSignal.value++;
-      return;
-    }
-    Future<void>.delayed(const Duration(milliseconds: 16), _stepReveal);
   }
 
   /// 协作式归并排序：比较与搬移每约 2048 次让出 UI，不在主 isolate 上
