@@ -344,9 +344,13 @@ class _ContentThumbState extends State<ContentThumb> {
   Future<void> _load() async {
     if (widget.item.kind == MediaKind.other) return;
     if (widget.item.kind == MediaKind.audio) {
+      // 波形走缩略图队列（索引里已带 32 段包络，一般是缓存命中）；
+      // 专辑封面另取一次。两件事互不依赖，串着等也就几十毫秒。
       try {
-        final r = await widget.thumbs.request(widget.item);
-        _deferred = r.deferred;
+        await widget.thumbs.request(widget.item);
+      } catch (_) {}
+      try {
+        await widget.thumbs.ensureCover(widget.item);
       } catch (_) {}
       if (mounted) setState(() => _ready = true);
       return;
@@ -565,24 +569,316 @@ class _ContentThumbState extends State<ContentThumb> {
     return out;
   }
 
+  /// 音频卡的三种形态，按「有没有封面 × 卡片够不够宽」选，不按视图类型选——
+  /// 同一个文件在行式瀑布流里是一张宽条、在网格里是一块方图，内容一致。
+  ///
+  /// 1. 有封面 + 宽：封面在左，标题/艺人/波形在右；
+  /// 2. 有封面 + 方：封面铺满，底部压一层标题，时长右下；
+  /// 3. 无封面：唱片圆盘 + 波形（原来那版），宽的时候把标签文字补上。
   Widget _audio(MediaItem item) {
-    final hue = hueOf(item.name);
-    // Real envelope when decoding succeeded; a flat placeholder otherwise —
-    // never a fabricated waveform that pretends to be the file's content.
-    // 首选浏览器解出来的峰值；没有就用索引里的包络（WAV 在扫描期算好了）。
-    // 两者都是真实波形，仍然不画假波形。
+    return LayoutBuilder(
+      builder: (context, c) {
+        final h = c.maxHeight;
+        final w = c.maxWidth;
+        // 很矮的槽（列表 44、文件夹行）只留封面和播放键：文字挤进去只剩噪点。
+        final compact = h < 56;
+        final wide = w / math.max(h, 1) >= 1.35;
+        if (item.hasCover) {
+          // 大卡（首页模块那种 400×300）：封面铺满当主视觉，比横条更撑得住版面。
+          // 行式档的音频卡高恒 124，不会被这里截走。
+          if (wide && !compact) {
+            if (h > 190) return _audioCoverSquare(item, compact, big: true);
+            return _audioWide(item, w, h);
+          }
+          return _audioCoverSquare(item, compact);
+        }
+        if (wide && !compact) return _audioWide(item, w, h);
+        return _audioWave(item, showTitle: h >= 72);
+      },
+    );
+  }
+
+  String _audioTitle(MediaItem item) {
+    final t = item.audio?.title;
+    if (t != null && t.trim().isNotEmpty) return t.trim();
+    final n = item.name;
+    final dot = n.lastIndexOf('.');
+    return dot > 0 ? n.substring(0, dot) : n;
+  }
+
+  String? _audioSub(MediaItem item) {
+    final a = item.audio;
+    if (a == null) return null;
+    final parts = <String>[
+      if (a.artist != null && a.artist!.trim().isNotEmpty) a.artist!.trim(),
+      if (a.album != null && a.album!.trim().isNotEmpty) a.album!.trim(),
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  /// 包络条：真实波形优先（浏览器解出来的 / 索引里 WAV 算好的），
+  /// 都没有就画一条低平的底线，绝不编造一个「看起来像波形」的东西。
+  Widget _wave(MediaItem item, {required int count, bool dim = false}) {
     final real = item.peaks ?? item.audio?.bars;
-    final count = widget.dense ? 20 : 34;
-    final bars = real == null || real.isEmpty
-        ? List<double>.filled(count, 0.16)
-        : _resample(real, count);
+    final bars = real == null || real.isEmpty ? List<double>.filled(count, 0.16) : _resample(real, count);
     final duration = item.duration ?? 0;
     final aStart = item.auditionStart;
     final aEnd = item.auditionEnd;
-    final hasAudition =
-        duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
+    final hasAudition = duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
+    final base = dim ? 0.18 : 0.3;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (var i = 0; i < bars.length; i++)
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 1),
+              child: FractionallySizedBox(
+                heightFactor: bars[i].clamp(0.06, 1.0),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    // 试听窗口高亮：这就是你点一下会听到的那一段。
+                    color: hasAudition && (i / bars.length) >= from && (i / bars.length) <= to
+                        ? Pal.accent.withValues(alpha: dim ? 0.7 : 0.9)
+                        : Pal.accent.withValues(alpha: base),
+                    borderRadius: BorderRadius.circular(Radii.dot),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 宽卡（听觉页的行式瀑布流、以及任何宽槽）：左方图 + 右文字 + 底部波形。
+  /// 卡高由布局定死（[kAudioRowHeight]），所以这里全用固定间距，不做弹性拉伸。
+  ///
+  /// 方图优先用专辑封面；取不到就画一张按文件名色相生成的唱片——那不是占位图，
+  /// 是一张稳定的「这张唱片长这样」，同一首歌每次都是同一个颜色。
+  Widget _audioWide(MediaItem item, double w, double h) {
+    final hue = hueOf(item.name);
+    // 行式瀑布流给的是 124 的定高，首页「今日」那种大模块给的是两三百的槽。
+    // 同一套版式在两种槽里得换尺子：否则大卡里是一块 80 的小方图漂在中间，
+    // 上下两百像素全是空。
+    final big = h > 160;
+    final side = (h - 22).clamp(28.0, big ? 148.0 : 80.0).toDouble();
+    final pad = big ? 14.0 : 10.0;
+    final gap = big ? 14.0 : 10.0;
+    final titleSize = big ? 15.0 : 12.0;
+    final subSize = big ? 11.0 : 9.5;
+    final waveH = big ? 26.0 : 16.0;
+    final edge = big ? 52.0 : 44.0;
+    final dur = item.duration != null && item.duration! > 0 ? fmtDur(item.duration!) : '';
+    // 波形段数跟着可用宽度走，每段恒定约 2px 宽 + 2px 缝。固定段数在行式瀑布流里
+    // 会翻车：20 秒的卡 253 宽、10 分钟的卡 650 宽，同一个 count 前者是细纹、
+    // 后者变成了麻将牌。宽度在这里本来就是时长刻度，纹理也得是同一把尺子。
+    final avail = (w - pad * 2 - side - gap - edge).clamp(60.0, 1200.0);
+    final bars = (avail / 4.2).round().clamp(24, 180);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [tintFor(hue, saturation: 0.26, lightness: 0.17), Pal.bg1],
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(pad, pad, pad, pad - 1),
+              child: Row(
+                children: [
+                  _audioArt(item, side, hue),
+                  SizedBox(width: gap),
+                  Expanded(
+                    child: Column(
+                      // 整组居中，不贴顶：左边方图是垂直居中的，文字若从顶部
+                      // 起排，标题会浮在方图上方——一行里两块内容各对各的对齐线。
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _audioTitle(item),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: titleSize, height: 1.2, fontWeight: FontWeight.w600, color: Pal.text),
+                        ),
+                        if (_audioSub(item) != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            _audioSub(item)!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: subSize, color: Pal.text3),
+                          ),
+                        ],
+                        SizedBox(height: big ? 12 : 8),
+                        SizedBox(
+                          height: waveH,
+                          child: _wave(item, count: bars, dim: true),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // 右端时长占位：文字列到这儿就停，免得长标题从数字底下穿过。
+                  SizedBox(width: edge),
+                ],
+              ),
+            ),
+          ),
+          // 时长落在右端、与整行同一条中线上：它是这条「横条」的读数，
+          // 贴在角落反而像图注。宽度已经表达了长短，数字负责确认。
+          if (dur.isNotEmpty)
+            Positioned(
+              right: pad + 2,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: Text(
+                  dur,
+                  style: TextStyle(
+                    fontSize: big ? 14 : 12,
+                    height: 1.1,
+                    color: Pal.text3,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 左侧那块方图：有封面用封面，没有画唱片；正中盖一个播放键，
+  /// 因为宽卡里没有别的地方适合放它，而「点一下听听」是这类卡的主操作。
+  Widget _audioArt(MediaItem item, double side, double hue) {
+    return SizedBox(
+      width: side,
+      height: side,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned.fill(
+            child: item.hasCover
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.dot * 2),
+                    child: Image.memory(item.coverBytes!, fit: BoxFit.cover, gaplessPlayback: true),
+                  )
+                : _disc(hue, side),
+          ),
+          _AuditionButton(item: item, dense: side < 96),
+        ],
+      ),
+    );
+  }
+
+  Widget _disc(double hue, double d) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: SweepGradient(colors: [
+          tintFor(hue, saturation: 0.45, lightness: 0.30),
+          tintFor(hue, saturation: 0.45, lightness: 0.14),
+          tintFor(hue, saturation: 0.45, lightness: 0.30),
+        ]),
+      ),
+      child: Center(
+        child: Container(
+          width: d * 0.22,
+          height: d * 0.22,
+          decoration: const BoxDecoration(color: Pal.bg1, shape: BoxShape.circle),
+        ),
+      ),
+    );
+  }
+
+  /// 有封面 · 方图：封面铺满，底部一条渐变压标题，时长在右下。
+  Widget _audioCoverSquare(MediaItem item, bool compact, {bool big = false}) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Image.memory(item.coverBytes!, fit: BoxFit.cover, gaplessPlayback: true),
+        // 底部渐变：黑到透明，只为让白字在任何封面上都读得出来，不额外开图层。
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: big ? 88 : (compact ? 26 : 44),
+          child: const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.bottomCenter,
+                end: Alignment.topCenter,
+                colors: [Color(0xB3000000), Color(0x00000000)],
+              ),
+            ),
+          ),
+        ),
+        if (!compact)
+          Positioned(
+            left: big ? 14 : 9,
+            bottom: big ? 12 : 7,
+            right: big ? 62 : 44,
+            child: Text(
+              _audioTitle(item),
+              maxLines: big ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: big ? 15 : 11,
+                height: 1.2,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xF2FFFFFF),
+              ),
+            ),
+          ),
+        // 26 高的行内小图上放不下读数：数字会和封面糊成一团，时长交给列表的「类型」列。
+        if (!compact)
+          Positioned(
+            right: big ? 14 : 9,
+            bottom: big ? 13 : 8,
+            child: Text(
+              item.duration != null && item.duration! > 0 ? fmtDur(item.duration!) : '',
+              style: TextStyle(
+                fontSize: big ? 12 : 10,
+                height: 1.2,
+                color: const Color(0xD9FFFFFF),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        if (!compact) Center(child: _AuditionButton(item: item, dense: !big)),
+      ],
+    );
+  }
+
+  /// 无封面 · 波形卡（原来那版）：整张卡就是一条包络，点中间播放。
+  ///
+  /// 名字压在底部：有封面的两种形态都把标题压在图底，无封面的也得有名字，
+  /// 否则同一屏里一半卡有字、一半卡没字。`showTitle` 给矮槽（列表行、
+  /// 文件夹行）关掉——那里只有二十几像素，字进去就是噪音。
+  Widget _audioWave(MediaItem item, {bool showTitle = true}) {
+    final hue = hueOf(item.name);
+    final duration = item.duration ?? 0;
+    final aStart = item.auditionStart;
+    final aEnd = item.auditionEnd;
+    final hasAudition = duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
+    final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
+    final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
+    // 试听窗口的文案从左上角挪到标题下：左上角是勾选圆和收藏星标的地盘，
+    // hover 一碰就压成两层字。而那行字本来就是「这张卡点下去听到哪一段」，
+    // 跟名字是同一段话，放一起才读得顺。
+    final auditionText = !hasAudition
+        ? null
+        : (to - from >= 0.95
+            ? '试听 全曲'
+            : aStart < 1.0
+                ? '试听 开头'
+                : '试听 ${fmtDur(aStart)} 起');
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -597,57 +893,79 @@ class _ContentThumbState extends State<ContentThumb> {
         children: [
           Positioned.fill(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(12, widget.dense ? 20 : 26, 12, 24),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  for (var i = 0; i < bars.length; i++)
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 1),
-                        child: FractionallySizedBox(
-                          heightFactor: bars[i].clamp(0.06, 1.0),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              // Highlight the audition window: this is the part
-                              // you actually hear when you click.
-                              color: hasAudition &&
-                                      (i / bars.length) >= from &&
-                                      (i / bars.length) <= to
-                                  ? Pal.accent.withValues(alpha: 0.9)
-                                  : Pal.accent.withValues(alpha: 0.3),
-                              borderRadius: BorderRadius.circular(Radii.dot),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              // 底部让出标题带：波形压在字上比压在留白上难看得多。
+              padding: EdgeInsets.fromLTRB(12, widget.dense ? 20 : 26, 12, showTitle ? 48 : 24),
+              child: _wave(item, count: widget.dense ? 20 : 34),
             ),
           ),
           Center(
             child: _AuditionButton(item: item, dense: widget.dense),
           ),
-          Positioned(
-            left: 9,
-            top: 7,
-            child: Text(
-              hasAudition
-                  ? (to - from >= 0.95
-                      ? '试听 全曲'
-                      : aStart < 1.0
-                          ? '试听 开头'
-                          : '试听 ${fmtDur(aStart)} 起')
-                  : 'AUDIO · ${item.ext.toUpperCase()}',
-              style: const TextStyle(fontSize: 8, color: Color(0x80FFFFFF), letterSpacing: 0.8),
-            ),
-          ),
-          if (item.duration != null && item.duration! > 0)
+          if (showTitle && item.duration != null && item.duration! > 0)
             Positioned(
-              right: 8,
+              right: 9,
               bottom: 8,
-              child: _pill(fmtDur(item.duration!), const Color(0xB30A0C0F)),
+              child: Text(
+                fmtDur(item.duration!),
+                style: const TextStyle(
+                  fontSize: 10,
+                  height: 1.2,
+                  color: Color(0xD9FFFFFF),
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          if (showTitle)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(10, 30, 46, 9),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x00000000), Color(0xBB000000)],
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _audioTitle(item),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Color(0xF2FFFFFF)),
+                      ),
+                      if (_audioSub(item) != null)
+                        Text(
+                          _audioSub(item)!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 8.5, height: 1.35, color: Color(0x99FFFFFF)),
+                        ),
+                      if (auditionText != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            auditionText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 8.5,
+                              height: 1.3,
+                              letterSpacing: 0.3,
+                              color: Pal.accent.withValues(alpha: 0.9),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             ),
         ],
       ),

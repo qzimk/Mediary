@@ -155,7 +155,9 @@ class _MediaCardState extends State<MediaCard> {
                         ),
                       ),
 
-                    if (item.duration != null && item.duration! > 0)
+                    // 时长胶囊只给视频/动图这类「画面里看不出来」的东西。音频卡把时长
+                    // 写在自己的版式里（宽条右上、方图右下），再压一颗就重复了。
+                    if (item.kind != MediaKind.audio && item.duration != null && item.duration! > 0)
                       Positioned(
                         right: 8,
                         bottom: 8,
@@ -181,7 +183,12 @@ class _MediaCardState extends State<MediaCard> {
                     // 叹号不做绝对定位：它属于信息行的行首，随名字一起
                     // 淡入上浮，所以文字块不必为它整体缩进。
 
-                    Positioned.fill(
+                    // 音频卡的文字整层跳过：标题 / 艺人·专辑 / 时长都由
+                    // ContentThumb 的音频版式自己写（宽条写右侧、方图写底部、
+                    // 波形卡写渐变底）。再叠一层「文件名 + 音频 · 1.09 MB」
+                    // 就是同一张卡上两套字，行式瀑布流里会直接压住波形。
+                    if (item.kind != MediaKind.audio)
+                      Positioned.fill(
                       child: AnimatedOpacity(
                         duration: Motion.hoverIn,
                         // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览

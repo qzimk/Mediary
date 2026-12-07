@@ -225,6 +225,12 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           if (d != null) lib.setDensity(d);
         } else if (line.startsWith('colrows=')) {
           lib.setCollectionRows(line.substring(8).trim() == '1');
+        } else if (line.startsWith('home=')) {
+          // 首页三档：modules / grid / list。首页不靠鼠标注入验收。
+          lib.setHomeView(line.substring(5).trim());
+        } else if (line.startsWith('htype=')) {
+          // 首页类型胶囊：all / image / video / audio / doc。
+          lib.setHomeFilter(line.substring(6).trim());
         } else if (line.startsWith('view=')) {
           final v = line.substring(5).trim();
           for (final candidate in LibraryView.values) {

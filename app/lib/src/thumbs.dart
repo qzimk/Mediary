@@ -786,6 +786,31 @@ class ThumbEngine {
     return ThumbResult(aspect: 1.0, duration: duration, color: _hueColor(item));
   }
 
+  /// 专辑封面：**不走缩略图队列**。
+  ///
+  /// 音频卡的位图缩略图是「波形」，本来就不需要解帧；封面是额外一趟网络 +
+  /// 磁盘读取（服务端按需解 ID3/FLAC/MP4 的图，结果落盘）。挂在缩略图调度
+  /// 里等于让它跟几百张图片抢队，经常排不到——实测卡片一直停在无封面形态。
+  /// 所以改成卡片自己要对一次：一次请求定生死（有/没有），失败则允许下次再问。
+  Future<void> ensureCover(MediaItem item) async {
+    if (item.kind != MediaKind.audio) return;
+    if (item.coverTried || item.coverBytes != null) return;
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return;
+    // 先占位防并发重入：同一张卡可能在同一帧被要求两次。
+    item.coverTried = true;
+    try {
+      final r = await LocalService.coverOf(path);
+      if (r.settled) {
+        item.coverBytes = r.bytes;
+      } else {
+        item.coverTried = false; // 没问到 ≠ 没有
+      }
+    } catch (_) {
+      item.coverTried = false;
+    }
+  }
+
   /// 把包络交给试听算法选出最能代表这个文件的片段。
   ///
   /// 波形来源：索引 v7 的 32 段包络（`item.audio?.bars`）优先；否则由平台后端

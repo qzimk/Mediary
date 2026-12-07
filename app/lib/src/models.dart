@@ -234,6 +234,16 @@ class MediaItem {
   /// well-lit"). Internal only, not surfaced in the UI.
   String? coverNote;
 
+  /// 音频内嵌封面（专辑图）。索引里没有图——封面是二进制，塞进索引会把
+  /// 20 万条的缓存撑成几百 MB；这里由缩略图管线按需向本机服务取一次。
+  Uint8List? coverBytes;
+
+  /// 已经问过服务端「有没有封面」。没有也是结论，不能每次滚动都再问一遍。
+  bool coverTried = false;
+
+  /// 有没有值都能直接画：波形卡（无封面）/ 封面卡（有封面）。
+  bool get hasCover => coverBytes != null && coverBytes!.isNotEmpty;
+
   /// Real amplitude envelope (0..1) decoded from the audio itself. Replaces
   /// the old name-hash pseudo-waveform.
   List<double>? peaks;

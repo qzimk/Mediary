@@ -143,6 +143,27 @@ class LocalService {
     return result.body;
   }
 
+  /// 音频内嵌封面（专辑图）。服务端从 ID3 / FLAC PICTURE / MP4 covr 里取，
+  /// 取不到回 204——**「没有封面」和「取失败」要分开**，前者不该反复重试。
+  static Future<Uint8List?> coverBytes(String absPath) async {
+    final r = await coverOf(absPath);
+    return r.bytes;
+  }
+
+  /// 取专辑封面，并把「确实没有封面」和「这次没问到」分开：
+  /// 前者是结论（settled=true, bytes=null），调用方可以永久记住；
+  /// 后者（服务还没起来 / 连接断了）不能当成结论，否则一次抖动就把这张
+  /// 卡的封面永久判死，之后再也不问。
+  static Future<({bool settled, Uint8List? bytes})> coverOf(String absPath) async {
+    if (!await probe()) return (settled: false, bytes: null);
+    final result = await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}');
+    if (result == null) return (settled: false, bytes: null);
+    if (result.status == 200) return (settled: true, bytes: result.bytes);
+    // 204 = 服务端确认这个文件里没有可取的图，是最终答案。
+    if (result.status == 204) return (settled: true, bytes: null);
+    return (settled: false, bytes: null);
+  }
+
   static Future<String?> _getText(String url, {Duration? timeout}) async {
     final result = await httpText(url, timeout: timeout);
     if (result == null || result.status != 200) return null;
