@@ -71,7 +71,9 @@ class EmptyLibrary extends StatelessWidget {
                 gradient: const LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [Color(0xFF1B2029), Color(0xFF101318)],
+                  // 冷蓝（0xFF1B2029 → 0xFF101318）改回中性两档：
+                  // 空态圆盘是整页最大的面，一带蓝整屏都跟着偏色。
+                  colors: [Pal.bg3, Pal.bg1],
                 ),
                 boxShadow: const [
                   BoxShadow(

@@ -17,6 +17,10 @@ class Shell extends StatefulWidget {
   /// 全量回归用：展开侧栏（默认是窄图标条，截图看不到「设备」区的盘符文字）。
   static void Function()? debugExpandSidebar;
 
+  /// 全量回归用：折回窄图标条。展开是默认态，没有这条就没法把「56 宽的
+  /// 图标条 + 选中左缘那一条」也拍进报告。
+  static void Function()? debugCollapseSidebar;
+
   /// 全量回归用：关掉预览（预览是模态层，不关掉后面的 page= 切页看不到）。
   static void Function()? debugClosePreview;
 
@@ -34,7 +38,10 @@ class _ShellState extends State<Shell> {
   bool _showInspector = false;
   /// 面板宽度：固定，不跟窗口做比例，图库那一侧自己会重排。
   static const double _inspectorW = 312;
-  /// 侧栏双形态：展开（236）/ 折叠（64，只剩图标）。
+  /// 侧栏双形态：展开（236）/ 折叠（56，只剩图标）。
+  ///
+  /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
+  /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
   /// 预览的开关与翻页只改这个 notifier。
   ///
@@ -88,6 +95,10 @@ class _ShellState extends State<Shell> {
       Shell.debugExpandSidebar = () {
         if (_sidebarCollapsed) setState(() => _sidebarCollapsed = false);
         traceLog('DBG sidebar expanded');
+      };
+      Shell.debugCollapseSidebar = () {
+        if (!_sidebarCollapsed) setState(() => _sidebarCollapsed = true);
+        traceLog('DBG sidebar collapsed');
       };
       Shell.debugClosePreview = () {
         _closePreview();
@@ -297,7 +308,7 @@ class _ShellState extends State<Shell> {
                   AnimatedContainer(
                     duration: Motion.layout,
                     curve: Motion.standard,
-                    width: _sidebarCollapsed ? 60 : 236,
+                    width: _sidebarCollapsed ? 56 : 236,
                     child: Sidebar(
                       lib: lib,
                       collapsed: _sidebarCollapsed,

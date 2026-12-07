@@ -641,7 +641,8 @@ class _PlainCard extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(Radii.card),
       child: DecoratedBox(
-        decoration: const BoxDecoration(color: Color(0xFF171B21)),
+        // 0xFF171B21 是换 zinc 前的冷蓝底，音频/文档占位块会在一墙中性灰里泛蓝。
+        decoration: const BoxDecoration(color: Pal.bg2),
         child: art == null ? const SizedBox.expand() : SizedBox.expand(child: art),
       ),
     );

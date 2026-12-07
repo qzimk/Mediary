@@ -53,10 +53,10 @@ class Toolbar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Tx.body.copyWith(
-                          fontSize: 14,
+                          fontSize: 15,
                           fontWeight: FontWeight.w600,
-                          color: Pal.text2,
-                          letterSpacing: 0.1)),
+                          color: Pal.text,
+                          letterSpacing: -0.1)),
                 ),
                 const SizedBox(width: 8),
                 if (!tight)
@@ -64,7 +64,7 @@ class Toolbar extends StatelessWidget {
                     lib.viewLoading
                         ? '${lib.viewScanned}/${lib.viewSourceTotal} · ${lib.viewMatched}'
                         : '${lib.filteredTotal} 个文件',
-                    style: Tx.faint.copyWith(fontSize: 10.5),
+                    style: Tx.num.copyWith(fontSize: 12, color: Pal.text3),
                   ),
               ],
             ),
@@ -236,12 +236,14 @@ class Toolbar extends StatelessWidget {
           const SizedBox(width: 8),
           ],
           Container(
-            height: 32,
-            padding: const EdgeInsets.all(2),
+            height: 34,
+            padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
               // 分段控件给一条「浅槽」，靠槽比底纸亮一点点把六个图标收在一起；
               // 不画外框，避免又回到「每个控件一个盒子」。
-              color: const Color(0x0DFFFFFF),
+              // 32/2 → 34/3（照 Figma 的 .view-switcher：32 高的钮装在 36 的槽里），
+              // 槽边留出 3px，钮的圆角才不被槽吃掉。
+              color: Pal.bg1,
               borderRadius: BorderRadius.circular(Radii.field),
             ),
             child: Row(
@@ -276,10 +278,12 @@ class Toolbar extends StatelessWidget {
 
 MenuStyle menuStyle() {
   return const MenuStyle(
-    backgroundColor: WidgetStatePropertyAll(Color(0xFF14181E)),
+    // 浮层用 bg3（#212124）这一档中性面。原来 0xFF14181E 是换 zinc 之前
+    // 那套冷蓝的残渣：菜单比底纸偏蓝，和刚统一的中性灰放一起就显脏。
+    backgroundColor: WidgetStatePropertyAll(Pal.bg3),
     elevation: WidgetStatePropertyAll(24),
     shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-    padding: WidgetStatePropertyAll(EdgeInsets.all(6)),
+    padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
   );
 }
 
@@ -321,12 +325,12 @@ class _ViewButtonState extends State<_ViewButton> {
             child: AnimatedContainer(
               duration: Motion.hoverOut,
               width: 28,
-              height: 26,
+              height: 28,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 // 段内按钮：选中是实心浅面，悬停是更淡的一层，静止透明。
                 color: widget.active
-                    ? Pal.bg4
+                    ? Pal.bg3
                     : (_hover ? const Color(0x0FFFFFFF) : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control - 2),
               ),

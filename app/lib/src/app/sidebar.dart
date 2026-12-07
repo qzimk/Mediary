@@ -88,9 +88,9 @@ class Sidebar extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(9, 6, 9, 6),
-                child: Text('媒体库', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
+                child: Text('媒体库', style: _sectionStyle()),
               ),
               for (final page in kPages)
                 _NavItem(
@@ -113,7 +113,7 @@ class Sidebar extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
                 child: Row(
                   children: [
-                    const Text('设备', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    Text('设备', style: _sectionStyle()),
                     const Spacer(),
                   ],
                 ),
@@ -134,9 +134,9 @@ class Sidebar extends StatelessWidget {
                   child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10.5, color: Pal.text4, height: 1.7)),
                 ),
               const SizedBox(height: 14),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(9, 6, 9, 6),
-                child: Text('分类', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
+                child: Text('分类', style: _sectionStyle()),
               ),
               for (final page in kCenterPages)
                 _NavItem(
@@ -153,7 +153,7 @@ class Sidebar extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
                 child: Row(
                   children: [
-                    const Text('集合', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    Text('集合', style: _sectionStyle()),
                     const Spacer(),
                     SoftIconButton(
                       icon: Icons.tune,
@@ -207,7 +207,7 @@ class Sidebar extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(9, 6, 2, 6),
                 child: Row(
                   children: [
-                    const Text('文件夹', style: TextStyle(fontSize: 9.5, letterSpacing: 2, color: Pal.text4)),
+                    Text('文件夹', style: _sectionStyle()),
                     const Spacer(),
                     SoftIconButton(icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹'),
                   ],
@@ -382,6 +382,15 @@ class Sidebar extends StatelessWidget {
   }
 }
 
+/// 分组标签的字体：12/500、灰、无字距。
+///
+/// 原来是 9.5px + 2 字距。字距那套是英文 eyebrow 的做法（大写小字 + letter-spacing
+/// 撑开）；中文没有大写，撑开只会让「分类」两个字彼此不挨着，看起来像散落的
+/// 标签——正是「AI 生成的界面」最好认的一处排版。Figma 的 section-name 是
+/// 12px medium，读起来是目录项，不是装饰。
+TextStyle _sectionStyle() =>
+    const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
+
 class _GapRule extends StatelessWidget {
   const _GapRule();
 
@@ -421,20 +430,44 @@ class _NavIconState extends State<_NavIcon> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            height: 40,
-            margin: const EdgeInsets.symmetric(vertical: 1, horizontal: 6),
-            decoration: BoxDecoration(
-              // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
-              // 图标从灰转白。颜色只有明度，没有色相。
-              color: active
-                  ? const Color(0x14FFFFFF)
-                  : (_hover ? const Color(0x0AFFFFFF) : Colors.transparent),
-              borderRadius: BorderRadius.circular(Radii.control),
+          // 40 → 32，并加一条左缘 2×14 的竖条（照 Figma 的 .nav-link.is-active::before）。
+          // 之前选中只靠一块 0x14FFFFFF 的面：在 56 宽的窄条里，那块面和 hover 面
+          // 几乎分不出来；一条贴着栏左沿的白条，扫一眼就知道「现在在哪」。
+          child: SizedBox(
+            height: 34,
+            child: Row(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: 2,
+                  height: active ? 14 : 0,
+                  margin: const EdgeInsets.only(left: 5, right: 1),
+                  decoration: BoxDecoration(
+                    color: Pal.text,
+                    borderRadius: BorderRadius.circular(Radii.pill),
+                  ),
+                ),
+                Expanded(
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
+                        // 图标从灰转白。颜色只有明度，没有色相。
+                        color: active
+                            ? Pal.bg3
+                            : (_hover ? const Color(0x0AFFFFFF) : Colors.transparent),
+                        borderRadius: BorderRadius.circular(Radii.control),
+                      ),
+                      child: Icon(widget.icon,
+                          size: 17, color: active ? Pal.text : Pal.text3),
+                    ),
+                  ),
+                ),
+              ],
             ),
-            child: Icon(widget.icon,
-                size: 19, color: active ? Pal.text : Pal.text3),
           ),
         ),
       ),

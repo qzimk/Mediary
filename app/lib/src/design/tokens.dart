@@ -43,10 +43,14 @@ class Radii {
   static const double cardInner = 6;
   /// 大面板（信息面板、设置分区、浮层菜单）：比卡片明显大
   static const double panel = 12;
-  /// 可点的小方块：工具按钮、图标按钮
-  static const double control = 6;
-  /// 输入框 / 搜索框：和卡片同一量级，因为它承载文字
-  static const double field = 8;
+  /// 可点的小方块：工具按钮、图标按钮。
+  ///
+  /// 6 → 7（2026-12-07，照 Figma 的 `--radius-control`）：卡片 6、控件 7、
+  /// 面板 12 是三个不同量级。之前控件和卡片同为 6，一屏里就只剩「卡片圆角」
+  /// 和「胶囊」两种，按钮被读成卡片的碎片，而不是压在卡片上的钮。
+  static const double control = 7;
+  /// 输入框 / 搜索框：和控件同档，因为它承载文字
+  static const double field = 7;
   /// 压在画面上的文字标签：胶囊（取足够大的值，视觉上等于全圆角）
   static const double pill = 999;
   /// 浮层 / 菜单 / 面板

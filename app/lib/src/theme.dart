@@ -37,7 +37,7 @@ class Tx {
   static const body2 = TextStyle(fontFamily: family, fontSize: 12.5, color: Pal.text2, height: 1.5);
   static const dim = TextStyle(fontFamily: family, fontSize: 11.5, color: Pal.text3, height: 1.5);
   static const faint = TextStyle(fontFamily: family, fontSize: 10.5, color: Pal.text4, height: 1.4);
-  static const label = TextStyle(fontFamily: family, fontSize: 9.5, color: Pal.text4, letterSpacing: 1.4, height: 1.4);
+  static const label = TextStyle(fontFamily: family, fontSize: 11, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
   static const mono = TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', height: 1.6);
 
   /// 数字专用：等宽字形（tabular figures）。
@@ -76,7 +76,9 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
     dividerColor: Pal.line,
     textTheme: textTheme,
     tooltipTheme: TooltipThemeData(
-      decoration: const BoxDecoration(color: Color(0xFF20252E), borderRadius: BorderRadius.all(Radius.circular(8))),
+      // 浮层统一用 bg3（#212124）这一档中性面。原来这里是 0xFF20252E：
+      // 12-05 换 zinc 时漏掉的一处冷蓝，和旁边菜单的 0xFF14181E 是一个病。
+      decoration: const BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
       textStyle: const TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
     ),
