@@ -112,9 +112,11 @@ class _MonthBlock extends StatelessWidget {
                                   EdgeInsets.only(right: col == 6 ? 0 : gap),
                               child: SizedBox(
                                 width: cell,
-                                // 84 → 108：格子里要放下 32px 的缩略图行，
-                                // 84 高会把日期行和缩略图挤在一起。
-                                height: 108,
+                                // 84 → 108 → 144：日历的用处是「扫一眼定位素材」。
+                                // 108 高时日期行下面只剩 81px，三图拼法里右侧两张
+                                // 只有 66×39，2K 屏上仍认不出是什么。格子加高，
+                                // 日期行之外全留给图，1 张大图能到 ~99×120。
+                                height: 144,
                                 child: inMonth
                                     ? _cell(date!, items, now)
                                     : const SizedBox.shrink(),
@@ -143,7 +145,7 @@ class _MonthBlock extends StatelessWidget {
       child: MouseRegion(
         cursor: n == 0 ? SystemMouseCursors.basic : SystemMouseCursors.click,
         child: Container(
-          padding: const EdgeInsets.fromLTRB(6, 4, 6, 5),
+          padding: const EdgeInsets.fromLTRB(4, 3, 4, 4),
           decoration: BoxDecoration(
             color: isToday
                 ? Pal.accentSoft
@@ -154,24 +156,31 @@ class _MonthBlock extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Text(
-                    '${date.day}',
-                    style: TextStyle(
-                      fontFamily: Tx.family,
-                      fontSize: 11.5,
-                      fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
-                      color: isToday
-                          ? Pal.accent2
-                          : (n > 0 ? Pal.text2 : Pal.text4),
+              // 日期行压到固定 15px（字号 11、行高 1.0）：这行是格子里唯一的
+              // 文字，多占 1px 就是白扔 7 列 × 6 行的面积。
+              SizedBox(
+                height: 15,
+                child: Row(
+                  children: [
+                    Text(
+                      '${date.day}',
+                      style: TextStyle(
+                        fontFamily: Tx.family,
+                        fontSize: 11,
+                        height: 1.0,
+                        fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
+                        color: isToday
+                            ? Pal.accent2
+                            : (n > 0 ? Pal.text2 : Pal.text4),
+                      ),
                     ),
-                  ),
-                  const Spacer(),
-                  if (n > 0) Text('$n', style: Tx.faint),
-                ],
+                    const Spacer(),
+                    if (n > 0)
+                      Text('$n', style: Tx.faint.copyWith(height: 1.0)),
+                  ],
+                ),
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               // 日期行以外的整块地方全给预览图：32px 的小方块在 2K 屏上只够
               // 看出「有个颜色」，认不出是哪张图。日历的用处是「扫一眼定位素材」，
               // 那就让图占满，1 张铺满、2 张对半、3 张以上左大右二。
@@ -196,7 +205,7 @@ class _MonthBlock extends StatelessWidget {
       return Row(
         children: [
           Expanded(child: _round(one(preview[0]))),
-          const SizedBox(width: 3),
+          const SizedBox(width: 2),
           Expanded(child: _round(one(preview[1]))),
         ],
       );
@@ -204,13 +213,13 @@ class _MonthBlock extends StatelessWidget {
     return Row(
       children: [
         Expanded(flex: 3, child: _round(one(preview[0]))),
-        const SizedBox(width: 3),
+        const SizedBox(width: 2),
         Expanded(
           flex: 2,
           child: Column(
             children: [
               Expanded(child: _round(one(preview[1]))),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Expanded(child: _round(one(preview[2]))),
             ],
           ),
