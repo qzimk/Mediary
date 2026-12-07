@@ -47,37 +47,41 @@ class Sidebar extends StatelessWidget {
   Widget _expandedBody(Map<String, int> counts, List<CollectionView> pinnedCollections) {
     return Column(
       children: [
+        // 标题区只留字标 + 一句中文说明。
+        // 原来这里是「渐变圆角方块 + 描白字母 M + 全大写英文标语 ONE LIBRARY ·
+        // EVERY FORMAT + 1.4 字距」——那套东西是生成式落地页的品牌位，放在一个
+        // 本机素材工具上很假：渐变没有任何信息，全大写标语既不中文也不像产品名。
+        // 侧栏这一列本来就该安静（对比折叠态：一枚白 M，无底无框），字标自己
+        // 站得住；高度 12+34+10=56，与顶栏同高，展开/折叠时导航不跳。
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 20, 10, 14),
-          child: Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(Radii.control + 2),
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFF33291B), Color(0xFF171B21)],
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 10),
+          child: SizedBox(
+            height: 34,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Mediary',
+                          style: TextStyle(
+                              fontSize: 14.5,
+                              height: 1.1,
+                              fontWeight: FontWeight.w600,
+                              color: Pal.text,
+                              letterSpacing: 0.2)),
+                      const SizedBox(height: 3),
+                      Text('本地媒体库',
+                          style: TextStyle(
+                              fontSize: 9.5, height: 1.1, color: Pal.text4)),
+                    ],
                   ),
                 ),
-                alignment: Alignment.center,
-                child: const Text('M', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Pal.accent)),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('Mediary', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: 0.2)),
-                    Text('ONE LIBRARY · EVERY FORMAT', style: Tx.faint.copyWith(fontSize: 8, letterSpacing: 1.4)),
-                  ],
-                ),
-              ),
-              if (onToggleCollapsed != null)
-                SoftIconButton(icon: Icons.chevron_left, size: 24, tooltip: '折叠侧栏', onTap: onToggleCollapsed!),
-            ],
+                if (onToggleCollapsed != null)
+                  SoftIconButton(icon: Icons.chevron_left, size: 24, tooltip: '折叠侧栏', onTap: onToggleCollapsed!),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -290,7 +294,7 @@ class Sidebar extends StatelessWidget {
     return Column(
       children: [
         SizedBox(
-          height: 62,
+          height: 56,
           child: Center(
             child: Tooltip(
               message: '展开侧栏',
