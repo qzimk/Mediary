@@ -17,6 +17,7 @@ import '../design/tokens.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import '../plat/trace.dart';
+import 'thumb_pace.dart';
 
 /// 回归脚本用的滚动手柄：由当前挂载的 [ScrollMemory] 注册。
 void Function(double dy)? debugScrollJump;
@@ -97,6 +98,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     _slot = widget.lib.scrollKey;
     _restore = widget.lib.scrollOffsetOf(_slot);
     _restoring = _restore > 0;
+    // 冷启动就落在深位置：先压住出图节奏，别让第一屏几十张卡同时上传纹理。
+    if (_restore > 2400) ThumbPace.slow(const Duration(milliseconds: 1400));
     _resetTick = widget.lib.scrollResetTick;
     _controller = ScrollController(initialScrollOffset: _restore);
     _controller.addListener(_onScroll);
@@ -392,6 +395,9 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       // 刚跳完的一瞬间布局还会夹一次位置，别把夹过的值当作用户选择记下来。
       _ignoreWritesUntil =
           DateTime.now().add(const Duration(milliseconds: 600));
+      // 落到深位置之后那一屏是「整屏同时要图」。这一刻最容易把纹理上传
+      // 挤成尖峰（驱动崩溃就是这条路径），所以先进入慢出图窗口。
+      if (target > 2400) ThumbPace.slow(const Duration(milliseconds: 900));
       if (traceEnabled) traceLog('RESTORE done tries=$tries target=$target');
     }
 
@@ -896,7 +902,7 @@ class _BatchNoticeState extends State<BatchNotice> {
                 Text(
                   '正在载入下一批 · 已显示 $_shown / $_total',
                   style: const TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     height: 1.2,
                     color: Color(0xFFDDE3EC),
                     fontWeight: FontWeight.w500,

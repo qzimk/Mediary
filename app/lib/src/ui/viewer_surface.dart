@@ -255,7 +255,7 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
           ),
           child: Text(
             '$pct%',
-            style: const TextStyle(fontSize: 11, color: Color(0xE6FFFFFF), fontFeatures: [FontFeature.tabularFigures()]),
+            style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF), fontFeatures: [FontFeature.tabularFigures()]),
           ),
         ),
       ],
@@ -284,7 +284,7 @@ class _VChip extends StatelessWidget {
         ),
         child: Text(
           label,
-          style: TextStyle(fontSize: 11, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
+          style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
         ),
       ),
     );

@@ -128,7 +128,7 @@ class _TimelineViewState extends State<TimelineView> {
           label,
           style: TextStyle(
             fontFamily: Tx.family,
-            fontSize: 11.5,
+            fontSize: 12,
             color: active ? Pal.accent2 : Pal.text3,
             fontWeight: active ? FontWeight.w600 : FontWeight.w400,
           ),
@@ -186,7 +186,7 @@ class _TimelineViewState extends State<TimelineView> {
                 Text('${day.year} 年 ${day.month} 月 ${day.day} 日', style: Tx.h2),
                 const SizedBox(width: 10),
                 Text('${_weekdayName(day.weekday)} · ${list.length} 个文件',
-                    style: Tx.faint.copyWith(fontSize: 11)),
+                    style: Tx.faint.copyWith(fontSize: 12)),
               ],
             ),
           );

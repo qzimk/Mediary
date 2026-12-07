@@ -2,31 +2,30 @@ import 'package:flutter/material.dart';
 import 'design/tokens.dart';
 
 class Pal {
-  // 2026-12-05 · 抄 Pixtale：整套换成中性 zinc，去掉原来的冷蓝偏色与暖琥珀。
-  // 图像墙的底必须是真中性——偏一点蓝，所有白色留白就跟着发蓝；偏一点暖，
-  // 白底截图会显得发黄。中性底才能让照片自己的颜色说话。
-  static const Color bg = Color(0xFF09090B);
-  static const Color bg1 = Color(0xFF101012);
-  static const Color bg2 = Color(0xFF17171A);
-  static const Color bg3 = Color(0xFF212124);
-  static const Color bg4 = Color(0xFF2B2B2F);
+  // 2026-12-07 · 数值全部对齐 Figma 参考工程的 `:root`（zinc 系）。
+  // 以前这里是「接近 zinc 的一手调色」：bg1 偏 1 个色阶、text 是 #FAFAFA
+  // 而不是 #F4F4F5、muted 是 #7A7A83 而不是 #71717A。单看一张截图看不出，
+  // 但在同一套 token 里混两种近似值，等于每个组件都在自己决定"灰到哪算灰"。
+  static const Color bg = Color(0xFF09090B); // canvas
+  static const Color bg1 = Color(0xFF111113); // surface-1
+  static const Color bg2 = Color(0xFF18181B); // surface-2
+  static const Color bg3 = Color(0xFF212124); // surface-3
+  static const Color bg4 = Color(0xFF27272A); // surface-hover
   static const Color line = Color(0x12FFFFFF);
   static const Color lineStrong = Color(0x22FFFFFF);
-  static const Color text = Color(0xFFFAFAFA);
+  static const Color text = Color(0xFFF4F4F5);
   static const Color text2 = Color(0xFFA1A1AA);
-  static const Color text3 = Color(0xFF7A7A83);
-  static const Color text4 = Color(0xFF55555C);
-  // 强调色也中性化：Pixtale 全靠明度分层，不靠色相。要表达「这是重点」
-  // 就用更亮的白，而不是另一种颜色。
-  static const Color accent = Color(0xFFFAFAFA);
+  static const Color text3 = Color(0xFF71717A);
+  static const Color text4 = Color(0xFF52525B);
+  // 强调色也中性化：全靠明度分层，不靠色相。要表达「这是重点」就用更亮的白。
+  static const Color accent = Color(0xFFFAFAFA); // focus
   static const Color accent2 = Color(0xFFFFFFFF);
   static const Color accentSoft = Color(0x14FFFFFF);
   static const Color accentLine = Color(0x38FFFFFF);
-  // 收藏是唯一允许有彩色的地方（Pixtale 的心是粉色），因为它表达的是
-  // 用户自己的态度，不是界面的品牌色。
-  static const Color heart = Color(0xFFF472B6);
-  static const Color green = Color(0xFF8FD9A8);
-  static const Color danger = Color(0xFFE0695F);
+  // 收藏是唯一允许有彩色的地方（心是粉的），因为它表达的是用户自己的态度。
+  static const Color heart = Color(0xFFF472B6); // favorite
+  static const Color green = Color(0xFF84A98C); // ready
+  static const Color danger = Color(0xFFEF4444);
 
   /// 纸张：文档预览的底色。它是整个深色界面里唯一「亮面」，
   /// 靠这一块白纸把 A4 一类的东西跟照片区分开（Figma 的 .doc-preview）。
@@ -101,17 +100,23 @@ class FontStack {
 
 class Tx {
   static const String family = FontStack.primary;
-  static const h1 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 19, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.3, height: 1.2);
+
+  // 字阶照 Figma 的 `--text-*`：10 / 12 / 13 / 15 / 18 / 24，只有这六档。
+  //
+  // 以前这里是 19 / 12.5 / 11.5 / 10.5 / 11 ——半像素的字号在单张卡上看不出，
+  // 但它让"标题比正文大多少"变成一堆 0.5 的碎差，层级全靠颜色在撑。现在每一档
+  // 都能对上稿子里的一个 token：xs=10 sm=12 base=13 md=15 lg=18 xl=24。
+  static const h1 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
   static const h2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
   /// 首页 / 页面级大标题（Figma 的 24px 那一档）
   static const display = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 24, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.4, height: 1.15);
   /// 区块标题（Figma 的 18px 那一档）
   static const h3 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
   static const body = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 13, color: Pal.text, height: 1.5);
-  static const body2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12.5, color: Pal.text2, height: 1.5);
-  static const dim = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 11.5, color: Pal.text3, height: 1.5);
-  static const faint = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10.5, color: Pal.text4, height: 1.4);
-  static const label = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 11, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
+  static const body2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text2, height: 1.5);
+  static const dim = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text3, height: 1.5);
+  static const faint = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10, color: Pal.text4, height: 1.4);
+  static const label = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
   /// 分组标签 / 目录项（Figma .section-name：12 / 500，无大写无字距）
   static const section = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text2, height: 1.2);
   static const mono = TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', fontFamilyFallback: FontStack.fallback, height: 1.6);
@@ -122,7 +127,7 @@ class Tx {
   static const num = TextStyle(
     fontFamily: family,
     fontFamilyFallback: FontStack.fallback,
-    fontSize: 11.5,
+    fontSize: 12,
     color: Pal.text2,
     height: 1.4,
     fontFeatures: [FontFeature.tabularFigures()],

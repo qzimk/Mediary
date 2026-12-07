@@ -13,7 +13,12 @@ import 'package:flutter/material.dart';
 /// 这里补它没覆盖的三类。
 /// ------------------------------------------------------------
 
-/// 间距标尺：4 的倍数，只有这几档。
+/// 间距标尺：直接照 Figma 参考工程的 `--space-*`。
+///
+/// 4 / 8 / 12 / 16 / 20 / 24 / 32 / 40 / 48 / 64 —— 这不是"随手取的整数"，
+/// 而是那条稿子从 4 起步、以 4 递增的完整梯子。以前这里缺 20 与 40/48/64，
+/// 结果缺档的地方就被 18、22、44 这样的手写值填上了：单看一处没错，一屏
+/// 铺开就是"每条边都不一样"。
 class Insets {
   const Insets._();
   static const double xxs = 2;
@@ -21,14 +26,17 @@ class Insets {
   static const double sm = 8;
   static const double md = 12;
   static const double lg = 16;
-  static const double xl = 24;
-  static const double xxl = 32;
+  static const double xl = 20;
+  static const double x2l = 24;
+  static const double x3l = 32;
+  static const double x4l = 40;
+  static const double x5l = 48;
+  static const double x6l = 64;
 
-  /// 页面左右留白。22 是「内容区自己的一圈呼吸」，比卡片内距大一档，
-  /// 但不至于像 24 那样把一屏的卡片挤掉一列。
-  static const double gutter = 22;
+  /// 页面左右留白：Figma 的内容区是 24，卡片网格也算在里边。
+  static const double gutter = x2l;
   /// 页面底部的余白：比顶部的密，内容才不会「悬在半空」。
-  static const double gutterBottom = 44;
+  static const double gutterBottom = x5l;
 }
 
 /// 行高节奏（照 Figma 的 .section-label / .document-row / .collection-row）。
@@ -66,12 +74,16 @@ class Rows {
 class Radii {
   const Radii._();
 
-  /// 卡片（网格 / 列表行 / 集合封面）：中号，贴着图片走
+  /// 卡片（网格 / 列表行 / 集合封面）：中号，贴着图片走（Figma `--radius-media`）
   static const double card = 6;
+  /// 媒体区：Figma 里叫 `media`，与卡片同值
+  static const double media = 6;
   /// 卡片内的媒体区：与外框同值，靠 ClipRRect 直接裁画面，不再内缩 1px
   static const double cardInner = 6;
-  /// 大面板（信息面板、设置分区、浮层菜单）：比卡片明显大
+  /// 大面板（信息面板、设置分区、浮层菜单）：比卡片明显大（Figma `--radius-menu`）
   static const double panel = 12;
+  /// 菜单 / 浮层：Figma `--radius-menu`
+  static const double menu = 12;
   /// 可点的小方块：工具按钮、图标按钮。
   ///
   /// 6 → 7（2026-12-07，照 Figma 的 `--radius-control`）：卡片 6、控件 7、
@@ -127,21 +139,21 @@ class Strokes {
 class Motion {
   const Motion._();
 
-  /// 悬停进：快，因为鼠标掠过是高频动作
-  static const Duration hoverIn = Duration(milliseconds: 150);
-  /// 悬停出：比进更短，避免阴影拖尾
+  /// 悬停进：快，因为鼠标掠过是高频动作（Figma `--transition-fast: 120ms`）
+  static const Duration hoverIn = Duration(milliseconds: 120);
+  /// 悬停出：同一档，避免阴影拖尾
   static const Duration hoverOut = Duration(milliseconds: 110);
   /// 覆盖层（名字层、角标、选中圈）淡入淡出
-  static const Duration overlay = Duration(milliseconds: 180);
-  /// 新批次入场：一次 240ms 就够，再长会觉得列表在拖
-  static const Duration reveal = Duration(milliseconds: 240);
-  /// 错峰步长：同一帧里不要所有卡一起动。
+  static const Duration overlay = Duration(milliseconds: 120);
+  /// 新批次入场：Figma `--motion-enter: 220ms`
+  static const Duration reveal = Duration(milliseconds: 220);
+  /// 错峰步长：Figma `--motion-stagger: 34ms`
   ///
-  /// 12-07 改口径：只给**前 4 个**做错峰（Figma 的 `stagger 34ms` + 只错首屏）。
+  /// 12-07 改口径：只给**前 4 个**做错峰（Figma 的 stagger 34ms + 只错首屏）。
   /// 之前是「seed % 5 × 16」，看起来是封顶的，其实是按哈希随机挑 0–4 档，
   /// 长列表里每一屏都在重播这套梯子，最后一张永远晚 64ms 落位；
   /// 改成「按下标错峰、超过第 4 个不再等」之后，列表尾部是齐的。
-  static const Duration stagger = Duration(milliseconds: 28);
+  static const Duration stagger = Duration(milliseconds: 34);
   /// 参与错峰的最大个数。
   static const int staggerMax = 4;
   /// 一批新内容被视为「刚落地」的时间窗
@@ -149,12 +161,12 @@ class Motion {
   /// Tooltip 延迟
   static const Duration hint = Duration(milliseconds: 420);
 
-  /// 轻反馈：按钮按下、chip 切换（够快才像"手感"）
-  static const Duration tap = Duration(milliseconds: 90);
-  /// 结构变化：侧栏折叠、栅格列数变化
-  static const Duration layout = Duration(milliseconds: 220);
-  /// 大面积覆盖层：全屏预览、抽屉
-  static const Duration sheet = Duration(milliseconds: 200);
+  /// 轻反馈：按钮按下、chip 切换（Figma `--transition-menu: 70ms`）
+  static const Duration tap = Duration(milliseconds: 70);
+  /// 结构变化：侧栏折叠、栅格列数变化（Figma `--transition-layout: 210ms`）
+  static const Duration layout = Duration(milliseconds: 210);
+  /// 大面积覆盖层：全屏预览、抽屉（Figma `--transition-preview: 260ms`）
+  static const Duration sheet = Duration(milliseconds: 260);
 
   static const Curve enter = Curves.easeOutCubic;
   static const Curve leave = Curves.easeOut;

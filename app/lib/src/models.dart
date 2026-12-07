@@ -271,6 +271,48 @@ late final String ext = extOf(name);
   /// without changing the stable identity used by selections and collections.
   String get cacheKey => '$id#$revision';
 
+  /// 内容签名 → 真实格式（小写扩展名）。签名说「这真是 GIF」时就返回 `gif`，
+  /// 不管文件名叫什么。
+  ///
+  /// 为什么要这一层：`.png` 里装着 GIF 很常见（表情包改名、导出工具、下载站
+  /// 改名）。以前缩略图把原字节交给 `Image.memory`，解码器自己认出 GIF 就动
+  /// 起来了；而预览按 **文件名** 判断要不要放动画，于是同一个文件在网格里会
+  /// 动、点开却是一张静图——两边各认各的，这就是「僭越」。现在统一以签名为
+  /// 准：卡片、预览、信息面板读的都是这一个 getter。
+  String get formatExt => switch (signature) {
+        'PNG' => 'png',
+        'JPEG' => 'jpg',
+        'GIF' => 'gif',
+        'WEBP' => 'webp',
+        'PDF' => 'pdf',
+        'MP4' => 'mp4',
+        'MKV/WebM' => 'webm',
+        'MP3' => 'mp3',
+        'WAV' => 'wav',
+        _ => ext,
+      };
+
+  /// 这份**内容**是不是动图。只有它说了算，不看扩展名。
+  bool get isAnimatedImage {
+    final f = formatExt;
+    return f == 'gif' || f == 'apng' || (f == 'webp' && _webpAnimated);
+  }
+
+  /// webp 动图只能在字节里看出来（VP8X + ANIM 位），索引侧没解出来，
+  /// 这里保守地当静图——真要判断时由调用方拿字节调 [sniffAnimated]。
+  bool get _webpAnimated => false;
+
+  /// 给用户看的「真实格式」，例如 `.png` 里其实是 GIF；格式与文件名一致时为 null。
+  String? get trueFormatLabel {
+    final f = formatExt;
+    if (f == ext) return null;
+    const map = {
+      'jpg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP',
+      'pdf': 'PDF', 'mp4': 'MP4', 'webm': 'WebM', 'mp3': 'MP3', 'wav': 'WAV',
+    };
+    return map[f] ?? f.toUpperCase();
+  }
+
   /// Rebind a changed source file. Stable identity and user data stay put;
   /// only source facts and derived metadata are refreshed.
   void rebind(PickedFile next, {required int size, required DateTime modified}) {

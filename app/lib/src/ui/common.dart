@@ -127,7 +127,7 @@ class _ToolButtonState extends State<ToolButton> {
                     color: widget.active ? Pal.accent2 : (_hover ? Pal.text2 : Pal.text3)),
                 if (widget.label != null) ...[
                   const SizedBox(width: 6),
-                  Text(widget.label!, style: TextStyle(fontSize: 11.5, color: ink)),
+                  Text(widget.label!, style: TextStyle(fontSize: 12, color: ink)),
                 ],
               ],
             ),
@@ -440,7 +440,7 @@ class KindArtwork extends StatelessWidget {
           top: 11,
           child: Text(
             item.ext.toUpperCase(),
-            style: const TextStyle(fontSize: 9, color: Color(0x4DFFFFFF), letterSpacing: 1.2),
+            style: const TextStyle(fontSize: 10, color: Color(0x4DFFFFFF), letterSpacing: 1.2),
           ),
         ),
         if (isTextLike)

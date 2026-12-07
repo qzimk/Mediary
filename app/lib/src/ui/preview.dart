@@ -10,6 +10,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../classify.dart';
 import '../design/tokens.dart';
 
 import '../library.dart';
@@ -221,7 +222,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   children: [
                     Text(
                       '${widget.index + 1} / ${widget.list.length}',
-                      style: const TextStyle(fontSize: 10.5, color: Color(0x8CFFFFFF), letterSpacing: 1.2),
+                      style: const TextStyle(fontSize: 10, color: Color(0x8CFFFFFF), letterSpacing: 1.2),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -314,7 +315,7 @@ class _MetaRail extends StatelessWidget {
                     item.name,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12.5, height: 1.5, fontWeight: FontWeight.w600, color: Colors.white),
+                    style: const TextStyle(fontSize: 12, height: 1.5, fontWeight: FontWeight.w600, color: Colors.white),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -367,7 +368,7 @@ class _MetaRail extends StatelessWidget {
                           const SizedBox(height: 2),
                           Text(
                             r[1],
-                            style: const TextStyle(fontSize: 11.5, height: 1.5, color: Color(0xD9FFFFFF)),
+                            style: const TextStyle(fontSize: 12, height: 1.5, color: Color(0xD9FFFFFF)),
                           ),
                         ],
                       ),
@@ -417,7 +418,7 @@ class _RailAction extends StatelessWidget {
             children: [
               Icon(icon, size: 13, color: fg),
               const SizedBox(width: 5),
-              Text(label, style: TextStyle(fontSize: 10.5, color: fg)),
+              Text(label, style: TextStyle(fontSize: 10, color: fg)),
             ],
           ),
         ),
@@ -534,7 +535,7 @@ class _OvButton extends StatelessWidget {
               Icon(icon, size: 14, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
               if (label != null) ...[
                 const SizedBox(width: 5),
-                Text(label!, style: const TextStyle(fontSize: 11, color: Color(0xE6FFFFFF))),
+                Text(label!, style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
               ],
             ],
           ),
@@ -678,7 +679,16 @@ class _ImageStageState extends State<_ImageStage> {
       final (Uint8List bytes, ui.Image? image) =
           await TaskScheduler.instance.interactive(() async {
         final bytes = await _itemBytes(item);
-        if (_animated.contains(item.ext)) return (bytes, null);
+        // 动图判定只看内容：`.png` 里装 GIF 时，按扩展名判断会把它当静图打开，
+        // 而网格里的缩略图早就在动——同一个文件两套口径，这就是「僭越」。
+        // 现在字节说了算，扩展名只负责兜底（还没抓到签名的条目）。
+        final animated = sniffAnimated(bytes) ||
+            item.isAnimatedImage ||
+            _animated.contains(item.ext);
+        if (animated) {
+          item.signature ??= sniffSignature(bytes);
+          return (bytes, null);
+        }
         // 只降不升：原图本来就只有 300px 宽，`targetWidth: 1600` 会让 Skia
         // 把它放大解成 1600px——白烧几 MB 内存，还会让底部百分比按放大后的
         // 尺寸算，一张小图显示成 36%。索引里有原始宽高，拿它封顶。
@@ -785,7 +795,7 @@ class _ErrorStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Text(message, style: const TextStyle(fontSize: 12.5, color: Color(0x8CFFFFFF))),
+      child: Text(message, style: const TextStyle(fontSize: 12, color: Color(0x8CFFFFFF))),
     );
   }
 }
@@ -845,7 +855,7 @@ class _DegradeStage extends StatelessWidget {
                       children: [
                         const Icon(Icons.open_in_new, size: 13, color: Color(0xE6FFFFFF)),
                         const SizedBox(width: 6),
-                        Text(actionLabel!, style: const TextStyle(fontSize: 11.5, color: Color(0xE6FFFFFF))),
+                        Text(actionLabel!, style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
                       ],
                     ),
                   ),
@@ -1152,7 +1162,7 @@ class _VideoStageState extends State<_VideoStage> {
             Text(
               '${_tc(pos)} / ${_tc(dur)}',
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 color: Color(0xCCFFFFFF),
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
@@ -1277,7 +1287,7 @@ class _VBtn extends StatelessWidget {
             : Text(
                 label ?? '',
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12,
                   color: enabled ? const Color(0xE6FFFFFF) : const Color(0x4DFFFFFF),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -1605,10 +1615,10 @@ class _AudioStageState extends State<_AudioStage> {
               ),
             ),
             const SizedBox(height: 18),
-            Text(baseOf(item.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white)),
+            Text(baseOf(item.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white)),
             const SizedBox(height: 4),
             Text('${item.ext.toUpperCase()} · ${humanSize(item.size)} · ${fmtDate(item.modified)}',
-                style: const TextStyle(fontSize: 10.5, color: Color(0x73FFFFFF))),
+                style: const TextStyle(fontSize: 10, color: Color(0x73FFFFFF))),
             const SizedBox(height: 16),
             SizedBox(
               height: 38,
@@ -1735,7 +1745,7 @@ class _AudioStageState extends State<_AudioStage> {
                       children: [
                         const Icon(Icons.open_in_new, size: 13, color: Color(0xE6FFFFFF)),
                         const SizedBox(width: 6),
-                        Text('用系统播放器打开', style: const TextStyle(fontSize: 11, color: Color(0xE6FFFFFF))),
+                        Text('用系统播放器打开', style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
                       ],
                     ),
                   ),
@@ -2053,14 +2063,14 @@ class _NativePlainView extends StatelessWidget {
   static const _mono = TextStyle(
     fontFamily: 'Consolas',
     fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
-    fontSize: 11.5,
+    fontSize: 12,
     height: 1.75,
     color: Color(0xD9DFE4EC),
   );
   static const _gutter = TextStyle(
     fontFamily: 'Consolas',
     fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
-    fontSize: 11.5,
+    fontSize: 12,
     height: 1.75,
     color: Color(0xFF3D4552),
   );
@@ -2112,14 +2122,14 @@ class _NativeMarkdownView extends StatelessWidget {
 
   static const _base = TextStyle(
     fontFamily: 'NotoSansSC',
-    fontSize: 13.5,
+    fontSize: 13,
     height: 1.85,
     color: Color(0xFFDFE4EC),
   );
   static const _mono = TextStyle(
     fontFamily: 'Consolas',
     fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
-    fontSize: 11.5,
+    fontSize: 12,
     height: 1.75,
   );
   static const _inlineCode = TextStyle(
@@ -2314,7 +2324,7 @@ class _NativeMarkdownView extends StatelessWidget {
                       child: Text(
                         c < rows[r].length ? rows[r][c] : '',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12,
                           height: 1.5,
                           color: r == 0 ? const Color(0xFFE8B473) : const Color(0xFFDFE4EC),
                         ),
@@ -2461,7 +2471,7 @@ class _MessageStage extends StatelessWidget {
                       children: [
                         Icon(cap.icon, size: 10, color: const Color(0x99FFFFFF)),
                         const SizedBox(width: 4),
-                        Text(cap.label, style: TextStyle(fontSize: 9.5, color: Colors.white.withValues(alpha: 0.6))),
+                        Text(cap.label, style: TextStyle(fontSize: 10, color: Colors.white.withValues(alpha: 0.6))),
                       ],
                     ),
                   ),
@@ -2472,11 +2482,11 @@ class _MessageStage extends StatelessWidget {
               Text(
                 item.mismatch ?? '内容签名：${item.signature}',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 10.5, color: item.mismatch != null ? const Color(0xCCE8B473) : Colors.white.withValues(alpha: 0.35)),
+                style: TextStyle(fontSize: 10, color: item.mismatch != null ? const Color(0xCCE8B473) : Colors.white.withValues(alpha: 0.35)),
               ),
             ],
             const SizedBox(height: 16),
-            Text(item.displayPath, textAlign: TextAlign.center, style: TextStyle(fontSize: 10.5, color: Colors.white.withValues(alpha: 0.3))),
+            Text(item.displayPath, textAlign: TextAlign.center, style: TextStyle(fontSize: 10, color: Colors.white.withValues(alpha: 0.3))),
           ],
         ),
       ),
@@ -2614,7 +2624,7 @@ class _Tab extends StatelessWidget {
           borderRadius: BorderRadius.circular(Radii.control),
           border: Border.all(color: active ? const Color(0x26FFFFFF) : const Color(0x12FFFFFF)),
         ),
-        child: Text(label, style: TextStyle(fontSize: 11, color: active ? Colors.white : const Color(0x80FFFFFF))),
+        child: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0x80FFFFFF))),
       ),
     );
   }

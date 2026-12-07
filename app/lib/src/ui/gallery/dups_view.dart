@@ -46,7 +46,7 @@ class _DupsPageState extends State<DupsPage> {
 
     final groups = [...report.groups]..sort((a, b) => b.redundantBytes.compareTo(a.redundantBytes));
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.xxl),
+      padding: const EdgeInsets.fromLTRB(Insets.x2l, Insets.lg, Insets.x2l, Insets.x3l),
       itemCount: groups.length + 1,
       itemBuilder: (context, index) {
         if (index == 0) return _header(report);
@@ -74,7 +74,7 @@ class _DupsPageState extends State<DupsPage> {
               const Expanded(
                 child: Text(
                   '重复图片',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Pal.text),
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text),
                 ),
               ),
               ToolButton(
@@ -87,17 +87,17 @@ class _DupsPageState extends State<DupsPage> {
           const SizedBox(height: Insets.xs),
           Text(
             '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得。',
-            style: const TextStyle(fontSize: 11.5, color: Pal.text3, height: 1.5),
+            style: const TextStyle(fontSize: 12, color: Pal.text3, height: 1.5),
           ),
           const SizedBox(height: Insets.md),
           Row(
             children: [
               _Stat(value: '${report.groups.length}', unit: '组'),
-              const SizedBox(width: Insets.xl),
+              const SizedBox(width: Insets.x2l),
               _Stat(value: '${report.fileCount}', unit: '个文件'),
-              const SizedBox(width: Insets.xl),
+              const SizedBox(width: Insets.x2l),
               _Stat(value: _fmtBytes(report.redundantBytes), unit: '可回收', accent: true),
-              const SizedBox(width: Insets.xl),
+              const SizedBox(width: Insets.x2l),
               _Stat(value: '${report.scanned}', unit: '张已解码'),
             ],
           ),
@@ -137,7 +137,7 @@ class _DupsPageState extends State<DupsPage> {
           const SizedBox(height: Insets.xs),
           Text(
             '已比对 ${report.scanned} 张可解码的图片',
-            style: const TextStyle(fontSize: 11, color: Pal.text4),
+            style: const TextStyle(fontSize: 12, color: Pal.text4),
           ),
         ],
       ),
@@ -160,14 +160,14 @@ class _Stat extends StatelessWidget {
         Text(
           value,
           style: TextStyle(
-            fontSize: 17,
+            fontSize: 15,
             fontWeight: FontWeight.w600,
             color: accent ? Pal.accent : Pal.text,
             fontFeatures: _tnum,
           ),
         ),
         const SizedBox(width: 5),
-        Text(unit, style: const TextStyle(fontSize: 10.5, color: Pal.text4)),
+        Text(unit, style: const TextStyle(fontSize: 10, color: Pal.text4)),
       ],
     );
   }
@@ -225,18 +225,18 @@ class _GroupRow extends StatelessWidget {
                   original.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, color: Pal.text2),
+                  style: const TextStyle(fontSize: 12, color: Pal.text2),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   '${group.files.length} 份 · 原件 ${_fmtBytes(original.size)}'
                   '${original.width != null ? ' · ${original.width}×${original.height}' : ''}',
-                  style: const TextStyle(fontSize: 11, color: Pal.text4, fontFeatures: _tnum),
+                  style: const TextStyle(fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '可回收 ${_fmtBytes(group.redundantBytes)}',
-                  style: const TextStyle(fontSize: 11.5, color: Pal.accent, fontFeatures: _tnum),
+                  style: const TextStyle(fontSize: 12, color: Pal.accent, fontFeatures: _tnum),
                 ),
               ],
             ),
@@ -323,7 +323,7 @@ class _DupThumbState extends State<_DupThumb> {
                   ),
                   child: Text(
                     _fmtBytes(widget.file.size),
-                    style: const TextStyle(fontSize: 9.5, color: Pal.text2, fontFeatures: _tnum),
+                    style: const TextStyle(fontSize: 10, color: Pal.text2, fontFeatures: _tnum),
                   ),
                 ),
             ],

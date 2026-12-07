@@ -704,7 +704,7 @@ class _MiniButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(Radii.control),
           border: Border.all(color: Pal.accentLine),
         ),
-        child: Text(label, style: const TextStyle(fontSize: 11.5, color: Pal.accent2)),
+        child: Text(label, style: const TextStyle(fontSize: 12, color: Pal.accent2)),
       ),
     );
   }

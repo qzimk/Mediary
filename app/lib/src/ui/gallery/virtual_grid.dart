@@ -495,7 +495,7 @@ class _VirtualGridState extends State<VirtualGrid> {
             ),
             child: Text(
               '继续滚动载入更多 · 已显示 ${widget.items.length} / ${widget.lib.filteredTotal}',
-              style: Tx.faint.copyWith(fontSize: 11),
+              style: Tx.faint.copyWith(fontSize: 12),
             ),
           ),
         ),
