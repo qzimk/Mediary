@@ -620,7 +620,6 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 都没有就画一条低平的底线，绝不编造一个「看起来像波形」的东西。
   Widget _wave(MediaItem item, {required int count, bool dim = false}) {
     final real = item.peaks ?? item.audio?.bars;
-    final bars = real == null || real.isEmpty ? List<double>.filled(count, 0.16) : _resample(real, count);
     final duration = item.duration ?? 0;
     final aStart = item.auditionStart;
     final aEnd = item.auditionEnd;
@@ -628,6 +627,23 @@ class _ContentThumbState extends State<ContentThumb> {
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
     final base = dim ? 0.18 : 0.3;
+    // 没有真实包络就画一条低平线：一排等高小竖条远看像噪点，会被误读成波形。
+    if (real == null || real.isEmpty) {
+      return Row(
+        children: [
+          Expanded(
+            child: Container(
+              height: 2,
+              decoration: BoxDecoration(
+                color: Pal.accent.withValues(alpha: base),
+                borderRadius: BorderRadius.circular(Radii.dot),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    final bars = _resample(real, count);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
