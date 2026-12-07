@@ -450,6 +450,11 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     -Cmds2 @('scroll=3000', 'scroll=6000', 'scroll=9000') -Wait 4
   Invoke-Scenario -Name 'C7-搜索' -Cmds @('page=all', 'search=mp4') -Wait 4
   Invoke-Scenario -Name 'C7-清空搜索' -Cmds @('search=') -Wait 3
+  # 滚轮跟手：触底之后连甩三次滚轮，每一甩都必须真的走完（判据见 F5）。
+  # 这是「滚动加载图片时滚轮卡住」那条 UX 问题的回归闸门：卡片在进内存的那一刻，
+  # 内容高度还没长出来，滚轮位移会被 maxScrollExtent 夹掉——夹掉多少，用户就丢多少。
+  Invoke-Scenario -Name 'C8-滚轮跟手' -Cmds @('page=all', 'view=masonry',
+    'wheelflick=24', 'wheelflick=24', 'wheelflick=24') -Wait 3
 
   # D 预览
   Invoke-Scenario -Name 'D1-图片预览' -Cmds @('openfirst=image') -Wait 4
@@ -696,6 +701,34 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     else {
       $w = ($segSustained | Sort-Object p99 -Descending | Select-Object -First 1)
       Add-Result -Name 'F3-滚动帧时间' -Status 'PASS' -Detail ("最差 {0} p99={1}ms build={2}ms raster={3}ms" -f $w.tag, $w.p99, $w.build, $w.raster)
+    }
+  }
+
+  # F5 滚轮跟手：触底之后甩轮，视口必须真的走。
+  # 一条判据：甩 N 格应走 N×120px，实际走了多少。差额就是被内容高度夹掉、
+  # 用户感受到的「滚轮空转」——这正是「加载图片时滚轮卡住」的量化定义。
+  $flickRows = @()
+  foreach ($ln in $segLines) {
+    if ($ln -match 'WHEELFLICK n=(\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+)') {
+      $flickRows += [pscustomobject]@{
+        n     = [int]$Matches[1]
+        moved = [double]$Matches[2]
+        want  = [double]$Matches[3]
+        ratio = [double]$Matches[4]
+      }
+    }
+  }
+  if ($flickRows.Count -eq 0) {
+    Add-Result -Name 'F6-滚轮跟手' -Status 'SKIP' -Detail '本轮没跑 C8-滚轮跟手（-Only 筛掉了）'
+  }
+  else {
+    $badFlick = @($flickRows | Where-Object { $_.ratio -lt 0.85 })
+    if ($badFlick.Count -gt 0) {
+      Add-Result -Name 'F6-滚轮跟手' -Status 'FAIL' -Detail (($badFlick | ForEach-Object { "甩 {0} 格只走 {1}/{2}px（{3}）" -f $_.n, $_.moved, $_.want, $_.ratio }) -join '; ')
+    }
+    else {
+      $w = ($flickRows | Sort-Object ratio | Select-Object -First 1)
+      Add-Result -Name 'F6-滚轮跟手' -Status 'PASS' -Detail ("{0} 甩全部跟上，最差 {1}/{2}px（{3}，下限 0.85）" -f $flickRows.Count, $w.moved, $w.want, $w.ratio)
     }
   }
 
