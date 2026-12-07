@@ -7,23 +7,31 @@
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
 | 改完代码立刻自测 | `pwsh -File test\run_all.ps1` | 构建 + 跑全部行为 + 出报告 |
-| 提交前门禁 | `pwsh -File test\gate.ps1` | analyze + run_all，任一失败返回非 0 |
-| 装 git 钩子（已生效） | `pwsh -File test\install-git-hook.ps1` | 本仓库已是 git 仓库，钩子已装进 `.githooks/pre-commit` |
+| 提交前门禁（快速档） | `pwsh -File test\gate.ps1 -Fast` | analyze + 启动 + C8 滚轮/触底加载 + 断言，1–2 分钟；`git commit` 默认跑这一档 |
+| 提交前门禁（全量） | `pwsh -File test\gate.ps1` | 重建 + 全部行为场景，7–10 分钟；合入 `main`、发版前跑 |
+| 装 git 钩子（已生效） | `pwsh -File test\install-git-hook.ps1` | 本仓库已是 git 仓库，钩子已装进 `.githooks/` |
 
 报告落在 `test\reports\<时间戳>\`：`report.md`（人看）、`result.json`（机器看）、`*.png`（每个场景一张证据图）。
 
 ### 提交即触发（已接 git，不再是「可选」）
 
-本目录 2026-12-06 已 `git init`，`core.hooksPath = .githooks`，`.githooks/pre-commit` 内容是：
+本目录 2026-12-06 已 `git init`，`core.hooksPath = .githooks`。两个钩子：
 
 ```sh
-pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
+# .githooks/pre-commit —— 默认快速档
+pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1" -Fast
+# .githooks/post-commit —— 审计，--no-verify 也跳不过
+pwsh -NoProfile -File "$root/test/commit_audit.ps1"
 ```
 
-所以**「提交」这个动作 = `git commit`**，它必然先跑一遍 `test\gate.ps1`（analyze → 单测 → Release 构建 → 全部行为场景），退出码非 0 直接拒绝提交。不再依赖人记不记得跑。
+所以**「提交」这个动作 = `git commit`**，它必然先跑一遍门禁，退出码非 0 直接拒绝提交。不再依赖人记不记得跑。
 
-- 想只看代码改动（临时快速自查）：`pwsh -File test\gate.ps1 -Fast`（不重建，只跑 analyze + 单测 + 场景）。
-- 明确知道自己在干什么、要跳过门禁：`git commit --no-verify`（跳过的那次不算通过，报告目录里没有对应 run）。
+- 想让这一次就走全量：`MEDIARY_GATE=full git commit -m "..."`。
+- **不要用 `git commit --no-verify`**（2026-12-07 起按此执行）：需要绕，说明判定口径本身有问题，应当改判定而不是绕。客户端钩子在技术上拦不住 `--no-verify`，所以改用留痕兜底——`post-commit` 必然运行，把这次提交记成 `_gate_audit.log` 里的 `GATED` / `NO-GATE` 两行之一：
+  ```
+  GATED   dfb9a0e  2026-12-07 20:41:12  20261207-203048（PASS-WITH-FLAKY）  触底加载改整段提交...
+  ```
+  `NO-GATE` 不是禁令，是账：这一条提交没有对应的通过报告，事后补跑 `test\gate.ps1` 即可销账。
 - 换机器/重新 clone 后钩子自动跟着仓库走（`.githooks` 在版本库里），只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 就是干这件事的。
 - 入库策略见根目录 `.gitignore`：构建产物 `app/build`、扫描缓存 `service/.cache`、每跑一次就变的 `test/reports`、根目录取证截图 `_*.png`、`_trace.log` 都不入库。
 
@@ -118,7 +126,11 @@ pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
 ## 三、判定规则
 
 - 任一断言失败 → `run_all.ps1` 退出码 1 → `gate.ps1` 直接拒绝「提交」。
-- 报告里必须区分：`PASS` / `FAIL`（断言失败）/ `SKIP`（本机缺素材，如没有 PDF）/ `FLAKY`（重试后通过，需记录次数）。
+- 报告里必须区分：`PASS` / `FAIL`（断言失败）/ `SKIP`（本机缺素材，如没有 PDF）/ `FLAKY`（重试后通过或环境级故障，需记录次数）。
+- **只有 `FAIL` 拦提交，`FLAKY` 不拦**（2026-12-07 定）。分界线是「谁的错」：
+  - 代码的错（Dart 未捕获异常、断言不过、帧预算超标、进程正常退出、页面回退错位）→ `FAIL`，必须改。
+  - 这台机器的错（`0xC0000005`/`0xC0000409` 原生崩溃、渲染停摆、截图把进程带走、启动即退出但留下 dump 或 Application Error 事件）→ `FLAKY`，写进报告但不阻断。
+  - 判不出来时按 `FAIL` 处理（宁可拦一次，不要假装通过）。
 - 不允许「手工改报告」让门禁变绿。
 
 ---

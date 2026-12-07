@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart'
+    show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'attention.dart';
@@ -485,10 +487,11 @@ class Library extends ChangeNotifier {
 
   /// 后续每批条数。
   ///
-  /// 整段提交意味着这一批要在一帧里全部参与布局（瀑布流要先量出总高才知道
-  /// `maxScrollExtent`），120 条一次落地的单帧 build 实测 ~360ms，顶到门禁
-  /// 400ms 的天花板。降到 60 条，单次提交的时间砍半，代价只是批次密一点。
-  static const int _nextBatch = 60;
+  /// 整段提交意味着这一批要在一帧里全部参与布局（瀑布流得先量出总高才知道
+  /// `maxScrollExtent`）。60 条一次落地实测单帧 build 280–310ms，离门禁 400ms
+  /// 只剩一层纸；48 条约 240ms，而一批 48 张 ≈3,800px 仍大于一次甩轮的 2,880px，
+  /// 跟手不吃亏。
+  static const int _nextBatch = 48;
 
   /// 一批 120 条**整段提交**：先亮状态条，确认这批就绪，再一次性放行。
   ///
@@ -523,6 +526,12 @@ class Library extends ChangeNotifier {
   /// `hasMoreItems` 在这段时间里仍为真，没有这道闸门，滚到底会一路叠批。
   bool _revealing = false;
   int _revealTarget = 0;
+
+  /// 每次请求加载的序号：回调只认最新一次，作废的那次不许改状态。
+  int _revealSeq = 0;
+
+  /// 提示条通知是否已经排到帧后（一次加载只排一个）。
+  bool _pendingPoked = false;
 
   /// 正在等一批提交（=提示条应该显示「正在加载」而不是「已载入」）。
   bool get viewPending => _revealing;
@@ -1655,11 +1664,38 @@ class Library extends ChangeNotifier {
     if (capped <= _viewLimit) return;
     _revealTarget = capped;
     _revealing = true;
-    // 先把状态条点亮，条目一条都不加：这一刻滚动范围还是旧的，用户滚到底
-    // 会停在那儿看着提示，而不是滚进一片还没布局出来的空白。
-    notifyListeners();
-    viewBatchSignal.value++;
-    _scheduleCommit();
+    final seq = ++_revealSeq;
+    // 先把「提交」这个动作排定，再去点亮提示条。顺序不能反：`loadMoreItems`
+    // 有时是从滚动通知里进来的（可能落在布局阶段），这时候 `notifyListeners()`
+    // 会命中 `setState() called during build` 断言。断言一抛，后面的
+    // `_scheduleCommit()` 就再也执行不到，`_revealing` 永久为 true——列表从此
+    // 停在原地不动，滚轮再推也不加载。这才是「甩一下 0px」的真身。
+    _scheduleCommit(seq);
+    _pokePending();
+  }
+
+  /// 提示条点亮，但要等这一帧画完再通知。
+  ///
+  /// 滚动通知常常发生在布局/滚动几何阶段，那里同步 `notifyListeners()` 会直接
+  /// 断言失败。挪到帧后，晚一帧（16ms）对肉眼没有区别，但活下来了。
+  void _pokePending() {
+    if (_pendingPoked) return;
+    _pendingPoked = true;
+    void poke() {
+      _pendingPoked = false;
+      if (!hasListeners) return;
+      notifyListeners();
+      viewBatchSignal.value++;
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      poke();
+      return;
+    }
+    if (!SchedulerBinding.instance.hasScheduledFrame) {
+      SchedulerBinding.instance.scheduleFrame();
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) => poke());
   }
 
   /// 状态条露过脸之后，整段提交这一批。
@@ -1668,11 +1704,17 @@ class Library extends ChangeNotifier {
   /// 一帧到位。于是 `maxScrollExtent` 与滚动条长度在同一帧长出来，而不是
   /// 一边滚一边爬。带 [_commitHold] 是为了让「正在加载」真的能被看见——
   /// 从内存里取 60 条是微秒级的事，不留一点窗口，提示条就是一闪的假动作。
-  void _scheduleCommit() {
+  void _scheduleCommit(int seq) {
     final gen = _viewGeneration;
     final hold = _wheelHot ? _commitHoldHot : _commitHold;
     Future<void>.delayed(hold, () {
-      if (!_revealing || gen != _viewGeneration) return;
+      // 更新的那次已经接管（或者页面换过）：这一次作废，但状态位必须还给
+      // 别人——「作废」不等于「永远在加载」。
+      if (seq != _revealSeq) return;
+      if (gen != _viewGeneration) {
+        _revealing = false;
+        return;
+      }
       final target = _revealTarget;
       _revealing = false;
       if (target <= _viewLimit) {

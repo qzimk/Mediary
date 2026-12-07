@@ -1,0 +1,6 @@
+#!/bin/sh
+# Mediary 提交后审计：post-commit 是 `--no-verify` 跳不过的钩子，所以「跳过门禁」
+# 这件事一定留痕（_gate_audit.log 的 NO-GATE 行），不会悄悄发生。
+root=$(git rev-parse --show-toplevel)
+pwsh -NoProfile -File "$root/test/commit_audit.ps1"
+exit 0
