@@ -334,7 +334,19 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final swBuild = BuildProbe.on ? (Stopwatch()..start()) : null;
     final lib = widget.lib;
-    final items = lib.filtered();
+    // 只有真正要画列表的页面才问 `filtered()`。
+    //
+    // 以前这里无条件调用，而 key 里带着 `page`：于是「切到内容集合」也会把
+    // 全部文件那一套判成失效，后台立刻从 18 万条里重扫一遍（实测 scan 3.6s
+    // + sort 374ms，185 次让出，整段帧 p50 64ms、jank 49/49）。用户眼里就是
+    // 「封面墙先铺图，点哪儿都慢半拍」——页面根本不需要那份列表，重活却按
+    // 最高优先级排在它前面。首页 / 集合 / 设置 / 重复图片都不画文件列表，
+    // 一律给空表，等真的回到列表页再由 `filtered()` 去排。
+    final bool listPage = lib.page != 'recap' &&
+        lib.page != 'collections' &&
+        lib.page != 'settings' &&
+        lib.page != 'dups';
+    final items = listPage ? lib.filtered() : const <MediaItem>[];
     final size = MediaQuery.sizeOf(context);
     // 窗口在被拖着改大小：告诉 Library 一声，它会在 120ms 内挡住增量加载。
     // 这里只记时间戳、不 setState —— 记在 build 里是安全的副作用。

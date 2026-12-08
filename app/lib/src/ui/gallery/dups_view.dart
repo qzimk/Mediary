@@ -269,11 +269,26 @@ class _DupThumbState extends State<_DupThumb> {
 
   /// 组里的文件不一定已经在内存条目里（索引只加载前若干条），
   /// 这里按需造一个等价条目：预览与缩略图都只认路径和类型。
+  ///
+  /// 结果必须记住。以前是 `get _item` 里每次 build 都线性扫一遍
+  /// `lib.items`：一屏二十来个缩略图 × 18 万条 = 每帧几百万次比较，滚一下
+  /// 就把这一页拖成幻灯片。按路径命中的条目在会话内不会变，算一次就够；
+  /// 条目不存在的兜底件也照样记住——真要有新条目，重建时 diff 一次即可。
+  MediaItem? _cached;
+  String? _cachedFor;
+
   MediaItem get _item {
+    final path = widget.file.path;
+    final hit = _cached;
+    if (hit != null && _cachedFor == path) return hit;
     for (final i in widget.lib.items) {
-      if (i.absPath == widget.file.path) return i;
+      if (i.absPath == path) {
+        _cached = i;
+        _cachedFor = path;
+        return i;
+      }
     }
-    return MediaItem(
+    final made = MediaItem(
       sourceId: 'local',
       rel: widget.file.path,
       name: widget.file.name,
@@ -286,6 +301,9 @@ class _DupThumbState extends State<_DupThumb> {
       pixelWidth: widget.file.width,
       pixelHeight: widget.file.height,
     );
+    _cached = made;
+    _cachedFor = path;
+    return made;
   }
 
   @override
