@@ -26,6 +26,7 @@ import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
 import 'src/ui/preview.dart';
 import 'src/ui/scroll_memory.dart';
+import 'src/ui/thumb_pace.dart';
 
 part 'src/app/shell.dart';
 part 'src/app/sidebar.dart';
@@ -159,6 +160,9 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
   late final ThumbEngine thumbs;
   late final Library lib;
 
+  /// 取证用的手动焦点（`focus=on|off`）。正常路径上这里是 null。
+  FocusHandle? _manualFocus;
+
   @override
   void initState() {
     super.initState();
@@ -175,8 +179,31 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       DebugCmd.on = (line) {
         if (line.startsWith('page=')) {
           lib.setPage(line.substring(5));
+        } else if (line.startsWith('focus=')) {
+          // 手动起/停一个焦点：验证「焦点在时 visible/bulk 真的归零」。
+          final v = line.substring(6).trim();
+          _manualFocus?.end();
+          _manualFocus = v == 'on' ? TaskScheduler.instance.beginFocus('manual') : null;
+          traceLog('DBG focus manual=${_manualFocus != null} active=${TaskScheduler.instance.hasFocus}');
+        } else if (line == 'pace=1') {
+          // 一行读数：焦点、各档实际并发、构视图走到哪、缓存命中几次。
+          traceLog('DBG pace focus=${TaskScheduler.instance.hasFocus ? 1 : 0} '
+              'vis=${TaskScheduler.instance.limitOf(TaskTier.visible)} '
+              'bulk=${TaskScheduler.instance.limitOf(TaskTier.bulk)} '
+              'stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()} '
+              'cache=${lib.viewCacheHits} loading=${lib.viewLoading ? 1 : 0} '
+              'q="${lib.query}" total=${lib.filteredTotal}');
+        } else if (line.startsWith('preempt=')) {
+          // 起焦点 → 等 N ms → 收掉，前后各打一行 stage/pct。
+          // 「焦点期构视图推进了多少」就是这两行之差。
+          final ms = int.tryParse(line.substring(8).trim()) ?? 300;
+          final h = TaskScheduler.instance.beginFocus('manual');
+          traceLog('DBG preempt start ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+          Timer(Duration(milliseconds: ms), () {
+            h.end();
+            traceLog('DBG preempt end ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+          });
         } else if (line.startsWith('muterule=')) {
-          // 取证：临时加一条不关注规则，验证「按文件名批量」真的生效。
           final rest = line.substring(9).trim();
           final cut = rest.indexOf(':');
           if (cut > 0) {
@@ -191,6 +218,9 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           if (m == 'inline' && lib.muteSink) lib.toggleMuteSink();
           if (m == 'sink' && !lib.muteSink) lib.toggleMuteSink();
           traceLog('DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}');
+        } else if (line.startsWith('step=')) {
+          // 预览里连按 N 次「下一张」。
+          Shell.debugStepPreview?.call(int.tryParse(line.substring(5).trim()) ?? 1);
         } else if (line == 'openvideo') {
           Shell.debugOpenFirstVideo?.call();
         } else if (line.startsWith('openfirst=')) {
