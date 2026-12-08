@@ -1,0 +1,4 @@
+﻿# Windows 批处理必须是 CRLF：只有 LF 的 bat 在 cmd 里会被当坏文件，双击毫无反应。
+# 启动器还要求 GBK 编码（chcp 936），git 只动行尾，不动字节编码。
+*.bat text eol=crlf
+*.cmd text eol=crlf
