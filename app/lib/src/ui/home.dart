@@ -85,7 +85,7 @@ class _HomeFeedState extends State<HomeFeed> {
       builder: (context, controller) => SingleChildScrollView(
         controller: controller,
         // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带（24）。
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 64),
+        padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: children,

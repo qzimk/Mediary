@@ -260,7 +260,7 @@ class _TimelineViewState extends State<TimelineView> {
         : ci > 0;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
+      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.xs, Insets.xl, 10),
       child: Row(
         children: [
           _seg('月历', !dayMode, () {
