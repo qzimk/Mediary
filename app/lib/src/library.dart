@@ -834,10 +834,15 @@ class Library extends ChangeNotifier {
   Map<DateTime, List<MediaItem>> get daysByDate {
     if (identical(_daySource, _viewAll)) return _dayBuckets;
     final map = <DateTime, List<MediaItem>>{};
+    // 每天只构造一次 DateTime：Windows 上 `DateTime(y, m, d)` 走本地时区
+    // 换算，单次约 80µs（实测 17.2 万次 = 13.7 秒）。先算整数日期键命中去重，
+    // 18.9 万条只剩 1200 多个日期真的构造，整段从 5.7 秒回到几十毫秒。
+    final byKey = <int, DateTime>{};
     for (final item in _viewAll) {
       final t = item.when;
-      final day = DateTime(t.year, t.month, t.day);
-      map.putIfAbsent(day, () => <MediaItem>[]).add(item);
+      final key = t.year * 10000 + t.month * 100 + t.day;
+      final day = byKey[key] ??= DateTime(t.year, t.month, t.day);
+      (map[day] ??= <MediaItem>[]).add(item);
     }
     _dayBuckets = map;
     _daySource = _viewAll;
@@ -1869,6 +1874,11 @@ class Library extends ChangeNotifier {
     _attnHiddenInView = r.attnHidden;
     _viewScanned = r.scanned;
     _viewMatched = r.matched;
+    final days = r.days;
+    if (days != null) {
+      _dayBuckets = days;
+      _daySource = r.all;
+    }
     // 下标表跟着换了一份列表就失效，交给 indexOfInView 懒建。
     _relIndex = const {};
   }
@@ -1904,6 +1914,15 @@ class Library extends ChangeNotifier {
       final matched = <MediaItem>[];
       var hiddenByAttn = 0;
       final cutHere = attentionCutHere;
+      // 三段各自的耗时打到 trace 里。进页那几秒到底花在扫、排还是沉底，
+      // 光看帧间隔分不出来——只能让任务自己报账（默认关闭，只在
+      // `_trace.on` 存在时写盘）。
+      final stage = Stopwatch()..start();
+      // 时间轴这类「顺序无关」的视图，扫描时顺手把按日聚合做了：反正每条
+      // 都要读一遍，分桶就挂在命中分支上，不再事后单独走一趟（那一趟在 AOT
+      // 下要 2.3 秒，还只能落在 build 里，直接把进页那一帧顶到 1.7 秒）。
+      final dayMap = _needsOrderedList ? null : <DateTime, List<MediaItem>>{};
+      final dayByKey = <int, DateTime>{};
       // 块大小和让出节奏都保持 1024：细化到 256 那版让出次数翻 4 倍，
       // 进页 p99 从 163ms 涨到 2.3 秒——让出比它省下的那点占用贵得多。
       for (var index = 0; index < snapshot.length; index++) {
@@ -1911,7 +1930,15 @@ class Library extends ChangeNotifier {
         final inPage = collectionIds != null ? collectionIds.contains(item.rel) : _inPage(item);
         if (inPage && _matchQuery(item)) {
           if (cutHere > 0 && isAttentionHidden(item)) hiddenByAttn++;
-          if (_matchFilters(item)) matched.add(item);
+          if (_matchFilters(item)) {
+            matched.add(item);
+            if (dayMap != null) {
+              final t = item.when;
+              final dk = t.year * 10000 + t.month * 100 + t.day;
+              final day = dayByKey[dk] ??= DateTime(t.year, t.month, t.day);
+              (dayMap[day] ??= <MediaItem>[]).add(item);
+            }
+          }
         }
         if ((index & 1023) == 1023) {
           _viewScanned = index + 1;
@@ -1923,6 +1950,9 @@ class Library extends ChangeNotifier {
       _viewScanned = snapshot.length;
       _viewMatched = matched.length;
       _viewStage = 'sort';
+      traceLog('VJOB scan ${stage.elapsedMilliseconds}ms n=${snapshot.length} '
+          'hit=${matched.length} view=${view.name}');
+      stage.reset();
       notifyListeners();
 
       final compare = page == 'recent'
@@ -1935,9 +1965,13 @@ class Library extends ChangeNotifier {
                   return d != 0 ? d : b.when.compareTo(a.when);
                 }
               : kSorts.firstWhere((s) => s.id == sortId, orElse: () => kSorts.first).compare;
-      await _sortCooperative(matched, compare, () => generation == _viewGeneration);
+      if (_needsOrderedList) {
+        await _sortCooperative(matched, compare, () => generation == _viewGeneration);
+      }
       if (generation != _viewGeneration) return;
-      if (groupId == 'center' && (page == 'all' || query.isNotEmpty)) {
+      traceLog('VJOB sort ${stage.elapsedMilliseconds}ms ordered=$_needsOrderedList');
+      stage.reset();
+      if (groupId == 'center' && _needsOrderedList && (page == 'all' || query.isNotEmpty)) {
         _centreFirst(matched);
         await _yieldView(generation);
       }
@@ -1945,13 +1979,18 @@ class Library extends ChangeNotifier {
       // 沉底只在「不隐藏」时生效；勾了显示隐藏就按原排序完整展示，
       // 否则用户会看到隐藏项被挪到末尾，误以为是排序被改了。
       final cut = attentionCutHere;
-      // 已经按关注度排序时分母就是关注度本身，再沉底会把顺序打乱。
-      // 全景页也不沉底：点进某个盘就是看那里的时间/名称顺序。
-      final shouldSink = attentionScopedPage && cut <= 0 && attentionSink && sortId != 'attention';
+      // 顺序无关的视图（时间轴）不做这两段沉底：搬到末尾对「按日期分组」
+      // 没有任何效果，而每段都要 17 万次判定加十来次让出。实测整段 4.6 秒，
+      // 其中计算只占 0.3 秒，其余全是每次让出等一帧——搬位置的钱花得没道理。
+      // 计数照旧，底栏的数字不变。
+      final ordered = _needsOrderedList;
+      final shouldSink =
+          ordered && attentionScopedPage && cut <= 0 && attentionSink && sortId != 'attention';
       var lowCount = 0;
       if (shouldSink) {
         final low = <MediaItem>[];
         final high = <MediaItem>[];
+        var n = 0;
         for (final i in matched) {
           if (attentionOf(i).score < kAttentionLow) {
             lowCount++;
@@ -1959,6 +1998,7 @@ class Library extends ChangeNotifier {
           } else {
             high.add(i);
           }
+          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
         }
         if (low.isNotEmpty) {
           matched
@@ -1967,9 +2007,11 @@ class Library extends ChangeNotifier {
             ..addAll(low);
           await _yieldView(generation);
         }
-      } else {
+      } else if (ordered) {
+        var n = 0;
         for (final i in matched) {
           if (isAttentionHidden(i) || attentionOf(i).score < kAttentionLow) lowCount++;
+          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
         }
       }
       // 不关注目录：命中规则的沉到最末（在低关注度沉底之上），条数单独
@@ -1977,15 +2019,31 @@ class Library extends ChangeNotifier {
       // 只是挪位置，不删除——索引里它们一条不少。
       var mutedCount = 0;
       _viewStage = 'sink';
-      if (muteSink) {
+      // 分片实测：一段同步块最长多久。整段 4 秒是「每条都慢」还是「某一刀
+      // 特别长（GC / 系统调用）」，只有这个数能分清。
+      var sinkChunkMax = 0;
+      var chunkAt = stage.elapsedMilliseconds;
+      if (!ordered) {
+        // 只数不搬，也就不必让出：一遍 0.3 秒，让十来次反而要等十来帧。
+        for (final i in matched) {
+          if (isMuted(i)) mutedCount++;
+        }
+      } else if (muteSink) {
         final keep = <MediaItem>[];
         final muted = <MediaItem>[];
+        var n = 0;
         for (final i in matched) {
           if (isMuted(i)) {
             mutedCount++;
             muted.add(i);
           } else {
             keep.add(i);
+          }
+          if ((++n & kSinkChunk) == kSinkChunk) {
+            final at = stage.elapsedMilliseconds;
+            if (at - chunkAt > sinkChunkMax) sinkChunkMax = at - chunkAt;
+            chunkAt = at;
+            await _yieldView(generation);
           }
         }
         if (muted.isNotEmpty) {
@@ -1996,13 +2054,21 @@ class Library extends ChangeNotifier {
           await _yieldView(generation);
         }
       } else {
+        var n = 0;
         for (final i in matched) {
           if (isMuted(i)) mutedCount++;
+          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
         }
       }
       _mutedInView = mutedCount;
+      traceLog('VJOB sink ${stage.elapsedMilliseconds}ms muted=$mutedCount '
+          'chunkMax=${sinkChunkMax}ms');
       _viewAll = matched;
       _viewVisible = matched.take(_viewLimit).toList(growable: false);
+      if (dayMap != null) {
+        _dayBuckets = dayMap;
+        _daySource = matched;
+      }
       _viewLoading = false;
       _viewStage = 'done';
       _attnHiddenInView = hiddenByAttn;
@@ -2021,13 +2087,15 @@ class Library extends ChangeNotifier {
           attnHidden: hiddenByAttn,
           scanned: _viewScanned,
           matched: _viewMatched,
+          days: identical(_daySource, matched) ? _dayBuckets : null,
         );
         while (_viewCache.length > _viewCacheLimit) {
           _viewCache.remove(_viewCache.keys.first);
         }
       }
       // 全景页不弹「要不要藏掉低关注」：那里本来就不做关注度筛选。
-      if (attentionScopedPage) _maybeOfferAttention(lowCount);
+      // 顺序无关的视图连 lowCount 都没数（见上面的 ordered），别拿 0 去弹。
+      if (attentionScopedPage && ordered) _maybeOfferAttention(lowCount);
       notifyListeners();
     } on _CancelledJob {
       // 新页面 / 新筛选已接管，旧任务安静退出。
@@ -2043,9 +2111,27 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// 沉底段（关注度 / 不关注目录）的分片粒度。
+  ///
+  /// 这两段原先是一整条同步 for 循环：18.9 万条 × `isMuted()`（首次要按目录
+  /// 建缓存），实测一口气吃掉 4.1 秒，帧一条都出不来，用户点完视图就定住。
+  /// 每 16384 条让出一次，最长同步块回到几十毫秒。
+  static const int kSinkChunk = 16383;
+
+  /// 这一页要不要「排好序的一份完整列表」。
+  ///
+  /// 时间轴只按日期/小时取数，行的先后由日期决定，和排序键无关——把 18.9 万
+  /// 条归并一遍白烧一秒多，还多出几十次让出。视图规格（ViewSpec）在 UI 层，
+  /// 这里只留这一条数据层判断，避免 library 反向依赖 ui。
+  bool get _needsOrderedList => view != LibraryView.timeline;
+
   /// 接近底部时展开下一批。索引早已在本机，这不是联网分页；它限制的是
   /// 布局计划、组件数量与缩略图解码并发，避免大分类一次性挤满内存。
   void loadMoreItems() {
+    // 时间轴按「一个月 / 一天」取数，范围由年月选择器决定，与滚动无关。
+    // 它内部用的是 daysByDate（全量聚合），不看分页后的 items——放行只会
+    // 白跑一批 item 的构建，还会让「这个月有多少个」在加载前后对不上。
+    if (view == LibraryView.timeline) return;
     if (!hasMoreItems || _revealing) return;
     final now = DateTime.now();
     // 窗口正在被拖着改大小：这一会儿不接新内容。
@@ -3775,6 +3861,7 @@ class _ViewResult {
     required this.attnHidden,
     required this.scanned,
     required this.matched,
+    this.days,
   });
 
   final List<MediaItem> all;
@@ -3783,5 +3870,10 @@ class _ViewResult {
   final int attnHidden;
   final int scanned;
   final int matched;
+
+  /// 顺序无关视图（时间轴）顺带产出的按日聚合：扫描时已经把每条读过了，
+  /// 在这里分桶等于免费。键是 `all`（同一个列表对象），缓存命中时直接装回，
+  /// 不必再对着 17 万条冷数据走一遍（AOT 实测那一趟 2.3 秒）。
+  final Map<DateTime, List<MediaItem>>? days;
 }
 

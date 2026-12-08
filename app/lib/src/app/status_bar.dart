@@ -48,7 +48,12 @@ class StatusBar extends StatelessWidget {
               // 始终写清「显示」只是已展开的那部分，别把匹配总数当已渲染数。
               // 整理中且还没有任何结果时，数字写 `—` 而不是 `0`：0 是结论，
               // 「还不知道」是另一回事，用户不该被一个结论骗一次。
-              '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 ${loading && count == 0 ? '—' : '$count'}',
+              //
+              // 时间轴没有「已展开多少」这个概念——它的范围由年月选择器决定，
+              // 一次取一个月/一天。这里再写「显示 120」就是在暗示还能往下加载。
+              lib.view == LibraryView.timeline
+                  ? '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}'
+                  : '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 ${loading && count == 0 ? '—' : '$count'}',
               style: numStyle,
             ),
             // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
