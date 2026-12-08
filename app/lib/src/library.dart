@@ -729,7 +729,12 @@ class Library extends ChangeNotifier {
      失效只认数据版本（`_version` / `_attnVersion` / `_muteVersion` 已经在
      key 里，命中前必然对得上）；页面、筛选、排序只是 key 的不同取值，
      不清空——清了就等于把「切回来」这个最该被救的场景一起清了。 */
-  static const int _viewCacheLimit = 2;
+  /// 视图结果缓存上限。
+  ///
+  /// 4 → 2 是担心「钉住四份旧列表」把堆压上去；实测 2 又太紧：时间轴 ↔ 列表
+  /// 来回切一次就把另一份挤掉了。3 是能容下「主视图 + 一个对照视图 + 一个
+  /// 刚离开的视图」的最小值。
+  static const int _viewCacheLimit = 3;
   final Map<String, _ViewResult> _viewCache = <String, _ViewResult>{};
 
   /// 最近一次落定的 [_viewAll] 的 rel → 下标。预览打开时要在十几万项里
@@ -2779,6 +2784,20 @@ class Library extends ChangeNotifier {
   /// 密度对目标列宽的倍率。1 档是基准（172 / 208 那些数都是它），
   /// 紧凑档把列压窄约 18%，宽松档放大 26%——列数因此会差 1–2 列。
   double get densityScale => const [0.82, 1.0, 1.26][density.clamp(0, 2)];
+
+  /// 当前视图到底吃不吃密度。
+  ///
+  /// 只有「一屏铺多少张」是密度能改的东西：瀑布流与网格改列宽，列表改行高。
+  /// 文件夹是树、时间轴是月格，两者都不读 [density]——它们的尺寸由层级和
+  /// 日历格子决定，塞一个密度档只会让按钮点了没反应，所以工具栏直接不给这个钮。
+  bool get viewSupportsDensity => switch (view) {
+        LibraryView.waterfall ||
+        LibraryView.masonry ||
+        LibraryView.grid ||
+        LibraryView.list =>
+          true,
+        LibraryView.timeline || LibraryView.folder => false,
+      };
 
   void setCollectionRows(bool rows) {
     if (rows == collectionRows) return;

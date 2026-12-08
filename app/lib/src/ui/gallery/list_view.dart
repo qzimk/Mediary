@@ -42,7 +42,7 @@ class _ListView extends StatelessWidget {
       valueListenable: lib.selectionRev,
       builder: (context, _, __) => ListView.builder(
         controller: controller,
-        padding: const EdgeInsets.fromLTRB(22, 8, 22, 40),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 64),
         itemCount: items.length,
         itemBuilder: (context, index) {
           final item = items[index];

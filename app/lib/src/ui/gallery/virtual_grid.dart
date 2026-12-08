@@ -36,7 +36,7 @@ class VirtualGrid extends StatefulWidget {
 }
 
 class _VirtualGridState extends State<VirtualGrid> {
-  static const double _gap = 6;
+  static const double _gap = 8;
 
   /// 分组头 / 日期头 / 末尾条的确切高度。
   ///
@@ -389,7 +389,7 @@ class _VirtualGridState extends State<VirtualGrid> {
           valueListenable: ThumbEngine.scrubSignal,
           builder: (context, scrubbing, _) => ListView.custom(
             controller: widget.controller,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 48),
             // 视口外预取一屏多，滚动时下一批卡片的解码已经开跑（相册主流做法）。
             // 从 420 收到 260：预取区里的每一格都会真的建出卡片、发一次缩略图
             // 请求，420 意味着常驻多建一屏半的卡；260 仍够滚轮连滚一屏不空档。

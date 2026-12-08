@@ -286,7 +286,10 @@ class Toolbar extends StatelessWidget {
           // 密度：三根竖条，点一下换一档（紧凑 → 标准 → 宽松 → 紧凑）。
           // 不展开成下拉：它只有三个值，而工具栏右侧已经没有空位再塞一个
           // 带文字的控件了；三根条的形态本身就在说明「一屏放几张」。
-          _DensityButton(lib: lib),
+          //
+          // 只在吃密度的视图上出现：文件夹是树、时间轴是月格，两者的尺寸
+          // 由层级和日历格子决定，摆一个点了没反应的按钮比不摆更糟。
+          if (lib.viewSupportsDensity) _DensityButton(lib: lib),
               ]),
             ),
         ],
