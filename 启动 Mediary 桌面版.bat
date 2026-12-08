@@ -66,7 +66,9 @@ set "STAMPVAL="
 if exist "%STAMP%" set /p STAMPVAL=<"%STAMP%"
 if defined STAMPVAL echo [i] 构建印记：%STAMPVAL%
 echo [i] 启动 Mediary 原生窗口
-start "" "%EXE%"
+rem 交给隐藏窗口的看护脚本：正常关窗就结束，崩了（0xC0000005 这类）自动重开，
+rem 最多三次。bat 本身立刻退出，不占一个黑框。
+start "" /min powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0service\run_ui.ps1" -Exe "%EXE%" -WorkDir "%~dp0."
 exit /b 0
 
 rem ============================================================
