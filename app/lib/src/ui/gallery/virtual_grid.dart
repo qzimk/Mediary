@@ -152,15 +152,17 @@ class _VirtualGridState extends State<VirtualGrid> {
   ///
   /// 攒行判定只有一条：**同样能铺满时，选行高更接近名义值的那种切法**。
   /// 加进这一张才铺满、但退掉它之后的切法反而离名义行高更近 → 把这张退回去
-  /// 留给下一行；否则就地收行。效果是行高在 260 上下小幅浮动（实测大多落在
-  /// 210–300），不会出现某一行突然变成一条窄边或一排队头。
+  /// 留给下一行；否则就地收行。效果是行高在名义值上下小幅浮动（实测大多落在
+  /// 名义值的 0.8–1.15 倍），不会出现某一行突然变成一条窄边或一排队头。
   ///
   /// 图片始终按原比例显示：不裁、不拉扁，只是缩放。分组视图里每个日期都是
   /// 一段，段末那行也尽力铺满：撑到名义行高 1.8 倍以内就铺满（一天剩四五张时
   /// 常见），再宽就不干——两张图铺满整屏会变成一对大头照，那时宁可右侧留白。
   List<_GridEntry> _justified(List<MediaItem> list, double width) {
-    const targetH = 260.0;
-    const maxH = targetH * 1.8;
+    // 名义行高跟着密度档走：行式瀑布流的密度就是「一行多高」，
+    // 由它反解每张卡的宽度（行永远铺满屏宽），所以改行高就等于整屏变疏变密。
+    final targetH = 260 * widget.lib.densityScale;
+    final maxH = targetH * 1.8;
     if (width <= 0) return const [];
     // 整列都是音频时走专用行布局：卡高固定、宽度即时长。
     // 图片那套「按比例解行高」的逻辑套到音频上，卡宽和卡高会一起变，
@@ -246,26 +248,31 @@ class _VirtualGridState extends State<VirtualGrid> {
     return out;
   }
 
-  /// 听觉页的行式瀑布流：行高恒为 [kAudioRowHeight]，卡宽由时长决定
-  /// （见 [audioWidthOf]）。一行装不下时把这一行剩下的空隙按比例摊给已有的
+  /// 听觉页的行式瀑布流：行高恒为 [kAudioRowHeight] × 密度档，卡宽由时长决定
+  /// （见 [audioWidthOf]）。行高和卡宽同乘一个密度系数，所以「宽度 = 时长」的
+  /// 刻度关系不因密度档改变；一行装不下时把这一行剩下的空隙按比例摊给已有的
   /// 卡——等比放大不改变「谁比谁长」，宽度仍然是可比的时间轴。
   ///
   /// 最后一行不满就按自然宽度左对齐，不拉满：一屏只有三首歌时把三张抻平，
   /// 三首歌会变成一样宽，"哪首更长"当场失真。
   List<_GridEntry> _audioRows(List<MediaItem> list, double width) {
-    const h = kAudioRowHeight;
+    final d = widget.lib.densityScale;
+    final h = kAudioRowHeight * d;
     final out = <_GridEntry>[];
     var row = <MediaItem>[];
     var sum = 0.0;
 
+    // 卡宽同乘密度系数：只改行高不改宽会把卡压成横条，宽高比失真。
+    double wOf(MediaItem it) => audioWidthOf(it) * d;
+
     List<double> widthsFor(List<MediaItem> items, double scale) => [
-          for (final it in items) audioWidthOf(it) * scale,
+          for (final it in items) wOf(it) * scale,
         ];
 
     void flush({required bool fill}) {
       final gaps = _gap * (row.length - 1);
       final avail = width - gaps;
-      final natural = row.fold<double>(0, (s, it) => s + audioWidthOf(it));
+      final natural = row.fold<double>(0, (s, it) => s + wOf(it));
       // 铺满：整行等比缩放到正好填满；末行：不缩，留白。
       var scale = fill && natural > 0 ? avail / natural : 1.0;
       if (fill && scale < 1.0) scale = 1.0; // 横向不压，宁可换行
@@ -284,7 +291,7 @@ class _VirtualGridState extends State<VirtualGrid> {
     }
 
     for (final item in list) {
-      final w = audioWidthOf(item);
+      final w = wOf(item);
       if (row.isNotEmpty && sum + _gap + w > width) {
         flush(fill: true);
       }
