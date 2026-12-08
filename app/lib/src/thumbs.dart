@@ -240,6 +240,18 @@ class ThumbEngine {
         deferred: true,
       ));
     }
+    // 焦点期（用户在预览里）同理：卡片没人看。而且这时候连队都不排——
+    // 排进去再被取消，白占一次队列和一次状态回调。焦点结束由关闭预览那边
+    // 发一次 scrollSignal 叫在屏卡片重新请求。
+    if (TaskScheduler.instance.hasFocus) {
+      return Future.value(ThumbResult(
+        aspect: item.aspect ?? _defaultAspect(item.kind),
+        color: _hueColor(item),
+        width: item.width,
+        height: item.height,
+        deferred: true,
+      ));
+    }
     _missCount++;
 
     final future = _build(item).then((result) {

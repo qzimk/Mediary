@@ -17,6 +17,7 @@ import 'models.dart';
 import 'mute_rules.dart';
 import 'perf.dart';
 import 'perf/frames.dart' show traceSpan;
+import 'perf/tasks.dart' show TaskScheduler, FocusHandle;
 import 'plat/dom.dart';
 import 'plat/trace.dart';
 import 'thumbs.dart';
@@ -288,6 +289,8 @@ class Library extends ChangeNotifier {
     _attnCache.clear();
     // 「低关注 · 待整理」是关注度算出来的集合，手动判定后要跟着重算。
     _collectionsVersion = -1;
+    // 关注度决定沉底顺序，缓存里那几份结果跟着作废。
+    _viewCache.clear();
     _persistPrefs();
   }
 
@@ -460,6 +463,8 @@ class Library extends ChangeNotifier {
     _muteByDir.clear();
     _mutedTotalCache = -1;
     _mutedByRuleVersion = -1;
+    // 命中项变了 → 沉底顺序变了 → 缓存里那几份结果作废。
+    _viewCache.clear();
     _persistPrefs();
   }
 
@@ -696,6 +701,43 @@ class Library extends ChangeNotifier {
   bool _viewLoading = false;
   DateTime _lastReveal = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// 最近一次窗口尺寸变化。只记时间，不 notify —— 它只用来给增量加载设一道
+  /// 「手还在动就先别长」的闸。
+  DateTime _resizeAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Shell 在 build 里发现窗口尺寸变了就调这里。
+  void noteResize() => _resizeAt = DateTime.now();
+
+  /// 构视图当前走到哪一步。界面据此决定「该显示骨架、还是显示上次的结果」，
+  /// 也供取证通道读一行 `stage=…`。
+  String _viewStage = 'idle';
+  String get viewStage => _viewStage;
+
+  /* ---------------- 视图结果缓存 ----------------
+     18.9 万条扫一遍 + 归并排序，在这台机器上约 0.7–1.5 秒。用户切页的
+     真实习惯是「点错了立刻退回来」「在几个盘之间来回看」——同一个 key 一天
+     要被重算几十次，这是纯浪费。
+
+     缓存的是**匹配后的列表引用**（不是文件数据的拷贝），一项 8 字节指针，
+     17 万条约 1.4MB。但「几 MB」只是表面账：被缓存钉住的旧列表连带它引用
+     的整片 MediaItem 都进不了老年代回收，长时间跑下来堆越来越碎。全量门禁
+     里曾经表现成 E3 那一帧 build 5.1 秒（单独跑只要 200ms）。
+
+     所以只留 2 个。真实习惯是「在相邻两个盘之间来回看」，2 个已经覆盖；
+     第 3 个 key 的收益远小于它带来的堆压力。
+
+     失效只认数据版本（`_version` / `_attnVersion` / `_muteVersion` 已经在
+     key 里，命中前必然对得上）；页面、筛选、排序只是 key 的不同取值，
+     不清空——清了就等于把「切回来」这个最该被救的场景一起清了。 */
+  static const int _viewCacheLimit = 2;
+  final Map<String, _ViewResult> _viewCache = <String, _ViewResult>{};
+
+  /// 最近一次落定的 [_viewAll] 的 rel → 下标。预览打开时要在十几万项里
+  /// 找到「用户点的那一个」，线性扫一遍要几十毫秒，点下去就卡一下。
+  Map<String, int> _relIndex = const {};
+  int get viewCacheHits => _viewCacheHits;
+  int _viewCacheHits = 0;
+
   /// 正在分帧展开一批（见 [_revealStep]）。展开期间不再接受新的展开请求：
   /// `hasMoreItems` 在这段时间里仍为真，没有这道闸门，滚到底会一路叠批。
   bool _revealing = false;
@@ -776,7 +818,13 @@ class Library extends ChangeNotifier {
   /// 它们都不吃 [_viewVisible] 的批量上限，底栏也就不该报「显示 120 / 已匹配」。
   bool get isFileStream =>
       !const {'recap', 'collections', 'settings', 'dups'}.contains(page);
-  double get viewProgress => items.isEmpty ? 1 : (_viewScanned / items.length).clamp(0, 1);
+  /// 进度只在「还在整理」时有意义。整理完了就是 100%——
+  /// 索引是分批灌进来的，较早跑完的构视图 `_viewScanned` 会停在当时
+  /// 的条数上，硬除以后来的总量会报出「已完成但 4%」这种自相矛盾的读数。
+  double get viewProgress {
+    if (_viewStage == 'done' || _viewStage == 'idle') return 1;
+    return items.isEmpty ? 1 : (_viewScanned / items.length).clamp(0, 1);
+  }
 
   /* 时间轴要的是「每天有多少」，不是「已展开的那一段」。按日分桶只对
      已排序的全集做一次，靠 _viewAll 的身份变化失效，滚动展开不会重算。 */
@@ -817,6 +865,9 @@ class Library extends ChangeNotifier {
     // 数据变了：目录分布与关注度缓存都要重算。
     _dirFanout = const {};
     _attnCache.clear();
+    // 视图结果缓存按 key 里带的版本号本来也不会命中，但旧版本留在 LRU 里
+    // 只会白占四个槽位——数据一变就整批丢掉。
+    _viewCache.clear();
   }
 
   /// 派生元数据变化（如网页可展示判定翻转）会改变分组、中心归属与集合封面，
@@ -1736,6 +1787,36 @@ class Library extends ChangeNotifier {
   /// 当前已完整排序的结果，仅供全选等明确需要全集的操作使用。
   List<MediaItem> filteredForSelection() => _viewAll.isNotEmpty ? _viewAll : _viewVisible;
 
+  /// 预览会话里「第几个 / 共几个」用。
+  ///
+  /// 以前是 `list.indexWhere`，17 万项里找一个要十几到几十毫秒 —— 点下去那
+  /// 一下就是卡一下。所以这里建一张 rel → 下标。
+  ///
+  /// 但**只在真的要用的时候建**：把这个循环放进构视图落定那一刻，等于让
+  /// 「切到全部文件」多背几百毫秒的同步块（门禁 F4 直接红了）。用户点开预览
+  /// 时建一次，那一下在焦点车道上，本来就允许他等。
+  int indexOfInView(MediaItem item) {
+    var hit = _relIndex[item.rel];
+    if (hit == null) {
+      final list = filteredForSelection();
+      if (list.isEmpty) return -1;
+      _relIndex = {
+        for (var i = 0; i < list.length; i++) list[i].rel: i,
+      };
+      hit = _relIndex[item.rel];
+      if (hit != null) return hit;
+      // rel 不在表里（极少数 rel 撞空的条目）：退回逐项比对。
+      return list.indexWhere((i) => i.id == item.id);
+    }
+    return hit;
+  }
+
+  /// 预览打开时列表还没整理完（构视图在跑）。
+  ///
+  /// 这时候会话列表只能给「用户此刻看到的那一列」，翻到头就停 —— 不能假装
+  /// 后面还有全集，用户滑到尽头什么都不出现比「到底了就到底了」更让人困惑。
+  bool get previewPartial => _viewLoading;
+
   void _startViewJob(String key) {
     final generation = ++_viewGeneration;
     // 同一身份的重算视为「刷新」：保留旧结果直到新结果就绪。
@@ -1745,6 +1826,21 @@ class Library extends ChangeNotifier {
     final keep = identity == _viewIdentity && _viewVisible.isNotEmpty;
     _viewIdentity = identity;
     _viewKey = key;
+    // 缓存命中：直接把上次的结果装回去，不排队、不扫、不排序。
+    // 这里可能正处在 build 里（filtered() 是 build 调进来的），所以通知要
+    // 挪到帧后，否则就是 setState during build 那条断言。
+    final hit = _viewCache.remove(key);
+    if (hit != null) {
+      _viewCache[key] = hit; // remove + put = 移到 LRU 尾
+      _viewCacheHits++;
+      _applyResult(hit);
+      _viewLoading = false;
+      _revealing = false;
+      _revealTarget = 0;
+      _viewStage = 'done';
+      _notifySoon();
+      return;
+    }
     if (!keep) {
       _viewAll = const [];
       _viewVisible = const [];
@@ -1752,18 +1848,47 @@ class Library extends ChangeNotifier {
       // 旧页面的分帧展开必须立刻作废：它的 `_viewAll` 已经不是这一个了。
       _revealing = false;
       _revealTarget = 0;
+      _relIndex = const {};
     } else if (_viewLimit < _viewVisible.length) {
       _viewLimit = _viewVisible.length;
     }
     _viewScanned = 0;
     _viewMatched = 0;
     _viewLoading = true;
+    _viewStage = 'scan';
     // 不在 build 中做重活；任务从下一次事件循环开始，点击先完成绘制。
     Future<void>.delayed(Duration.zero, () => _runViewJob(generation, key));
   }
 
+  /// 把一份缓存结果装回当前视图状态。不 notify —— 时机由调用方定。
+  void _applyResult(_ViewResult r) {
+    _viewAll = r.all;
+    _viewLimit = r.limit;
+    _viewVisible = r.limit >= r.all.length ? r.all : r.all.take(r.limit).toList(growable: false);
+    _mutedInView = r.mutedInView;
+    _attnHiddenInView = r.attnHidden;
+    _viewScanned = r.scanned;
+    _viewMatched = r.matched;
+    // 下标表跟着换了一份列表就失效，交给 indexOfInView 懒建。
+    _relIndex = const {};
+  }
+
+  /// 在本帧画完之后 notify。build 期间不通知，非 build 时立即通知。
+  ///
+  /// `filtered()` 是从 build 里调的，缓存命中就发生在那里。直接 notify 会命中
+  /// 「setState() called during build」；全部推迟一帧又让底栏数字慢半拍。
+  void _notifySoon() {
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      notifyListeners();
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (hasListeners) notifyListeners();
+    });
+  }
+
   Future<void> _yieldView(int generation) async {
-    await Future<void>.delayed(const Duration(milliseconds: 1));
+    await TaskScheduler.instance.yieldForFocus();
     if (generation != _viewGeneration) throw _CancelledJob();
   }
 
@@ -1779,6 +1904,8 @@ class Library extends ChangeNotifier {
       final matched = <MediaItem>[];
       var hiddenByAttn = 0;
       final cutHere = attentionCutHere;
+      // 块大小和让出节奏都保持 1024：细化到 256 那版让出次数翻 4 倍，
+      // 进页 p99 从 163ms 涨到 2.3 秒——让出比它省下的那点占用贵得多。
       for (var index = 0; index < snapshot.length; index++) {
         final item = snapshot[index];
         final inPage = collectionIds != null ? collectionIds.contains(item.rel) : _inPage(item);
@@ -1789,13 +1916,13 @@ class Library extends ChangeNotifier {
         if ((index & 1023) == 1023) {
           _viewScanned = index + 1;
           _viewMatched = matched.length;
-          // 高频进度不逐块 notify；合帧到约 80ms 一次。
           if ((index & 2047) == 2047) notifyListeners();
           await _yieldView(generation);
         }
       }
       _viewScanned = snapshot.length;
       _viewMatched = matched.length;
+      _viewStage = 'sort';
       notifyListeners();
 
       final compare = page == 'recent'
@@ -1849,6 +1976,7 @@ class Library extends ChangeNotifier {
       // 记下来，底栏和设置页要如实显示「其中 N 项来自不关注目录」。
       // 只是挪位置，不删除——索引里它们一条不少。
       var mutedCount = 0;
+      _viewStage = 'sink';
       if (muteSink) {
         final keep = <MediaItem>[];
         final muted = <MediaItem>[];
@@ -1876,7 +2004,28 @@ class Library extends ChangeNotifier {
       _viewAll = matched;
       _viewVisible = matched.take(_viewLimit).toList(growable: false);
       _viewLoading = false;
+      _viewStage = 'done';
       _attnHiddenInView = hiddenByAttn;
+      // rel → 下标**不在落定时建**。17 万条往 HashMap 里塞一遍是几百毫秒的
+      // 同步块，正落在「进页那一帧」上（门禁 F4 实测 p99 从 163ms 涨到
+      // 2362ms 就是它）；缓存里再存 4 份还白占几十 MB 常驻内存。
+      // 改成真有人点预览时才懒建，见 indexOfInView。
+      _relIndex = const {};
+      // 落定才写缓存：中途被取消的半成品不能进 LRU，否则下次命中就是一份缺项的结果。
+      if (generation == _viewGeneration) {
+        _viewCache.remove(key);
+        _viewCache[key] = _ViewResult(
+          all: matched,
+          limit: _viewLimit,
+          mutedInView: mutedCount,
+          attnHidden: hiddenByAttn,
+          scanned: _viewScanned,
+          matched: _viewMatched,
+        );
+        while (_viewCache.length > _viewCacheLimit) {
+          _viewCache.remove(_viewCache.keys.first);
+        }
+      }
       // 全景页不弹「要不要藏掉低关注」：那里本来就不做关注度筛选。
       if (attentionScopedPage) _maybeOfferAttention(lowCount);
       notifyListeners();
@@ -1885,8 +2034,10 @@ class Library extends ChangeNotifier {
     } catch (_) {
       if (generation != _viewGeneration) return;
       _viewLoading = false;
+      _viewStage = 'idle';
       _viewAll = const [];
       _viewVisible = const [];
+      _relIndex = const {};
       notifyListeners();
       toast('整理当前页面时出现问题，请重试');
     }
@@ -1897,6 +2048,12 @@ class Library extends ChangeNotifier {
   void loadMoreItems() {
     if (!hasMoreItems || _revealing) return;
     final now = DateTime.now();
+    // 窗口正在被拖着改大小：这一会儿不接新内容。
+    //
+    // 拖窗口时每一帧宽度都不同，列数跟着重算、卡片跟着重排；这时候再放进
+    // 一批新条目，用户看到的是「边拖边跳」。停手 120ms 之后才认这次变化，
+    // 拖拽期间画面稳定在旧布局上——宁可晚一帧长出来，也不要边拖边抖。
+    if (now.difference(_resizeAt).inMilliseconds < 120) return;
     if (now.difference(_lastReveal).inMilliseconds < 250) return;
     _lastReveal = now;
     final target = _viewLimit + _nextBatch;
@@ -1996,10 +2153,16 @@ class Library extends ChangeNotifier {
     var source = List<MediaItem>.from(list);
     var target = List<MediaItem>.from(list);
     var operations = 0;
+    // 让出是「等一帧」（≈16.6ms）。一次让出换 131072 次比较，17 万条归并
+    // 约 300 万次操作，也就 23 次让出 ≈ 0.4 秒；设成 16384 会是 190 次、
+    // 3 秒，光让出就把这一页拖成 4 秒。单次让出前 131072 次比较约 13ms，
+    // 一帧做完仍在预算内。
+    const breatheEvery = 16384;
 
     Future<void> breathe() async {
       operations = 0;
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+      // 排序是这一页最贵的一段：18.9 万条归并。焦点期同样让开。
+      await TaskScheduler.instance.yieldForFocus();
       if (!valid()) throw _CancelledJob();
     }
 
@@ -2014,15 +2177,15 @@ class Library extends ChangeNotifier {
           } else {
             target[k++] = source[j++];
           }
-          if (++operations >= 16384) await breathe();
+          if (++operations >= breatheEvery) await breathe();
         }
         while (i < mid) {
           target[k++] = source[i++];
-          if (++operations >= 16384) await breathe();
+          if (++operations >= breatheEvery) await breathe();
         }
         while (j < right) {
           target[k++] = source[j++];
-          if (++operations >= 16384) await breathe();
+          if (++operations >= breatheEvery) await breathe();
         }
       }
       final swap = source;
@@ -2314,12 +2477,24 @@ class Library extends ChangeNotifier {
     return null;
   }
 
+  String? _pageFlipId;
+  DateTime _pageFlipAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   void setPage(String id) {
+    final now = DateTime.now();
+    // 连点侧栏同一个入口：第二下是手抖，不是「又要重扫一遍」。
+    // 真换了目标就立刻放行——用户连点两个不同页面是明确意图。
+    if (id != page) {
+      if (id == _pageFlipId && now.difference(_pageFlipAt).inMilliseconds < 400) return;
+      _pageFlipId = id;
+      _pageFlipAt = now;
+    }
     // 单类型入口属于某个中心，换页时必须失效，否则会把上一个中心的
     // 类型条件带到新页面，出现空列表。
     if (id != page) {
       filterGroup = null;
       _pushNav();
+      _holdNavFocus();
     }
     page = id;
     // 从图片页带着列宽瀑布流走进听觉页：那个视图对音频没有意义（等宽横条
@@ -2337,6 +2512,28 @@ class Library extends ChangeNotifier {
      推栈只发生在真正换页的地方（setPage），所以点侧栏、点盘符、进集合
      都会留下一步；在同页里换视图不会把栈撑满。 */
   final List<NavPoint> _nav = [];
+
+  /* ---------------- 导航短焦点 ----------------
+     切页 / 切视图 / 改筛选时，用户是在「跳」不是在「看」：新页面第一屏要
+     解几十张卡片，如果构视图同时满速扫 18.9 万条，第一屏就出不来。
+     短焦点把后台压住 400ms，让首屏先落地；到点自动放开，用户不动后台接着干。
+
+     预览开着的时候不抢：那边的图才是用户此刻盯着的东西。 */
+  FocusHandle? _navFocus;
+  Timer? _navFocusTimer;
+
+  void _holdNavFocus() {
+    if (TaskScheduler.instance.hasFocus) return;
+    _navFocus?.end();
+    final h = TaskScheduler.instance.beginFocus('nav');
+    _navFocus = h;
+    _navFocusTimer?.cancel();
+    _navFocusTimer = Timer(const Duration(milliseconds: 400), () {
+      if (!identical(_navFocus, h)) return;
+      h.end();
+      _navFocus = null;
+    });
+  }
 
   /// 有地方可退：要么还有上一页，要么当前有查询（回退先把搜索退掉）。
   bool get canGoBack => _nav.isNotEmpty || query.isNotEmpty;
@@ -2389,6 +2586,9 @@ class Library extends ChangeNotifier {
   void setQuery(String value) {
     if (value != query) _hitPaths.clear();
     query = value;
+    // 每敲一个字都换一次 key，构视图跟着重扫。短焦点让新结果的第一批
+    // 先出来，而不是让「上一轮扫描」和「这一轮扫描」在同一个 UI 线程上打架。
+    if (value.isNotEmpty) _holdNavFocus();
     notifyListeners();
     // 一个汉字也可能是结构化条件（「竖」「暖」），所以不再要求 ≥2 字符。
     if (localOnline && value.trim().isNotEmpty) {
@@ -2476,6 +2676,7 @@ class Library extends ChangeNotifier {
   void setView(LibraryView v) {
     // 音频页被旧设置带进列宽瀑布流时，落回行式：那里才有「宽度 = 时长」。
     if (audioContext && v == LibraryView.waterfall) v = LibraryView.masonry;
+    if (v != view) _holdNavFocus();
     view = v;
     _persistPrefs();
     notifyListeners();
@@ -3363,7 +3564,8 @@ class Library extends ChangeNotifier {
 
   Future<List<HomeModule>> _computeHome(int version) async {
     Future<void> breathe() async {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+      // 首页编排也是全库级的重活（候选池 18.9 万条），同样在焦点期让开。
+      await TaskScheduler.instance.yieldForFocus();
       if (version != _version) throw _CancelledJob();
     }
 
@@ -3559,5 +3761,27 @@ class Library extends ChangeNotifier {
     }
     return m;
   }
+}
+
+/// 一次构视图的成品，按 key 留在 LRU 里。
+///
+/// 存的是 `MediaItem` 的引用而不是拷贝：索引本身已经常驻，这里多存一份
+/// 只是多一套指针，17 万项约 1.4MB —— 换来的是一次切页从 1.5 秒变 0。
+class _ViewResult {
+  const _ViewResult({
+    required this.all,
+    required this.limit,
+    required this.mutedInView,
+    required this.attnHidden,
+    required this.scanned,
+    required this.matched,
+  });
+
+  final List<MediaItem> all;
+  final int limit;
+  final int mutedInView;
+  final int attnHidden;
+  final int scanned;
+  final int matched;
 }
 
