@@ -49,6 +49,18 @@ class StatusBar extends StatelessWidget {
               '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 $count',
               style: numStyle,
             ),
+            // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
+            // 说破。用户随时能确认自己没有在看一个被裁剪过的库。
+            if (lib.mutedInView > 0) ...[
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: lib.toggleMuteSink,
+                child: Text(
+                  '· 其中 ${lib.mutedInView} 项在不关注目录',
+                  style: numStyle.copyWith(color: Pal.text4),
+                ),
+              ),
+            ],
             const SizedBox(width: 14),
           ],
           if (lib.localOnline) ...[

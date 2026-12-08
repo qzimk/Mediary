@@ -51,6 +51,7 @@ class SettingsPage extends StatelessWidget {
               ),
             ],
           ),
+          _MuteGroup(lib: lib),
           _Group(
             title: '本机扫描',
             caption: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
@@ -439,6 +440,66 @@ class _Switch extends StatelessWidget {
 }
 
 /// 文件类型显隐行：类型标题 + 该类型全部收纳扩展名，逐个点按开关。
+/// 不关注目录：一次性判定，只改「排到哪儿」，不改「收不收」。
+///
+/// 这里刻意把「索引 N 项」和「其中 M 项沉底」并排写出来：用户随时能看到
+/// 数字是完整的，只是排序被改动过。任何一条规则都可以单独关掉或删掉。
+class _MuteGroup extends StatelessWidget {
+  const _MuteGroup({required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: lib,
+      builder: (context, _) {
+        final byRule = lib.mutedByRule;
+        final muted = lib.mutedTotal;
+        final total = lib.items.length;
+        return _Group(
+          title: '不关注目录',
+          caption: '文件全部检出、全部计数、全部可搜索——这里只决定「默认排到哪儿」。'
+              '规则命中的目录整体沉到列表末尾，一条也没删；把「沉底」关掉就能看到它们回到原位。'
+              '和「文件类型」的区别：那里是一次性判定收不收，这里永远收，只是不优先看。',
+          children: [
+            _Row(
+              icon: Icons.visibility_outlined,
+              title: '索引 $total 项 · 其中 $muted 项在不关注目录',
+              subtitle: muted == 0 ? '当前没有目录命中规则。' : '这些条目仍在索引里，也会出现在搜索结果中。',
+              trailing: _Button(label: '恢复默认', onTap: lib.resetMuteRules),
+            ),
+            for (final r in lib.muteRules)
+              _Row(
+                icon: Icons.folder_off_outlined,
+                title: r.label,
+                subtitle: '${r.summary} · 命中 ${byRule[r.id] ?? 0} 项',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _Button(label: '删除', danger: true, onTap: () => lib.removeMuteRule(r.id)),
+                    const SizedBox(width: 6),
+                    _Switch(value: r.enabled, onChanged: (_) => lib.toggleMuteRule(r.id)),
+                  ],
+                ),
+              ),
+            if (lib.muteRules.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('规则已清空，所有文件都按普通文件对待。', style: Tx.faint.copyWith(height: 1.6)),
+              ),
+            _SwitchRow(
+              title: '不关注目录沉到列表末尾',
+              subtitle: lib.muteSink ? '开启：命中的文件排在每组最后，正常内容先出现。' : '关闭：命中的文件回到正常排序，方便核对。',
+              value: lib.muteSink,
+              onChanged: (_) => lib.toggleMuteSink(),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _TypeRow extends StatelessWidget {
   const _TypeRow({required this.kind, required this.exts, required this.isShown, required this.onToggle});
   final MediaKind kind;
@@ -488,6 +549,7 @@ class _TypeRow extends StatelessWidget {
         MediaKind.office => Icons.description_outlined,
         MediaKind.model => Icons.view_in_ar_outlined,
         MediaKind.design => Icons.brush_outlined,
+        MediaKind.project => Icons.architecture_outlined,
         _ => Icons.insert_drive_file_outlined,
       };
 }

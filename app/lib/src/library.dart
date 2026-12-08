@@ -14,6 +14,7 @@ import 'imps/file_access.dart';
 import 'imps/local_service.dart';
 import 'imps/pipeline.dart';
 import 'models.dart';
+import 'mute_rules.dart';
 import 'perf.dart';
 import 'perf/frames.dart' show traceSpan;
 import 'plat/dom.dart';
@@ -373,6 +374,107 @@ class Library extends ChangeNotifier {
   }
 
   final Set<String> _offerDismissed = {};
+
+  /* ---------------- 不关注目录（展示层，同样不写索引） ----------------
+     规则命中的文件照样进索引、照样参与计数和搜索，只是默认沉到末尾。
+     这是「一次性判定」：规则不变，结果就稳定，不随时间或访问频次漂移。
+     与关注度的分工：关注度管「这条文件值不值得看」，这里管「这个目录整体
+     不是我的东西」——后者不该靠打分去猜。 */
+  List<MuteRule> muteRules = defaultMuteRules();
+  bool muteSink = true; // 命中的文件沉到列表末尾；关掉就是原地平铺
+  final Map<String, String?> _muteByDir = {};
+  int _muteVersion = 0;
+  int _mutedInView = 0;
+
+  /// 这条文件属于哪个被静默的目录（null = 正常文件）。
+  /// 按目录缓存：18.9 万文件落在几万个目录里，判定一次就够。
+  String? muteRuleOf(MediaItem i) {
+    final d = i.dir;
+    if (d.isEmpty) return matchMuteRule(muteRules, i.rel);
+    if (_muteByDir.containsKey(d)) return _muteByDir[d];
+    final hit = matchMuteRule(muteRules, d);
+    _muteByDir[d] = hit;
+    return hit;
+  }
+
+  bool isMuted(MediaItem i) => muteRuleOf(i) != null;
+
+  /// 当前视图匹配到的文件里，有多少条落在不关注目录。
+  int get mutedInView => _mutedInView;
+
+  int _mutedTotalCache = -1;
+  int _mutedTotalValue = 0;
+
+  /// 全库被静默的条数。索引总数不减，这里只是把其中多少项标出来。
+  int get mutedTotal {
+    if (_mutedTotalCache == _muteVersion) return _mutedTotalValue;
+    var n = 0;
+    for (final i in items) {
+      if (isMuted(i)) n++;
+    }
+    _mutedTotalCache = _muteVersion;
+    _mutedTotalValue = n;
+    return n;
+  }
+
+  Map<String, int> _mutedByRuleCache = const {};
+  int _mutedByRuleVersion = -1;
+
+  /// 每条规则各命中多少项（设置页按规则列出来，可逐条关掉）。
+  Map<String, int> get mutedByRule {
+    if (_mutedByRuleVersion == _muteVersion) return _mutedByRuleCache;
+    final map = <String, int>{for (final r in muteRules) r.id: 0};
+    for (final i in items) {
+      final id = muteRuleOf(i);
+      if (id != null) map[id] = (map[id] ?? 0) + 1;
+    }
+    _mutedByRuleCache = map;
+    _mutedByRuleVersion = _muteVersion;
+    return map;
+  }
+
+  void _bumpMute() {
+    _muteVersion++;
+    _muteByDir.clear();
+    _mutedTotalCache = -1;
+    _mutedByRuleVersion = -1;
+    _persistPrefs();
+  }
+
+  void toggleMuteRule(String id) {
+    for (final r in muteRules) {
+      if (r.id != id) continue;
+      r.enabled = !r.enabled;
+      _bumpMute();
+      notifyListeners();
+      toast(r.enabled ? '「${r.label}」已设为不关注' : '「${r.label}」已恢复为普通目录');
+      return;
+    }
+  }
+
+  void removeMuteRule(String id) {
+    final before = muteRules.length;
+    muteRules = muteRules.where((r) => r.id != id).toList();
+    if (muteRules.length == before) return;
+    _bumpMute();
+    notifyListeners();
+    toast('规则已删除，那个目录的文件已回到默认位置');
+  }
+
+  void resetMuteRules() {
+    muteRules = defaultMuteRules();
+    _bumpMute();
+    notifyListeners();
+    toast('已恢复默认的不关注目录');
+  }
+
+  /// 沉底开关：关掉后这批文件回到正常排序里，用于核对「它们确实还在」。
+  void toggleMuteSink() {
+    muteSink = !muteSink;
+    _bumpMute();
+    notifyListeners();
+    toast(muteSink ? '不关注目录已沉到列表末尾' : '不关注目录已回到正常排序');
+  }
 
   /// 真正讲「视图」的页面：询问卡片只在这些页面上出现。
   bool get isLibraryPage => !const {'recap', 'favorites', 'recent', 'settings', 'collections'}.contains(page);
@@ -734,6 +836,19 @@ class Library extends ChangeNotifier {
         attentionShowHidden = (map['attnShow'] as bool?) ?? false;
         final asked = map['attnAsked'] as List?;
         if (asked != null) attentionAsked = asked.cast<String>().toSet();
+        // 不关注目录：存过就以存档为准（空数组 = 用户把规则全删了）。
+        final muteRaw = map['muteRules'] as List?;
+        if (muteRaw != null) {
+          final parsed = <MuteRule>[];
+          for (final e in muteRaw) {
+            if (e is Map) {
+              final r = MuteRule.fromJson(e.cast<String, dynamic>());
+              if (r != null) parsed.add(r);
+            }
+          }
+          muteRules = parsed;
+        }
+        muteSink = (map['muteSink'] as bool?) ?? true;
       } catch (_) {}
     }
     final scrollRaw = lsGet(_scrollKey);
@@ -827,6 +942,8 @@ class Library extends ChangeNotifier {
         'attnSink': attentionSink,
         'attnShow': attentionShowHidden,
         'attnAsked': attentionAsked.toList()..sort(),
+        'muteRules': muteRules.map((r) => r.toJson()).toList(),
+        'muteSink': muteSink,
       }),
     );
   }
@@ -1559,7 +1676,8 @@ class Library extends ChangeNotifier {
     final collectionsReady = _collectionsVersion == _version;
     final key = '$page|$query|$sortId|$groupId|$filterCategory|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
         '|${view.name}|$_viewKindKey|$recentMode'
-        '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion';
+        '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion'
+        '|$_muteVersion|${muteSink ? 1 : 0}';
     if (_viewKey != key) _startViewJob(key);
     return _viewVisible;
   }
@@ -1676,6 +1794,34 @@ class Library extends ChangeNotifier {
           if (isAttentionHidden(i) || attentionOf(i).score < kAttentionLow) lowCount++;
         }
       }
+      // 不关注目录：命中规则的沉到最末（在低关注度沉底之上），条数单独
+      // 记下来，底栏和设置页要如实显示「其中 N 项来自不关注目录」。
+      // 只是挪位置，不删除——索引里它们一条不少。
+      var mutedCount = 0;
+      if (muteSink) {
+        final keep = <MediaItem>[];
+        final muted = <MediaItem>[];
+        for (final i in matched) {
+          if (isMuted(i)) {
+            mutedCount++;
+            muted.add(i);
+          } else {
+            keep.add(i);
+          }
+        }
+        if (muted.isNotEmpty) {
+          matched
+            ..clear()
+            ..addAll(keep)
+            ..addAll(muted);
+          await _yieldView(generation);
+        }
+      } else {
+        for (final i in matched) {
+          if (isMuted(i)) mutedCount++;
+        }
+      }
+      _mutedInView = mutedCount;
       _viewAll = matched;
       _viewVisible = matched.take(_viewLimit).toList(growable: false);
       _viewLoading = false;
@@ -3173,7 +3319,14 @@ class Library extends ChangeNotifier {
     final now = DateTime.now();
     // 首页以视觉媒体为主线：候选池先按中心排序，视觉 → 声音 → 其它，
     // 组内保持时间倒序，这样模块里先出现的总是能直接欣赏的内容。
-    final homePool = items.where((i) => isCollectedExt(i.ext) && isTypeShown(i.ext)).toList();
+    // 不关注目录不进首页候选池：首页是「先给你看自己的东西」的地方。
+    // 它们仍在索引、仍在「全部文件」、仍能被搜索到——只是不占推荐位。
+    final homePool = items
+        .where((i) =>
+            isCollectedExt(i.ext) &&
+            isTypeShown(i.ext) &&
+            !(muteSink && isMuted(i)))
+        .toList();
     await _sortCooperative(homePool, (a, b) {
       final ra = centerOf(a).index, rb = centerOf(b).index;
       if (ra != rb) return ra.compareTo(rb);
