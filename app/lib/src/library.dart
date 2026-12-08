@@ -386,15 +386,37 @@ class Library extends ChangeNotifier {
   int _muteVersion = 0;
   int _mutedInView = 0;
 
-  /// 这条文件属于哪个被静默的目录（null = 正常文件）。
-  /// 按目录缓存：18.9 万文件落在几万个目录里，判定一次就够。
+  /// 这条文件属于哪个被静默的规则（null = 正常文件）。
+  ///
+  /// 两级：先按目录判（结果按目录缓存，18.9 万文件落在几万个目录里，判定
+  /// 一次就够），目录没命中再看文件名规则。文件名规则只能逐条判，所以没有
+  /// 任何一条启用时直接跳过——不给普通用户加这笔开销。
   String? muteRuleOf(MediaItem i) {
+    _ensureRuleBuckets();
     final d = i.dir;
-    if (d.isEmpty) return matchMuteRule(muteRules, i.rel);
-    if (_muteByDir.containsKey(d)) return _muteByDir[d];
-    final hit = matchMuteRule(muteRules, d);
-    _muteByDir[d] = hit;
-    return hit;
+    String? hit;
+    if (d.isEmpty) {
+      hit = matchMuteRule(_dirRules, i.rel);
+    } else if (_muteByDir.containsKey(d)) {
+      hit = _muteByDir[d];
+    } else {
+      hit = matchMuteRule(_dirRules, d);
+      _muteByDir[d] = hit;
+    }
+    if (hit != null) return hit;
+    if (_nameRules.isEmpty) return null;
+    return matchMuteRule(_nameRules, i.name);
+  }
+
+  List<MuteRule> _dirRules = const [];
+  List<MuteRule> _nameRules = const [];
+  int _bucketVersion = -1;
+
+  void _ensureRuleBuckets() {
+    if (_bucketVersion == _muteVersion) return;
+    _dirRules = muteRules.where((r) => !r.byName && r.enabled).toList();
+    _nameRules = muteRules.where((r) => r.byName && r.enabled).toList();
+    _bucketVersion = _muteVersion;
   }
 
   bool isMuted(MediaItem i) => muteRuleOf(i) != null;
@@ -466,6 +488,35 @@ class Library extends ChangeNotifier {
     _bumpMute();
     notifyListeners();
     toast('已恢复默认的不关注目录');
+  }
+
+  /// 新增一条自定义规则。片段可含 glob（`*` `?`），大小写不敏感。
+  ///
+  /// 只加规则、不删文件——这是这套机制的前提：文件全都还在索引里。
+  bool addMuteRule(String pattern, {bool byName = false}) {
+    final p = pattern.trim().toLowerCase().replaceAll('\\', '/');
+    if (p.isEmpty) return false;
+    for (final r in muteRules) {
+      if (r.byName == byName && r.needles.length == 1 && r.needles.first == p) {
+        toast('这条规则已经有了');
+        return false;
+      }
+    }
+    final id = 'user-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    muteRules = [
+      ...muteRules,
+      MuteRule(
+        id: id,
+        label: pattern.trim(),
+        needles: [p],
+        scope: byName ? MuteScope.name : MuteScope.dir,
+      ),
+    ];
+    _bumpMute();
+    notifyListeners();
+    final n = mutedByRule[id] ?? 0;
+    toast('已加入不关注：${pattern.trim()} · 命中 $n 项');
+    return true;
   }
 
   /// 沉底开关：关掉后这批文件回到正常排序里，用于核对「它们确实还在」。

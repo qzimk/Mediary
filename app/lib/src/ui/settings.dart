@@ -444,12 +444,35 @@ class _Switch extends StatelessWidget {
 ///
 /// 这里刻意把「索引 N 项」和「其中 M 项沉底」并排写出来：用户随时能看到
 /// 数字是完整的，只是排序被改动过。任何一条规则都可以单独关掉或删掉。
-class _MuteGroup extends StatelessWidget {
+class _MuteGroup extends StatefulWidget {
   const _MuteGroup({required this.lib});
   final Library lib;
 
   @override
+  State<_MuteGroup> createState() => _MuteGroupState();
+}
+
+class _MuteGroupState extends State<_MuteGroup> {
+  final _ctrl = TextEditingController();
+
+  /// 自定义规则默认按文件名判：用户来这里多半是冲某批文件名来的
+  /// （截图、导出文件、素材批量命名）。按路径判留给目录级的老规则。
+  bool _byName = true;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final ok = widget.lib.addMuteRule(_ctrl.text, byName: _byName);
+    if (ok) _ctrl.clear();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final lib = widget.lib;
     return ListenableBuilder(
       listenable: lib,
       builder: (context, _) {
@@ -457,22 +480,63 @@ class _MuteGroup extends StatelessWidget {
         final muted = lib.mutedTotal;
         final total = lib.items.length;
         return _Group(
-          title: '不关注目录',
+          title: '不关注目录 / 文件名',
           caption: '文件全部检出、全部计数、全部可搜索——这里只决定「默认排到哪儿」。'
-              '规则命中的目录整体沉到列表末尾，一条也没删；把「沉底」关掉就能看到它们回到原位。'
+              '命中的条目沉到列表末尾，一条也没删；把「沉底」关掉就能看到它们回到原位。'
               '和「文件类型」的区别：那里是一次性判定收不收，这里永远收，只是不优先看。',
           children: [
             _Row(
               icon: Icons.visibility_outlined,
-              title: '索引 $total 项 · 其中 $muted 项在不关注目录',
-              subtitle: muted == 0 ? '当前没有目录命中规则。' : '这些条目仍在索引里，也会出现在搜索结果中。',
+              title: '索引 $total 项 · 其中 $muted 项在不关注',
+              subtitle: muted == 0 ? '当前没有条目命中规则。' : '这些条目仍在索引里，也会出现在搜索结果中。',
               trailing: _Button(label: '恢复默认', onTap: lib.resetMuteRules),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),
+              child: Row(
+                children: [
+                  Icon(Icons.add_circle_outline, size: 14, color: Pal.text4),
+                  const SizedBox(width: 9),
+                  SizedBox(
+                    width: 300,
+                    height: 30,
+                    child: TextField(
+                      controller: _ctrl,
+                      style: Tx.body2.copyWith(color: Pal.text),
+                      onSubmitted: (_) => _add(),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '批量规则，例：_h*.png  或  */backup/*',
+                        hintStyle: Tx.faint.copyWith(color: Pal.text4),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                        filled: true,
+                        fillColor: const Color(0x0FFFFFFF),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(Radii.control),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TinyChip(label: '文件名', active: _byName, onTap: () => setState(() => _byName = true)),
+                  const SizedBox(width: 5),
+                  _TinyChip(label: '路径', active: !_byName, onTap: () => setState(() => _byName = false)),
+                  const SizedBox(width: 8),
+                  _Button(label: '添加', onTap: _add),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text('支持 * 和 ?，大小写不敏感；只加规则，不动文件。',
+                        style: Tx.faint.copyWith(color: Pal.text4)),
+                  ),
+                ],
+              ),
             ),
             for (final r in lib.muteRules)
               _Row(
-                icon: Icons.folder_off_outlined,
+                icon: r.byName ? Icons.label_outline : Icons.folder_off_outlined,
                 title: r.label,
-                subtitle: '${r.summary} · 命中 ${byRule[r.id] ?? 0} 项',
+                subtitle: '${r.scopeLabel} · ${r.summary} · 命中 ${byRule[r.id] ?? 0} 项',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -488,7 +552,7 @@ class _MuteGroup extends StatelessWidget {
                 child: Text('规则已清空，所有文件都按普通文件对待。', style: Tx.faint.copyWith(height: 1.6)),
               ),
             _SwitchRow(
-              title: '不关注目录沉到列表末尾',
+              title: '不关注条目沉到列表末尾',
               subtitle: lib.muteSink ? '开启：命中的文件排在每组最后，正常内容先出现。' : '关闭：命中的文件回到正常排序，方便核对。',
               value: lib.muteSink,
               onChanged: (_) => lib.toggleMuteSink(),
