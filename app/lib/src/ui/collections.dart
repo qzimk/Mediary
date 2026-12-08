@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../library.dart';
 import '../design/tokens.dart';
 import '../models.dart';
+import '../perf/tasks.dart';
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
@@ -910,6 +911,9 @@ class _GatedThumbState extends State<_GatedThumb> {
   bool _go = false;
   Timer? _timer;
 
+  /// 因调度器状态而累计退避的毫秒数。见 [_arm]。
+  int _waited = 0;
+
   @override
   void initState() {
     super.initState();
@@ -917,10 +921,28 @@ class _GatedThumbState extends State<_GatedThumb> {
     // 当前帧的 build。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _timer = Timer(Duration(milliseconds: 90 + widget.slot * 110), () {
-        if (!mounted) return;
-        setState(() => _go = true);
-      });
+      _arm(90 + widget.slot * 110);
+    });
+  }
+
+  /// 到点后再问一次调度器：还在启动安静期（[TaskScheduler.calm]）或内存
+  /// 已经在降档（[TaskScheduler.pressure] > 0）就继续退避，最多退 6 秒。
+  ///
+  /// 封面墙最坏的情况是「冷启 + 索引还在流式写入」时几十张图一起解码上传，
+  /// 那正是 4096×4096 PNG 连解、`RASTER ms=30~45` 的场景；让封面的取图时刻
+  /// 压在安静期之后，等于把这一堆纹理上传从启动高峰里挪开。退避到 6 秒就
+  /// 不再等——内存压力可能长期存在，封面不能因此永远不出图。
+  void _arm(int delayMs) {
+    _timer?.cancel();
+    _timer = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted) return;
+      final s = TaskScheduler.instance;
+      if ((s.calm || s.pressure > 0) && _waited < 6000) {
+        _waited += delayMs;
+        _arm(400);
+        return;
+      }
+      setState(() => _go = true);
     });
   }
 

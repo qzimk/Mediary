@@ -645,6 +645,13 @@ class Library extends ChangeNotifier {
      counter now moves only on real data changes via [_touchData]. Selecting /
      hovering / toasts rebuild widgets but reuse every cached list. */
   int _version = 0;
+
+  /// 数据版本号。只随真实数据变化（[_touchData]）走，选卡片、悬停都不动。
+  ///
+  /// 页面里的「从全库挑几条」这类派生结果可以直接拿它当缓存键：同一版数据
+  /// 反复重建时就该命中，不必每次再从 18 万条里扫一遍。
+  int get dataVersion => _version;
+
   int _countsVersion = -1;
   Map<String, int> _countsCache = const {};
   List<GallerySection>? _sectionsCache;

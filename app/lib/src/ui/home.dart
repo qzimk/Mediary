@@ -302,7 +302,18 @@ class _HomeSplit extends StatelessWidget {
         MediaKind.csv,
       }.contains(i.kind);
 
-  static List<MediaItem> _pick(Library lib, bool Function(MediaItem) test, int n) {
+  /// 从全库挑出「最近试听的三条音频 / 最近在读的一份文档」。
+  ///
+  /// 每次 build 都扫一遍 `lib.items`（18 万条）本来就不该——首页任何一个
+  /// 无关的重建（悬停、通知、缩略图回来）都会把它再跑一次；只挑音频的一支
+  /// 在库里没有音频时必须走完整张表，等于白扫两遍。结果按「数据版本 + 最近
+  /// 预览表长度」缓存：同一版数据反复重建直接命中，数据真变了才重挑。
+  static final Map<String, List<MediaItem>> _pickedMemo = {};
+
+  static List<MediaItem> _pick(Library lib, String tag, bool Function(MediaItem) test, int n) {
+    final key = '$tag|${lib.dataVersion}|${lib.recent.length}|$n';
+    final cached = _pickedMemo[key];
+    if (cached != null) return cached;
     final seen = <MediaItem>[];
     if (lib.recent.isNotEmpty) {
       for (final it in lib.items) {
@@ -320,13 +331,16 @@ class _HomeSplit extends StatelessWidget {
         if (seen.length >= n) break;
       }
     }
+    // 只留最近几次，避免首页长跑攒下一堆列表（每份最多 12 个引用）。
+    if (_pickedMemo.length > 8) _pickedMemo.clear();
+    _pickedMemo[key] = seen;
     return seen;
   }
 
   @override
   Widget build(BuildContext context) {
-    final audios = _pick(lib, _isAudio, 3);
-    final docs = _pick(lib, _isDoc, 1);
+    final audios = _pick(lib, 'audio', _isAudio, 3);
+    final docs = _pick(lib, 'doc', _isDoc, 1);
     if (audios.isEmpty && docs.isEmpty) return const SizedBox.shrink();
     return Padding(
       // 左宽右窄（1.5fr : .7fr），和原型 `.home-split` 同比例；40 的沟，
