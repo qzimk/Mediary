@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../library.dart';
@@ -37,162 +39,205 @@ class _CollectionsPageState extends State<CollectionsPage> {
     final tag = all.where((v) => v.collection.tag && !v.collection.hidden).toList();
     final manual = all.where((v) => !v.collection.smart && !v.collection.hidden).toList();
     final hidden = all.where((v) => v.collection.hidden).toList();
+    // 排序只做一次：以前每个分支各自调一次 _sorted，切布局时白排两遍。
+    final listed = _sorted(smart, tag, manual);
 
     return ScrollMemory(
       lib: widget.lib,
       // 集合页是封面墙：一页就这些卡，不需要也不应该触底再扒一批文件出来。
       progressive: false,
-      builder: (context, controller) => SingleChildScrollView(
-        controller: controller,
-        padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
-        child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => setState(() => _tab = 'smart')),
-              const SizedBox(width: 6),
-              _Tab(label: '标签集合 ${tag.length}', active: _tab == 'tag', onTap: () => setState(() => _tab = 'tag')),
-              const SizedBox(width: 6),
-              _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => setState(() => _tab = 'manual')),
-              const Spacer(),
-              _LayoutToggle(
-                rows: _rows,
-                onPick: (v) => widget.lib.setCollectionRows(v),
+      // 只有「在屏上」的卡才 mount。以前这里是 SingleChildScrollView +
+      // Column + Wrap：几十张卡一次全建，每卡 4 个 MiniThumb 在进页那一帧
+      // 一起压到缩略图管线上——用户看到的就是「先把封面铺出来，点哪儿都
+      // 慢半拍」。换成 sliver 之后，没进视口的卡连 initState 都没有，自然
+      // 不发取图请求；滚到哪，哪几张才排队。
+      builder: (context, controller) => LayoutBuilder(builder: (context, c) {
+        const gap = 16.0;
+        const pad = Insets.xl;
+        final inner = c.maxWidth - pad * 2;
+        // 集合数量是十几到几十的量级，给它开多套视图没有意义；
+        // 单一形态就做成「相册封面墙」：正方形封面 + 下方文字，
+        // 不用宽幅卡片，也不放整张被压暗的单图。
+        var cols = ((inner + gap) / (176 + gap)).floor();
+        if (cols < 3) cols = 3;
+        if (cols > 6) cols = 6;
+        final tile = (inner - gap * (cols - 1)) / cols;
+        // 卡高 = 方封面 w + 7 + 名称 18 + 2 + 规则 14（见 [CollectionCard]）。
+        // sliver 必须拿到确定高度才能跳过未进视口的卡；不给，网格会退回
+        // 「逐个子项问尺寸」，惰性就白做了。
+        final tileH = tile + 41;
+        return CustomScrollView(
+          controller: controller,
+          slivers: [
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(pad, Insets.lg, pad, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => setState(() => _tab = 'smart')),
+                        const SizedBox(width: 6),
+                        _Tab(label: '标签集合 ${tag.length}', active: _tab == 'tag', onTap: () => setState(() => _tab = 'tag')),
+                        const SizedBox(width: 6),
+                        _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => setState(() => _tab = 'manual')),
+                        const Spacer(),
+                        _LayoutToggle(
+                          rows: _rows,
+                          onPick: (v) => widget.lib.setCollectionRows(v),
+                        ),
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: _create,
+                          child: Container(
+                            height: 30,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              // 原来是 0x1FE8B473 的暖琥珀——换 zinc 之前那一版的残渣，
+                              // 在一屏中性灰里只有它是黄的。现在跟分段控件同一档面。
+                              color: Pal.accentSoft,
+                              borderRadius: BorderRadius.circular(Radii.control),
+                              border: Border.all(color: Pal.accentLine, width: Strokes.hairline),
+                            ),
+                            child: const Row(
+                              children: [
+                                Icon(Icons.add, size: 14, color: Pal.accent2),
+                                SizedBox(width: 5),
+                                Text('新建手动集合', style: TextStyle(fontSize: 12, color: Pal.accent2)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${_tab == 'smart'
+                          ? '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
+                          : _tab == 'tag'
+                              ? '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
+                              : '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'}'
+                      '\n封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
+                      style: Tx.dim.copyWith(color: Pal.text3, height: 1.7),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                ),
               ),
-              const SizedBox(width: 8),
-              GestureDetector(
-                onTap: _create,
-                child: Container(
-                  height: 30,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    // 原来是 0x1FE8B473 的暖琥珀——换 zinc 之前那一版的残渣，
-                    // 在一屏中性灰里只有它是黄的。现在跟分段控件同一档面。
-                    color: Pal.accentSoft,
-                    borderRadius: BorderRadius.circular(Radii.control),
-                    border: Border.all(color: Pal.accentLine, width: Strokes.hairline),
-                  ),
-                  child: const Row(
+            ),
+            if (computing && all.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: pad, vertical: 26),
+                sliver: SliverToBoxAdapter(
+                  child: Row(
                     children: [
-                      Icon(Icons.add, size: 14, color: Pal.accent2),
-                      SizedBox(width: 5),
-                      Text('新建手动集合', style: TextStyle(fontSize: 12, color: Pal.accent2)),
+                      const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.4, color: Color(0x55FFFFFF)),
+                      ),
+                      const SizedBox(width: 9),
+                      Text('正在后台整理集合，页面可以先看手动集合', style: Tx.faint.copyWith(fontSize: 12)),
+                    ],
+                  ),
+                ),
+              )
+            else if (listed.isEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: pad),
+                sliver: SliverToBoxAdapter(
+                  child: _Empty(text: _tab == 'smart'
+                      ? '当前还没有达到阈值的智能集合。至少需要 2 个同类文件。'
+                      : _tab == 'tag'
+                          ? '还没有标签集合。在信息面板里给文件加一个标签，这里就会出现对应的集合。'
+                          : '还没有手动集合。点右上角新建，或在信息面板里把选中内容加进来。'),
+                ),
+              )
+            else if (_rows)
+              // 行式：一条集合一行，104 高（[Rows.collection]）。
+              // 钉固置顶规则与封面墙完全一致，只是换了个排法。
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: pad),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: CollectionRow(
+                        lib: widget.lib,
+                        view: listed[i],
+                        onOpen: widget.onOpen,
+                        onMenu: (action) => _menu(listed[i], action),
+                      ),
+                    ),
+                    childCount: listed.length,
+                  ),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: pad),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    crossAxisSpacing: gap,
+                    mainAxisSpacing: gap,
+                    mainAxisExtent: tileH,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, i) => CollectionCard(
+                      lib: widget.lib,
+                      view: listed[i],
+                      onOpen: widget.onOpen,
+                      onMenu: (action) => _menu(listed[i], action),
+                    ),
+                    childCount: listed.length,
+                  ),
+                ),
+              ),
+            if (hidden.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: pad),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SectionLabel('已隐藏的集合'),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final v in hidden)
+                            GestureDetector(
+                              onTap: () {
+                                widget.lib.toggleCollectionHidden(v.collection.id);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Pal.bg2,
+                                  borderRadius: BorderRadius.circular(Radii.pill),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.visibility_off_outlined, size: 11, color: Pal.text4),
+                                    const SizedBox(width: 5),
+                                    Text('${v.collection.name} · 恢复', style: Tx.faint.copyWith(color: Pal.text3)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '${_tab == 'smart'
-                ? '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
-                : _tab == 'tag'
-                    ? '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
-                    : '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'}'
-            '\n封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
-            style: Tx.dim.copyWith(color: Pal.text3, height: 1.7),
-          ),
-          const SizedBox(height: 16),
-          if (computing && all.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 26),
-              child: Row(
-                children: [
-                  const SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CircularProgressIndicator(strokeWidth: 1.4, color: Color(0x55FFFFFF)),
-                  ),
-                  const SizedBox(width: 9),
-                  Text('正在后台整理集合，页面可以先看手动集合', style: Tx.faint.copyWith(fontSize: 12)),
-                ],
-              ),
-            )
-          else if ((_tab == 'smart' ? smart : _tab == 'tag' ? tag : manual).isEmpty)
-            _Empty(text: _tab == 'smart'
-                ? '当前还没有达到阈值的智能集合。至少需要 2 个同类文件。'
-                : _tab == 'tag'
-                    ? '还没有标签集合。在信息面板里给文件加一个标签，这里就会出现对应的集合。'
-                    : '还没有手动集合。点右上角新建，或在信息面板里把选中内容加进来。')
-          else if (_rows)
-            // 行式：一条集合一行，104 高（[Rows.collection]）。
-            // 钉固置顶规则与封面墙完全一致，只是换了个排法。
-            Column(
-              children: [
-                for (final v in _sorted(smart, tag, manual))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: CollectionRow(
-                      lib: widget.lib,
-                      view: v,
-                      onOpen: widget.onOpen,
-                      onMenu: (action) => _menu(v, action),
-                    ),
-                  ),
-              ],
-            )
-          else
-            LayoutBuilder(builder: (context, c) {
-              // 集合数量是十几到几十的量级，给它开多套视图没有意义；
-              // 单一形态就做成「相册封面墙」：正方形封面 + 下方文字，
-              // 不用宽幅卡片，也不放整张被压暗的单图。
-              const gap = 16.0;
-              var cols = ((c.maxWidth + gap) / (176 + gap)).floor();
-              if (cols < 3) cols = 3;
-              if (cols > 6) cols = 6;
-              final w = (c.maxWidth - gap * (cols - 1)) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: [
-                  for (final v in _sorted(smart, tag, manual))
-                    SizedBox(
-                      width: w,
-                      child: CollectionCard(
-                        lib: widget.lib,
-                        view: v,
-                        onOpen: widget.onOpen,
-                        onMenu: (action) => _menu(v, action),
-                      ),
-                    ),
-                ],
-              );
-            }),
-          if (hidden.isNotEmpty) ...[
-            const SectionLabel('已隐藏的集合'),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final v in hidden)
-                  GestureDetector(
-                    onTap: () {
-                      widget.lib.toggleCollectionHidden(v.collection.id);
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Pal.bg2,
-                        borderRadius: BorderRadius.circular(Radii.pill),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.visibility_off_outlined, size: 11, color: Pal.text4),
-                          const SizedBox(width: 5),
-                          Text('${v.collection.name} · 恢复', style: Tx.faint.copyWith(color: Pal.text3)),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            const SliverToBoxAdapter(child: SizedBox(height: Insets.x6l)),
           ],
-        ],
-        ),
-      ),
+        );
+      }),
     );
   }
 
@@ -675,7 +720,12 @@ class CoverMosaic extends StatelessWidget {
       if (idx < sample.length) {
         return SizedBox.expand(
           child: ClipRect(
-            child: MiniThumb(item: sample[idx], thumbs: thumbs, fit: BoxFit.cover),
+            child: _GatedThumb(
+              item: sample[idx],
+              thumbs: thumbs,
+              shade: shade(idx),
+              slot: idx,
+            ),
           ),
         );
       }
@@ -819,6 +869,75 @@ class _MiniMenu extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// 封面格里的「先占位、后取图」缩略图。
+///
+/// 用户的原话是「内容集合还是先加载出缩略图，然后再考虑用户的交互」。这层
+/// 就是把它倒过来：
+///
+/// * 进页那一帧只画中性色块，页面整体立刻可点、可滚、可切布局——封面墙的
+///   外观（格子形状、明度层次）不依赖真图；
+/// * 首帧画完之后才开始取图，且同卡四格按 110ms 依次错开，避免一屏几十张
+///   纹理在同一两帧里一起上传（实测 `RASTER ms=30~45` 就是这么来的）；
+/// * 取图本身仍归 [ThumbEngine] 管：滚动中 / 焦点期一律延后，等停下来由
+///   `scrollSignal` 叫醒，不在用户动的时候抢帧。
+///
+/// 换句话说：先给交互让路，再给画面补内容。
+class _GatedThumb extends StatefulWidget {
+  const _GatedThumb({
+    required this.item,
+    required this.thumbs,
+    required this.shade,
+    required this.slot,
+  });
+
+  final MediaItem item;
+  final ThumbEngine thumbs;
+
+  /// 未取到图时铺的底色（与 [CoverMosaic] 的兜底色块同一档）。
+  final Color shade;
+
+  /// 卡内第几格：用来错开取图时刻。
+  final int slot;
+
+  @override
+  State<_GatedThumb> createState() => _GatedThumbState();
+}
+
+class _GatedThumbState extends State<_GatedThumb> {
+  bool _go = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // 等这一帧（含页面切换）画完再排队；`postFrame` 里 setState 不会再挤进
+    // 当前帧的 build。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _timer = Timer(Duration(milliseconds: 90 + widget.slot * 110), () {
+        if (!mounted) return;
+        setState(() => _go = true);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_go) {
+      return SizedBox.expand(
+        child: DecoratedBox(decoration: BoxDecoration(color: widget.shade)),
+      );
+    }
+    return MiniThumb(item: widget.item, thumbs: widget.thumbs, fit: BoxFit.cover);
   }
 }
 
