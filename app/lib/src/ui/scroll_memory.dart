@@ -515,7 +515,8 @@ class SlimScrollbar extends StatefulWidget {
   State<SlimScrollbar> createState() => _SlimScrollbarState();
 }
 
-class _SlimScrollbarState extends State<SlimScrollbar> {
+class _SlimScrollbarState extends State<SlimScrollbar>
+    with SingleTickerProviderStateMixin {
   bool _hover = false;
   bool _dragging = false;
   bool _scrolling = false;
@@ -568,6 +569,98 @@ class _SlimScrollbarState extends State<SlimScrollbar> {
   /// 整屏换卡，比不揭示还卡。
   double? _revealY;
 
+  // ---- 滑块运动曲线 + 惯性 ----
+  //
+  // 触底整段提交时 maxScrollExtent 一帧长高，旧版 thumb 直接按新比例重画，
+  // 肉眼看就是「跳」一下（录屏里极底部反复上下跳）。这里让渲染用的 top/height
+  // 走一条临界阻尼弹簧去追目标：几何突变时是 ease-out 的滑移（运动曲线），
+  // 滚动停下后还有短暂的收尾滑行（惯性），不再瞬移。
+  //
+  // 拖拽期间弹簧旁路（_dragging 直接快照），保证滑块 1:1 黏指针——跟手是
+  // 早就锁死的契约，不能被曲线破坏。弹簧只重绘本条，不碰视口，帧开销极小。
+  double _tTop = 0, _tH = 0; // 本帧几何目标
+  double _rTop = 0, _rH = 0; // 渲染值（弹簧输出）
+  double _vTop = 0, _vH = 0; // 弹簧速度
+  bool _rInit = false;
+  Ticker? _tick;
+  Duration _lastElapsed = Duration.zero;
+  int _glideTick = 0;
+
+  /// 临界阻尼角频率：约 160ms 收敛，够跟手又看得出曲线。
+  static const double _omega = 40.0;
+
+  void _syncGeom(double top, double h, bool dragging) {
+    _tTop = top;
+    _tH = h;
+    if (!_rInit) {
+      _rTop = top;
+      _rH = h;
+      _rInit = true;
+    }
+    if (dragging) {
+      _rTop = top;
+      _rH = h;
+      _vTop = 0;
+      _vH = 0;
+      _stopTick();
+      return;
+    }
+    final active = (_rTop - top).abs() > 0.25 ||
+        (_rH - h).abs() > 0.25 ||
+        _vTop.abs() > 0.5 ||
+        _vH.abs() > 0.5;
+    if (active) {
+      _startTick();
+    } else {
+      _rTop = top;
+      _rH = h;
+      _stopTick();
+    }
+  }
+
+  void _startTick() {
+    _tick ??= createTicker(_onTick);
+    if (!_tick!.isActive) {
+      _lastElapsed = Duration.zero;
+      _tick!.start();
+    }
+  }
+
+  void _stopTick() {
+    _tick?.stop();
+  }
+
+  void _onTick(Duration elapsed) {
+    var dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
+    _lastElapsed = elapsed;
+    if (dt <= 0) return;
+    if (dt > 1 / 30) dt = 1 / 30; // 掉帧时钳制，避免弹簧数值炸开
+    // 临界阻尼：a = -2ωv - ω²(x - target)，无超调、带收尾惯性。
+    final aT = -2 * _omega * _vTop - _omega * _omega * (_rTop - _tTop);
+    final aH = -2 * _omega * _vH - _omega * _omega * (_rH - _tH);
+    _vTop += aT * dt;
+    _vH += aH * dt;
+    _rTop += _vTop * dt;
+    _rH += _vH * dt;
+    final settled = (_rTop - _tTop).abs() < 0.1 &&
+        (_rH - _tH).abs() < 0.1 &&
+        _vTop.abs() < 1 &&
+        _vH.abs() < 1;
+    if (settled) {
+      _rTop = _tTop;
+      _rH = _tH;
+      _vTop = 0;
+      _vH = 0;
+      _stopTick();
+    }
+    if (traceEnabled && (_glideTick++ % 3 == 0)) {
+      traceLog('SBGLIDE top=${_rTop.toStringAsFixed(1)}'
+          ' h=${_rH.toStringAsFixed(1)} tgt=${_tTop.toStringAsFixed(1)}'
+          ' settled=$settled');
+    }
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -587,6 +680,7 @@ class _SlimScrollbarState extends State<SlimScrollbar> {
   void dispose() {
     _idle?.cancel();
     _hold?.cancel();
+    _tick?.dispose();
     widget.controller.removeListener(_onController);
     // 拖动中途被销毁（切视图、换筛选）就拿不到 dragEnd 了。
     // scrub 是静态开关，漏关会让缩略图与卡片永远停在拖动态，这里必须补一刀。
@@ -678,6 +772,10 @@ class _SlimScrollbarState extends State<SlimScrollbar> {
             ? 0.0
             : (shownPixels / pos.maxScrollExtent).clamp(0.0, 1.0);
         final top = travel * progress;
+        // 几何目标交给弹簧；拖拽时旁路快照，保证 1:1 跟手。
+        _syncGeom(top, thumbH, _dragging);
+        final rTop = _rTop;
+        final rH = _rH;
 
         /// 立即落地。只给「按下轨道」这一下用：那一下必须即时响应。
         void seekNow(double pixels) {
@@ -751,14 +849,14 @@ class _SlimScrollbarState extends State<SlimScrollbar> {
                 _hold = null;
                 final y = d.localPosition.dy;
                 _lastPointerY = y;
-                if (y >= top && y <= top + thumbH) {
+                if (y >= rTop && y <= rTop + rH) {
                   // 抓在滑块上：原地起拖，第一帧不动、不跳。
-                  _grab = y - top;
+                  _grab = y - rTop;
                   _dragStartPixels = pos.pixels;
                 } else {
                   // 抓在轨道上：先把滑块中心对到指针（浏览器同款行为），
                   // 再以这个新位置为基准继续拖。
-                  _grab = thumbH / 2;
+                  _grab = rH / 2;
                   final wanted = ((y - _grab) / travel) * pos.maxScrollExtent;
                   _dragStartPixels =
                       wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
@@ -823,12 +921,12 @@ class _SlimScrollbarState extends State<SlimScrollbar> {
                 clipBehavior: Clip.none,
                 children: [
                   Positioned(
-                    top: top,
+                    top: rTop,
                     // 只改宽度、不改 right：宽度以右边缘为锚向内长，
                     // 悬停态才不会整体左移 2px 造成视觉抖动。
                     right: 3,
                     width: _dragging ? 10 : (_hover ? 9 : 6),
-                    height: thumbH,
+                    height: rH,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: _awake
