@@ -658,14 +658,19 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     # 所以它跟代码改动的性能好坏无关，只跟「这一轮编了」有关。
     $sorted = @($in | Sort-Object p99 -Descending)
     $peak = $sorted[0].p99
-    # 豁免也有上限：单帧 4 秒以上无论构建多短，用户都看得见，不放。
-    $canDrop = ($sorted.Count -ge 3) -and ($peak -le 4000)
-    $judge = if ($canDrop) { $sorted[1].p99 } else { $peak }
+    $peakBuild = $sorted[0].build
+    # 豁免也有上限，而且两条都要满足：
+    #   · 单帧 4 秒以上不管构建多短，用户都看得见，不放；
+    #   · 构建超 120ms 说明时间花在我们自己的 build 里，不是等 GPU——那不是
+    #     环境噪声，是代码问题，交给下面按 FAIL 处理。
+    $canDrop = ($sorted.Count -ge 3) -and ($peak -le 4000) -and ($peakBuild -le 120)
+    $row = if ($canDrop) { $sorted[1] } else { $sorted[0] }
     $worstList += [pscustomobject]@{
-      name  = $m.name
-      p99   = $judge
-      peak  = $peak
-      build = ($in | Measure-Object -Property build -Maximum).Maximum
+      name      = $m.name
+      p99       = $row.p99
+      build     = $row.build
+      peak      = $peak
+      peakBuild = $peakBuild
     }
   }
   if ($worstList.Count -gt 0) {
@@ -676,7 +681,7 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     $skipped = @($worstList | Where-Object { $restartedNames -contains $_.name })
     # 一次性构建（进页 / 切视图 / 开预览）统一归 F4：400ms 以内，允许一次冷启尖峰。
     $entryList = $cleanList
-    $entryBad = @($entryList | Where-Object { $_.p99 -gt 400 })
+    $entryBad = @($entryList | Where-Object { $_.p99 -gt 400 -or $_.build -gt 120 })
     # 超线但要分清是谁的错：
     #   构建 ≤120ms 且总耗时 ≤800ms —— 我们这一侧没卡，时间在等 GPU 出画面
     #   （这台机器的 nvwgf2umx 每轮都会崩一两次，同一块显卡）。记 FLAKY 留数，
@@ -693,7 +698,7 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     elseif ($entryList.Count -gt 0) {
       $w = ($entryList | Sort-Object p99 -Descending | Select-Object -First 1)
       $extra = if ($skipped.Count -gt 0) { "；重启过的场景不参与判决：$((($skipped | ForEach-Object { $_.name }) -join ', '))" } else { '' }
-      $peakNote = if ($w.peak -gt $w.p99) { "（另有一条 {0}ms 冷启尖峰已豁免）" -f $w.peak } else { '' }
+      $peakNote = if ($w.peak -gt $w.p99) { "（豁免了一条 {0}ms 冷启尖峰，build {1}ms）" -f $w.peak, $w.peakBuild } else { '' }
       Add-Result -Name 'F4-进页构建' -Status 'PASS' -Detail ("最差 {0} p99={1}ms build={2}ms（上限 400）{3}{4}" -f $w.name, $w.p99, $w.build, $peakNote, $extra)
     }
     $script:frameDetail = $worstList | Sort-Object p99 -Descending
@@ -882,10 +887,10 @@ foreach ($r in $script:results) {
 if ($script:frameDetail -and $script:frameDetail.Count -gt 0) {
   [void]$md.AppendLine('## 帧时间明细（按场景归因，取该场景内最差 p99）')
   [void]$md.AppendLine('')
-  [void]$md.AppendLine('| 场景 | p99（判决值） | 最差单帧 | 单帧构建 |')
-  [void]$md.AppendLine('| --- | --- | --- | --- |')
+  [void]$md.AppendLine('| 场景 | p99（判决值） | 最差单帧 | 该帧构建 | 判决帧构建 |')
+  [void]$md.AppendLine('| --- | --- | --- | --- | --- |')
   foreach ($f in $script:frameDetail) {
-    [void]$md.AppendLine(("| {0} | {1} ms | {2} ms | {3} ms |" -f $f.name, $f.p99, $f.peak, $f.build))
+    [void]$md.AppendLine(("| {0} | {1} ms | {2} ms | {3} ms | {4} ms |" -f $f.name, $f.p99, $f.peak, $f.peakBuild, $f.build))
   }
   [void]$md.AppendLine('')
 }
