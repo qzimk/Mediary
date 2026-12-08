@@ -42,36 +42,38 @@ class _HomeFeedState extends State<HomeFeed> {
     final view = lib.homeView;
 
     final children = <Widget>[
-      _Masthead(lib: lib, greet: greet, previewable: previewable, view: view, onView: lib.setHomeView),
+      _WelcomeLine(lib: lib, greet: greet, previewable: previewable, view: view, onView: lib.setHomeView),
     ];
     if (view != 'modules') {
-      children.add(const SizedBox(height: 14));
+      children.add(const SizedBox(height: 40));
       children.add(_BrowseBody(key: ValueKey(view), lib: lib, thumbs: widget.thumbs, view: view, onOpen: widget.onOpen));
-      children.add(const SizedBox(height: 14));
+      children.add(const SizedBox(height: 32));
       children.add(_StatusModule(lib: lib));
     } else if (modules.isEmpty) {
       children.add(_EmptyHome(lib: lib));
     } else {
-      for (final module in modules) {
-        children.addAll([
-          _ModuleCard(
-            key: ValueKey(module.id),
-            module: module,
-            lib: lib,
-            thumbs: widget.thumbs,
-            collapsed: _collapsed.contains(module.id),
-            whyOpen: _why.contains(module.id),
-            onToggleCollapse: () => setState(() {
-              if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
-            }),
-            onToggleWhy: () => setState(() {
-              if (!_why.remove(module.id)) _why.add(module.id);
-            }),
-            onHide: () => lib.setModuleHidden(module.id, true),
-            onOpen: widget.onOpen,
-          ),
-          const SizedBox(height: 16),
-        ]);
+      for (var i = 0; i < modules.length; i++) {
+        final module = modules[i];
+        children.add(_ModuleCard(
+          key: ValueKey(module.id),
+          module: module,
+          lib: lib,
+          thumbs: widget.thumbs,
+          collapsed: _collapsed.contains(module.id),
+          whyOpen: _why.contains(module.id),
+          onToggleCollapse: () => setState(() {
+            if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
+          }),
+          onToggleWhy: () => setState(() {
+            if (!_why.remove(module.id)) _why.add(module.id);
+          }),
+          onHide: () => lib.setModuleHidden(module.id, true),
+          onOpen: widget.onOpen,
+        ));
+        children.add(const SizedBox(height: 40));
+        // 照原型的版式顺序：媒体带之后接「试听 / 阅读」双栏，再往下才是
+        // 一整屏同密度的格子。只在第一块之后插一次，不跟每个模块重复。
+        if (i == 0) children.add(_HomeSplit(lib: lib, onOpen: widget.onOpen));
       }
       children.add(_StatusModule(lib: lib));
     }
@@ -82,7 +84,8 @@ class _HomeFeedState extends State<HomeFeed> {
       progressive: false,
       builder: (context, controller) => SingleChildScrollView(
         controller: controller,
-        padding: const EdgeInsets.fromLTRB(22, 4, 22, 44),
+        // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带（24）。
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 64),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: children,
@@ -92,8 +95,14 @@ class _HomeFeedState extends State<HomeFeed> {
   }
 }
 
-class _Masthead extends StatelessWidget {
-  const _Masthead({
+/// 欢迎行。原型首页没有大横幅：顶上就是一行日期小字 + 一句招呼，然后直接
+/// 进内容。之前这里是一块深色渐变面板（标题 + 说明 + 搜索 + 分段 + 四个计数
+/// 全塞在框里），它把「今天有什么」压到了首屏以下；而首页真正要回答的是
+/// 「现在有什么值得看」，不是「这个库有多大」。
+///
+/// 指标没删，降级成标题下一行小字：库的体量是背景信息，一次扫过去就够。
+class _WelcomeLine extends StatelessWidget {
+  const _WelcomeLine({
     required this.lib,
     required this.greet,
     required this.previewable,
@@ -106,110 +115,61 @@ class _Masthead extends StatelessWidget {
   final String view;
   final void Function(String) onView;
 
+  static String _two(int v) => v < 10 ? '0$v' : '$v';
+
   @override
   Widget build(BuildContext context) {
     final total = lib.items.length;
     final pct = total == 0 ? 0 : (previewable / total * 100).round();
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(Radii.panel),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          // 首页大横幅：冷蓝（0xFF171C23 → 0xFF0E1115）换成中性两档，
-          // 和整站 zinc 一致；横幅靠底色差分层，不靠色相。
-          colors: [Pal.bg2, Pal.bg],
-        ),
-      ),
-      child: Column(
+    final now = DateTime.now();
+    final date = '${now.year} / ${_two(now.month)} / ${_two(now.day)}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 24, bottom: 40),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 标题抬到 24：它是这一页唯一的「大标题」，之前 19px 和
-                    // 下面模块标题 13.5 只差一档半，一进首页分不出谁是标题。
-                    Text('$greet，这是你的内容首页', style: Tx.display),
-                    const SizedBox(height: 6),
-                    Text(
-                      '模块按规则自动生成：越常用的内容越靠前，同一文件不会在多个模块里重复出现。',
-                      style: Tx.dim.copyWith(color: Pal.text3, fontSize: 12),
-                    ),
-                  ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$date · 本地索引已就绪',
+                  style: Tx.faint.copyWith(
+                    fontSize: 10,
+                    letterSpacing: 0.8,
+                    color: Pal.text4,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 16),
-              // 搜索入口：Figma 首页顶上永远有一格搜索。这里不自造输入框，
-              // 点下去进「全部文件」——那边才有完整的结果页、过滤器与键盘流，
-              // 首页再长一个半残的搜索框只会把两条路搞混。
-              _HomeSearchPill(onTap: () => lib.setPage('all')),
-              const SizedBox(width: 10),
-              // 三档视图：模块是「机器挑给我的」，网格/列表是「我自己翻」。
-              // 分段控件放在右上角固定位置，跟 Figma 首页那一排筛选同一处。
-              _HomeViewSwitch(view: view, onView: onView),
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: const Color(0x0FFFFFFF),
-                  borderRadius: BorderRadius.circular(Radii.pill),
-                  border: Border.all(color: Pal.line, width: Strokes.hairline),
+                const SizedBox(height: 8),
+                // 24px / 500 / -0.02em：和原型 `.welcome-title` 同一档。
+                // 它是这一页唯一的标题，往下所有 section 名都回到 13px。
+                Text(
+                  '$greet，继续进入你的内容。',
+                  style: const TextStyle(
+                    fontSize: 24,
+                    height: 1.25,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: -0.48,
+                    color: Pal.text,
+                  ),
                 ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.auto_awesome, size: 11, color: Pal.text2),
-                    const SizedBox(width: 5),
-                    Text('已自动整理', style: Tx.faint.copyWith(color: Pal.text2)),
-                  ],
+                const SizedBox(height: 8),
+                Text(
+                  '$total 项内容 · $pct% 可直接预览 · ${lib.buildCollections().length} 个集合 · ${lib.sources.length} 个文件夹',
+                  style: Tx.faint.copyWith(color: Pal.text3, height: 1.5),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 26,
-            runSpacing: 8,
-            children: [
-              _Meter(label: '内容', value: '$total'),
-              _Meter(label: '可直接预览', value: '$pct%'),
-              _Meter(label: '集合', value: '${lib.buildCollections().length}'),
-              _Meter(label: '文件夹', value: '${lib.sources.length}'),
-            ],
-          ),
+          const SizedBox(width: 16),
+          // 搜索入口：Figma 首页顶上永远有一格搜索。这里不自造输入框，
+          // 点下去进「全部文件」——那边才有完整的结果页、过滤器与键盘流。
+          _HomeSearchPill(onTap: () => lib.setPage('all')),
+          const SizedBox(width: 10),
+          // 三档视图：模块是「机器挑给我的」，网格/列表是「我自己翻」。
+          _HomeViewSwitch(view: view, onView: onView),
         ],
       ),
-    );
-  }
-}
-
-class _Meter extends StatelessWidget {
-  const _Meter({required this.label, required this.value});
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // 数字在上、标签在下：数字是内容，标签只是注解，读的顺序才对。
-        Text(value,
-            style: const TextStyle(
-                fontSize: 18,
-                height: 1.1,
-                fontWeight: FontWeight.w600,
-                color: Pal.text2,
-                fontFamily: Tx.family,
-                fontFamilyFallback: FontStack.fallback)),
-        const SizedBox(height: 3),
-        Text(label, style: Tx.faint.copyWith(fontSize: 10)),
-      ],
     );
   }
 }
@@ -240,55 +200,49 @@ class _ModuleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-      decoration: BoxDecoration(
-        color: Pal.bg1,
-        borderRadius: BorderRadius.circular(Radii.panel),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    // 原型的 section 不长成卡片：一行 section 名 + 内容，直接铺在底纸上，
+    // 节与节之间靠 40 的空白分开。之前每个模块是一块 bg1 面板，七八个模块
+    // 叠下来像一堆平铺的对话框，页面的「一条竖向节奏」就断了。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // section-label：28 高、名 13/500、meta 12 muted、动作在右端。
+        SizedBox(
+          height: 28,
+          child: Row(
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(module.title, style: Tx.h2.copyWith(fontSize: 15)),
-                        const SizedBox(width: 8),
-                        Text(module.caption, style: Tx.faint),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+              Text(module.title,
+                  style: const TextStyle(
+                      fontSize: 13, height: 1.1, fontWeight: FontWeight.w500, color: Pal.text)),
+              const SizedBox(width: 8),
+              Text(module.caption, style: Tx.faint),
+              const Spacer(),
               if (module.reason != null)
                 Tooltip(
                   message: '为什么看到这些',
                   child: SoftIconButton(
                     icon: whyOpen ? Icons.info : Icons.info_outline,
-                    size: 26,
+                    size: 24,
                     active: whyOpen,
                     onTap: onToggleWhy,
                   ),
                 ),
               SoftIconButton(
                 icon: collapsed ? Icons.expand_more : Icons.expand_less,
-                size: 26,
+                size: 24,
                 tooltip: collapsed ? '展开' : '收起',
                 onTap: onToggleCollapse,
               ),
               SoftIconButton(
                 icon: Icons.visibility_off_outlined,
-                size: 26,
+                size: 24,
                 tooltip: '隐藏此模块（可在设置中恢复）',
                 onTap: onHide,
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 8),
           if (whyOpen && module.reason != null)
             Container(
               margin: const EdgeInsets.only(top: 8),
@@ -305,12 +259,8 @@ class _ModuleCard extends StatelessWidget {
                 ],
               ),
             ),
-          if (!collapsed) ...[
-            const SizedBox(height: 10),
-            _body(),
-          ],
-        ],
-      ),
+          if (!collapsed) _body(),
+      ],
     );
   }
 
@@ -325,6 +275,251 @@ class _ModuleCard extends StatelessWidget {
       default:
         return _StripBody(lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
     }
+  }
+}
+
+/// 原型首页的两栏带：左边「最近试听」（三条音频行），右边「继续阅读」
+/// （一张文档卡）。
+///
+/// 它解决的是首页中间那段「全是九宫格、没有一块安静地方」的问题：媒体带
+/// 是横向的图，紧接着再来一行同密度的图，眼睛没有换节奏的地方。左列表 +
+/// 右单卡把这一屏的密度压下来，也把「听」和「读」两条入口从侧栏搬到了首页。
+///
+/// 数据只用真实记录：先按最近预览（[Library.recent]）挑，没预览记录就退到
+/// 「最近修改」。两栏都挑不出内容时整块不出现，不留空壳。
+class _HomeSplit extends StatelessWidget {
+  const _HomeSplit({required this.lib, required this.onOpen});
+  final Library lib;
+  final void Function(MediaItem) onOpen;
+
+  static bool _isAudio(MediaItem i) => i.kind == MediaKind.audio;
+  static bool _isDoc(MediaItem i) => const {
+        MediaKind.pdf,
+        MediaKind.office,
+        MediaKind.text,
+        MediaKind.markdown,
+        MediaKind.json,
+        MediaKind.csv,
+      }.contains(i.kind);
+
+  static List<MediaItem> _pick(Library lib, bool Function(MediaItem) test, int n) {
+    final seen = <MediaItem>[];
+    if (lib.recent.isNotEmpty) {
+      for (final it in lib.items) {
+        if (!test(it)) continue;
+        if (lib.recent.containsKey(it.rel)) seen.add(it);
+        if (seen.length >= n * 4) break;
+      }
+      seen.sort((a, b) => (lib.recent[b.rel] ?? 0).compareTo(lib.recent[a.rel] ?? 0));
+      if (seen.length > n) seen.removeRange(n, seen.length);
+    }
+    if (seen.isEmpty) {
+      for (final it in lib.items) {
+        if (!test(it)) continue;
+        seen.add(it);
+        if (seen.length >= n) break;
+      }
+    }
+    return seen;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final audios = _pick(lib, _isAudio, 3);
+    final docs = _pick(lib, _isDoc, 1);
+    if (audios.isEmpty && docs.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      // 左宽右窄（1.5fr : .7fr），和原型 `.home-split` 同比例；40 的沟，
+      // 足够让两栏各成一列，又不会把右边那张卡挤成一条。
+      padding: const EdgeInsets.only(bottom: 40),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            flex: 15,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _splitLabel('最近试听', '预览过的音频'),
+                if (audios.isEmpty)
+                  Text('还没有试听过音频', style: Tx.faint)
+                else
+                  for (final a in audios) _AudioLine(item: a, onTap: () => onOpen(a)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 40),
+          Expanded(
+            flex: 7,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _splitLabel('继续阅读', '文档与文本'),
+                if (docs.isEmpty)
+                  Text('还没有打开过文档', style: Tx.faint)
+                else
+                  _ReadingCard(item: docs.first, onTap: () => onOpen(docs.first)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _splitLabel(String name, String meta) {
+    return SizedBox(
+      height: 28,
+      child: Row(
+        children: [
+          Text(name,
+              style: const TextStyle(
+                  fontSize: 13, height: 1.1, fontWeight: FontWeight.w500, color: Pal.text)),
+          const SizedBox(width: 8),
+          Text(meta, style: Tx.faint),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一条音频行：左边一枚播放圆点，中间标题 + 目录，右边时长和一条静态波形。
+/// 波形只是「这是一段声音」的形态提示，不表示播放进度——真进度在播放器里。
+class _AudioLine extends StatelessWidget {
+  const _AudioLine({required this.item, required this.onTap});
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  static String _dur(double? sec) {
+    if (sec == null || sec <= 0) return '--:--';
+    final s = sec.round();
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(Radii.control),
+      child: Container(
+        height: 56,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: Pal.bg2,
+                borderRadius: BorderRadius.circular(Radii.pill),
+                border: Border.all(color: Pal.line, width: Strokes.hairline),
+              ),
+              child: const Icon(Icons.play_arrow_rounded, size: 16, color: Pal.text2),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, height: 1.3, color: Pal.text)),
+                  const SizedBox(height: 2),
+                  Text(item.dir,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Tx.faint.copyWith(fontSize: 11)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            // 静态波形：13 根竖条，高低固定，不随播放变化。
+            SizedBox(
+              width: 78,
+              height: 18,
+              child: CustomPaint(painter: _WavePainter()),
+            ),
+            const SizedBox(width: 10),
+            Text(_dur(item.duration), style: Tx.faint),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WavePainter extends CustomPainter {
+  static const List<double> _bars = [
+    0.35, 0.6, 0.42, 0.78, 0.55, 0.9, 0.48, 0.7, 0.4, 0.82, 0.52, 0.66, 0.38,
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = Pal.text4.withValues(alpha: 0.75);
+    final gap = size.width / _bars.length;
+    for (var i = 0; i < _bars.length; i++) {
+      final h = size.height * _bars[i];
+      final x = i * gap;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, (size.height - h) / 2, gap * 0.5, h), const Radius.circular(1)),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// 「继续阅读」卡：面板底 + 类型 + 标题 + 一句 meta。
+///
+/// 原型这张卡底部有一条 64% 的进度条；这里没有可信的阅读进度（要真记页数），
+/// 所以不画那条线——宁可少一块装饰，也不摆一根永远 64% 的假进度。
+class _ReadingCard extends StatelessWidget {
+  const _ReadingCard({required this.item, required this.onTap});
+  final MediaItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = item.name.contains('.') ? item.name.split('.').last.toUpperCase() : 'FILE';
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(Radii.panel),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+        decoration: BoxDecoration(
+          color: Pal.bg1,
+          borderRadius: BorderRadius.circular(Radii.panel),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(ext,
+                style: Tx.faint.copyWith(fontSize: 10, letterSpacing: 0.8)),
+            const SizedBox(height: 10),
+            Text(item.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 17, height: 1.35, fontWeight: FontWeight.w500, color: Pal.text)),
+            const SizedBox(height: 8),
+            Text(item.dir, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                const Icon(Icons.arrow_forward, size: 12, color: Pal.text3),
+                const SizedBox(width: 6),
+                Text('继续阅读', style: Tx.faint.copyWith(color: Pal.text3)),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

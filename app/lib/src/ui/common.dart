@@ -543,12 +543,12 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// 品牌位：两枚错开的「面」。
+/// 品牌位：Figma 原型那枚「M」字标。
 ///
-/// 之前折叠轨上是一枚字母 M——它什么也不表示，只是占了个位置；展开态那边
-/// 更糟，曾经是一块渐变方块 + 全大写英文标语。这里换成图形：两枚同尺寸的
-/// 圆角面错开 3px，后面一枚只描边、前面一枚填实，读作「一叠素材」。
-/// 它只有 20–22px，必须靠对比（实心 vs 描边）立住，所以不加渐变、不加投影。
+/// 32 网格上是一块 rx 7 的圆角壳 + 两枚对称的翼面：左半 94% 不透明、右半 50%，
+/// 靠这个明度差把一个字母读成「两片材质折起来」。之前这里画的是两枚错开的
+/// 方块（实心 + 描边），它只有 20px 时像两个叠起来的空白卡片，不像字标，
+/// 也不和原型的品牌位对应——现在按原型的 `Brand()` 路径一比一画。
 class MediaryMark extends StatelessWidget {
   const MediaryMark({super.key, this.size = 22, this.color = Pal.text});
   final double size;
@@ -570,18 +570,39 @@ class _MarkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final s = size.width;
-    final r = Radius.circular(s * 0.17);
-    final w = s * 0.62;
-    final off = s * 0.16;
-    final back = RRect.fromRectAndRadius(Rect.fromLTWH(off, off, w, w), r);
-    final front = RRect.fromRectAndRadius(Rect.fromLTWH(0, 0, w, w), r);
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = s * 0.075
-      ..color = color.withValues(alpha: 0.42);
-    canvas.drawRRect(back, stroke);
-    canvas.drawRRect(front, Paint()..color = color);
+    // 所有坐标按 32×32 的 viewBox 写（与原型 SVG 的 d 属性逐字对应），
+    // 再整体缩放到实际尺寸，20/22/32 都一样锐。
+    final k = size.width / 32.0;
+    canvas.save();
+    canvas.scale(k);
+
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(const Rect.fromLTWH(1, 1, 30, 30), const Radius.circular(7)),
+      Paint()..color = color.withValues(alpha: 0.10),
+    );
+
+    final left = Path()
+      ..moveTo(8, 8.5)
+      ..lineTo(11.2, 8.5)
+      ..lineTo(16, 14.6)
+      ..lineTo(16, 20)
+      ..lineTo(11.2, 14.1)
+      ..lineTo(11.2, 23.5)
+      ..lineTo(8, 23.5)
+      ..close();
+    final right = Path()
+      ..moveTo(24, 8.5)
+      ..lineTo(20.8, 8.5)
+      ..lineTo(16, 14.6)
+      ..lineTo(16, 20)
+      ..lineTo(20.8, 14.1)
+      ..lineTo(20.8, 23.5)
+      ..lineTo(24, 23.5)
+      ..close();
+
+    canvas.drawPath(left, Paint()..color = color.withValues(alpha: 0.94));
+    canvas.drawPath(right, Paint()..color = color.withValues(alpha: 0.5));
+    canvas.restore();
   }
 
   @override
