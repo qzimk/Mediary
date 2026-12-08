@@ -46,7 +46,9 @@ class StatusBar extends StatelessWidget {
           if (lib.isFileStream) ...[
             Text(
               // 始终写清「显示」只是已展开的那部分，别把匹配总数当已渲染数。
-              '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 $count',
+              // 整理中且还没有任何结果时，数字写 `—` 而不是 `0`：0 是结论，
+              // 「还不知道」是另一回事，用户不该被一个结论骗一次。
+              '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 ${loading && count == 0 ? '—' : '$count'}',
               style: numStyle,
             ),
             // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
@@ -77,6 +79,12 @@ class StatusBar extends StatelessWidget {
             const SizedBox(width: 14),
           ],
           Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}', style: numStyle),
+          // 拖滚动条大跨度跳位：卡片此刻退成轻量块，用户看到的是「空」。
+          // 说一句「正在取」，把「空」和「没有内容」分开。
+          if (ThumbEngine.scrubbing) ...[
+            const SizedBox(width: 14),
+            Text('正在取这个位置的内容', style: numStyle.copyWith(color: Pal.text4)),
+          ],
           const Spacer(),
           Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏', style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
         ],
