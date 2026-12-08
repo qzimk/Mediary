@@ -48,6 +48,7 @@ pwsh -NoProfile -File "$root/test/commit_audit.ps1"
 | A1 | 双击桌面 `Mediary`（指向 `启动 Mediary 桌面版.bat`） | 起的是原生 `mediary.exe`；**不得**出现 Edge/浏览器窗口、不得是 `localhost` 网页 |
 | A1b | 改完代码没手动构建就双击桌面图标 | 启动器比对 `app\lib`、`app\windows`、`pubspec.yaml` 的最新修改时间与 `data\app.so`，源码更新时先自动 `flutter build windows --release` 再开窗；界面必须就是当前源码，不能是上一版 |
 | A1c | 应用已在运行时再双击图标 | 只提示「已经在运行」，不启动第二个实例（两个实例会抢同一份缩略图缓存） |
+| A1d | 冷启时撞上 0xC0000005（显卡驱动纹理上传）直接消失 | `service\run_ui.ps1` 看护脚本自动重开，最多 3 次；正常关窗（退出码 0）不重开；每次进出记在 `_ui_start.log` |
 | A2 | 双击 `Mediary 调试` | 原生调试（`flutter run -d windows`）；只有显式加 `-Web` 才走网页版 |
 | A3 | 索引服务未起时启动 | 自动拉起 8790 服务，界面在 10s 内出内容，不是空列表 |
 | A4 | 冷启动到可交互 | ≤ 8s 出现首屏内容；`_trace.log` 有 BOOT、无第二次 BOOT（无重启） |
