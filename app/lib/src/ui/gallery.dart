@@ -11,6 +11,7 @@ import '../library.dart';
 import '../models.dart';
 import '../perf.dart';
 import '../perf/frames.dart' show BuildProbe;
+import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'collections.dart';
@@ -23,12 +24,15 @@ import 'settings.dart';
 
 
 part 'gallery/gallery_view.dart';
+part 'gallery/view_spec.dart';
 part 'gallery/virtual_grid.dart';
 part 'gallery/sections.dart';
 part 'gallery/media_card.dart';
 part 'gallery/list_view.dart';
 part 'gallery/timeline_view.dart';
-part 'gallery/day_month.dart';
+part 'gallery/timeline_day.dart';
+part 'gallery/timeline_picker.dart';
+part 'gallery/month_grid.dart';
 part 'gallery/folder_view.dart';
 part 'gallery/dups_view.dart';
 

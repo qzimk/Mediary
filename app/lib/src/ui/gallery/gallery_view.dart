@@ -97,9 +97,13 @@ class GalleryView extends StatelessWidget {
         );
 
     // 首次进入或数据版本刚变化：先画骨架，后台分批算完再替换。
+    // 骨架形态跟视图走（日历给月格骨，列表给行骨），否则「整理中」和
+    // 「整理完」之间会跳一下。
+    final spec = specOfView(lib.view);
     if (lib.viewLoading && items.isEmpty) {
       return wrap(GallerySkeleton(
         lib: lib,
+        kind: spec.skeleton,
         header: lib.view == LibraryView.list,
       ));
     }
@@ -108,24 +112,30 @@ class GalleryView extends StatelessWidget {
       return wrap(EmptyLibrary(lib: lib, hasLibrary: lib.items.isNotEmpty));
     }
 
+    // 时间轴不进「分页 + 滚动记忆」那条线：它的范围由年月选择器决定，
+    // 滚到底没有「下一批」可放。硬套 reveal 只会白算一批 items，
+    // 还会让「这个月有多少个」在加载前后对不上。见 view_spec.dart。
+    if (!spec.paged) {
+      // 仍然要问一次 `filtered()`（结果丢掉）：它是「这份数据还认不认」
+      // 的唯一入口——索引是流式进来的，每灌一批、每条筛选条件变化，都得
+      // 让它把 key 重新对一遍，构视图任务才会重算按日聚合。不调这一下，
+      // 时间轴会停在上一次算到的那批条目上（实测开机后只剩最近 8000 条）。
+      lib.filtered();
+      return wrap(TimelineView(
+        lib: lib,
+        thumbs: thumbs,
+        onOpen: onOpen,
+      ));
+    }
+
     // 滚动位置由 ScrollMemory 统一管理：换页 / 换视图各自记住，
     // 后台重算期间不再把整棵滚动视图换成骨架屏（那会销毁 ScrollPosition，
     // 用户就被弹回顶端）。竖条也换成自绘的那一条。
     Widget scrolled(Widget Function(BuildContext, ScrollController) builder) =>
-        wrap(
-          reveal(ScrollMemory(lib: lib, builder: builder)),
-        );
+        wrap(reveal(ScrollMemory(lib: lib, builder: builder)));
 
     if (lib.view == LibraryView.list) {
       return scrolled((context, c) => _ListView(
-          lib: lib,
-          thumbs: thumbs,
-          items: items,
-          onOpen: onOpen,
-          controller: c));
-    }
-    if (lib.view == LibraryView.timeline) {
-      return scrolled((context, c) => TimelineView(
           lib: lib,
           thumbs: thumbs,
           items: items,
@@ -161,9 +171,15 @@ class GalleryView extends StatelessWidget {
 /// 载入骨架：点击后立刻出现，用占位块交代“正在整理”，
 /// 而不是让用户对着上一屏静止画面等几秒。
 class GallerySkeleton extends StatelessWidget {
-  const GallerySkeleton({super.key, required this.lib, this.header = false});
+  const GallerySkeleton({
+    super.key,
+    required this.lib,
+    this.header = false,
+    this.kind = SkeletonKind.grid,
+  });
   final Library lib;
   final bool header;
+  final SkeletonKind kind;
 
   @override
   Widget build(BuildContext context) {
@@ -213,6 +229,9 @@ class GallerySkeleton extends StatelessWidget {
           const SizedBox(height: 14),
           Expanded(
             child: LayoutBuilder(builder: (context, c) {
+              if (kind == SkeletonKind.calendar) {
+                return _calendarBones(c.maxWidth);
+              }
               if (header) {
                 return ListView.builder(
                   physics: const NeverScrollableScrollPhysics(),
@@ -262,6 +281,66 @@ class GallerySkeleton extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// 月历骨：7 列 × 6 行，格高和真月格一致（144），行距也一致。
+  /// 这样「正在整理」那一屏和整理完之后的一屏是同一个骨架，不会跳。
+  Widget _calendarBones(double maxWidth) {
+    const gap = 6.0;
+    final cell = (maxWidth > 44) ? (maxWidth - gap * 6) / 7 : 0.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 工具条：模式段 + 月份标题 + 右侧计数
+        Row(
+          children: [
+            _bone(56, 24, radius: 12),
+            const SizedBox(width: 6),
+            _bone(56, 24, radius: 12),
+            const SizedBox(width: 14),
+            _bone(96, 14),
+            const Spacer(),
+            _bone(40, 10),
+          ],
+        ),
+        const SizedBox(height: 14),
+        // 星期行
+        Row(
+          children: [
+            for (var i = 0; i < 7; i++)
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: i == 6 ? 0 : gap),
+                  child: _bone(double.infinity, 10),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        for (var row = 0; row < 6; row++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: gap),
+            child: Row(
+              children: [
+                for (var col = 0; col < 7; col++)
+                  Padding(
+                    padding: EdgeInsets.only(right: col == 6 ? 0 : gap),
+                    child: SizedBox(
+                      width: cell,
+                      height: 144,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0x08FFFFFF),
+                          borderRadius: BorderRadius.circular(Radii.control),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 

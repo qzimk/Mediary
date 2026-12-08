@@ -282,6 +282,16 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           for (final candidate in LibraryView.values) {
             if (candidate.name == v) lib.setView(candidate);
           }
+        } else if (line.startsWith('tl=')) {
+          // 时间轴的「点开年月选择器 / 切到单日」没法用鼠标注入复现，
+          // 走一条只在这个调试通道里存在的命令。
+          final v = line.substring(3).trim();
+          if (v == 'open') {
+            timelineCmd.value = 1;
+          } else if (v == 'day') {
+            timelineCmd.value = 2;
+          }
+          traceLog('DBG tl=$v');
         } else {
           traceLog('CMD unknown: $line');
         }
