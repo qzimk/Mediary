@@ -186,7 +186,7 @@ class GallerySkeleton extends StatelessWidget {
     final progress = lib.viewProgress;
     final rows = header ? 10 : 5;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -377,7 +377,7 @@ class GroupFilterBar extends StatelessWidget {
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.md, Insets.xl, Insets.xs),
       child: Wrap(
         spacing: 7,
         runSpacing: 7,

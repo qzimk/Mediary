@@ -71,7 +71,11 @@ class Toolbar extends StatelessWidget {
                   Text(
                     lib.viewLoading
                         ? '${lib.viewScanned}/${lib.viewSourceTotal} · ${lib.viewMatched}'
-                        : '${lib.filteredTotal} 个文件',
+                        // 首页是模块墙，不是「这一页装了 179 个文件」的列表页；
+                        // 照搬别的页面的「N 个文件」会让顶栏读成一个筛选结果。
+                        : lib.page == 'recap'
+                            ? '本地索引 · ${lib.items.length} 项'
+                            : '${lib.filteredTotal} 个文件',
                     style: Tx.num.copyWith(fontSize: 12, color: Pal.text3),
                   ),
               ],

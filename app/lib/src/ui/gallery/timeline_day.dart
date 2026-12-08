@@ -50,7 +50,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
     final hours = byHour.keys.toList()..sort((a, b) => b.compareTo(a));
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 64),
+      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.sm, Insets.xl, Insets.x6l),
       // 日期标题由工具条承担（「2026 年 12 月 8 日 · 周二 · 55 个文件」），
       // 这里不再重复一行——同一句话上下各写一遍，用户会以为进了两个视图。
       itemCount: hours.length,
