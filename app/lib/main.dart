@@ -175,6 +175,16 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       DebugCmd.on = (line) {
         if (line.startsWith('page=')) {
           lib.setPage(line.substring(5));
+        } else if (line.startsWith('muterule=')) {
+          // 取证：临时加一条不关注规则，验证「按文件名批量」真的生效。
+          final rest = line.substring(9).trim();
+          final cut = rest.indexOf(':');
+          if (cut > 0) {
+            final scope = rest.substring(0, cut);
+            final pat = rest.substring(cut + 1);
+            lib.addMuteRule(pat, byName: scope == 'name');
+            traceLog('DBG muterule scope=$scope pat=$pat muted=${lib.mutedTotal} inView=${lib.mutedInView}');
+          }
         } else if (line.startsWith('mute=')) {
           // 沉底开关：取证要能证明「不关注目录的文件确实还在，只是排在末尾」。
           final m = line.substring(5).trim();
