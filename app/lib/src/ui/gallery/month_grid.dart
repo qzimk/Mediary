@@ -1,12 +1,15 @@
-/// 月格与日缩略
+/// 月格：一个月 7 列 × 至多 6 行，格内是日期 + 当天前 3 张缩略图
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
+///
+/// 这里只画**一个月**。原来是把有内容的月份全部纵向连排，靠滚动找月份——
+/// 于是「滚到底加载下一批」被套在了一个范围本来固定的视图上，既白算 items，
+/// 又会让「这个月有多少个」跟着批次变。月份现在由工具条的选择器决定。
 part of '../gallery.dart';
 
-
-class _DayThumb extends StatelessWidget {
-  const _DayThumb(
-      {required this.item, required this.thumbs, required this.onOpen});
+class DayThumb extends StatelessWidget {
+  const DayThumb(
+      {super.key, required this.item, required this.thumbs, required this.onOpen});
   final MediaItem item;
   final ThumbEngine thumbs;
   final void Function(MediaItem) onOpen;
@@ -36,17 +39,32 @@ class _DayThumb extends StatelessWidget {
   }
 }
 
-/// 一个月的日历格：7 列，格子里是日期 + 当天前 3 张缩略图。
-class _MonthBlock extends StatelessWidget {
-  const _MonthBlock(
-      {required this.month,
-      required this.buckets,
-      required this.thumbs,
-      required this.onPick});
+class MonthGrid extends StatelessWidget {
+  const MonthGrid({
+    super.key,
+    required this.month,
+    required this.buckets,
+    required this.thumbs,
+    required this.onPick,
+  });
+
+  /// 月初（年月有意义，日恒为 1）。
   final DateTime month;
   final Map<DateTime, List<MediaItem>> buckets;
   final ThumbEngine thumbs;
   final void Function(DateTime day) onPick;
+
+  /// 月内总条数。工具条和选择器都要这个数，放一处算。
+  static int countOf(DateTime month, Map<DateTime, List<MediaItem>> b) {
+    var n = 0;
+    final prefix = DateTime(month.year, month.month, 1);
+    for (final e in b.entries) {
+      if (e.key.year == prefix.year && e.key.month == prefix.month) {
+        n += e.value.length;
+      }
+    }
+    return n;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -54,30 +72,13 @@ class _MonthBlock extends StatelessWidget {
     final daysInMonth = DateTime(month.year, month.month + 1, 0).day;
     final leading = (first.weekday + 6) % 7; // 周一为第一列
     final rows = ((leading + daysInMonth) / 7).ceil();
-    final monthCount = buckets.entries
-        .where((e) => e.key.year == month.year && e.key.month == month.month)
-        .fold<int>(0, (a, e) => a + e.value.length);
     final now = DateTime.now();
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 26),
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Text('${month.year} 年 ${month.month} 月',
-                  style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Pal.text)),
-              const SizedBox(width: 10),
-              Text('$monthCount 个', style: Tx.faint),
-              const SizedBox(width: 12),
-              Expanded(child: Container(height: 1, color: Pal.line)),
-            ],
-          ),
-          const SizedBox(height: 8),
           Row(
             children: [
               for (final label in const ['一', '二', '三', '四', '五', '六', '日'])
@@ -106,19 +107,19 @@ class _MonthBlock extends StatelessWidget {
                             final date = inMonth
                                 ? DateTime(month.year, month.month, index + 1)
                                 : null;
-                            final items = date == null ? null : buckets[date];
+                            final dayItems = date == null ? null : buckets[date];
                             return Padding(
                               padding:
                                   EdgeInsets.only(right: col == 6 ? 0 : gap),
                               child: SizedBox(
                                 width: cell,
-                                // 84 → 108 → 144：日历的用处是「扫一眼定位素材」。
+                                // 108 → 144：日历的用处是「扫一眼定位素材」。
                                 // 108 高时日期行下面只剩 81px，三图拼法里右侧两张
                                 // 只有 66×39，2K 屏上仍认不出是什么。格子加高，
                                 // 日期行之外全留给图，1 张大图能到 ~99×120。
                                 height: 144,
                                 child: inMonth
-                                    ? _cell(date!, items, now)
+                                    ? _cell(date!, dayItems, now)
                                     : const SizedBox.shrink(),
                               ),
                             );
@@ -151,7 +152,8 @@ class _MonthBlock extends StatelessWidget {
                 ? Pal.accentSoft
                 : (n > 0 ? Pal.bg1 : const Color(0x06FFFFFF)),
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: isToday ? Pal.accentLine : Colors.transparent),
+            border:
+                Border.all(color: isToday ? Pal.accentLine : Colors.transparent),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -233,4 +235,3 @@ class _MonthBlock extends StatelessWidget {
         child: SizedBox.expand(child: child),
       );
 }
-
