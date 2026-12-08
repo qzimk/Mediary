@@ -19,7 +19,7 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(22, 6, 22, 44),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 64),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

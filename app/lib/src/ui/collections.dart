@@ -44,7 +44,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       progressive: false,
       builder: (context, controller) => SingleChildScrollView(
         controller: controller,
-        padding: const EdgeInsets.fromLTRB(22, 4, 22, 44),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 64),
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
