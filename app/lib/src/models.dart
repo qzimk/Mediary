@@ -30,6 +30,7 @@ extension MediaKindIcon on MediaKind {
         MediaKind.archive => Icons.folder_zip,
         MediaKind.model => Icons.view_in_ar,
         MediaKind.design => Icons.brush,
+        MediaKind.project => Icons.architecture,
         MediaKind.font => Icons.font_download,
         MediaKind.binary => Icons.memory,
         MediaKind.other => Icons.insert_drive_file,

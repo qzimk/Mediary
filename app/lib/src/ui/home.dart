@@ -472,8 +472,20 @@ class _BrowseBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final type = lib.homeFilter;
     final all = lib.items;
-    final pool = type == 'all' ? all : all.where((i) => _match(i, type)).toList();
-    final shown = pool.take(_cap).toList();
+    final base = type == 'all' ? all : all.where((i) => _match(i, type)).toList();
+    // 不关注目录不占首屏：这里只铺前 160 项，静默项直接跳过，凑够就停，
+    // 不必为了一次布局把 18 万条全扫一遍。数量在下方如实写出来。
+    final shown = <MediaItem>[];
+    if (lib.muteSink) {
+      for (final i in base) {
+        if (shown.length >= _cap) break;
+        if (lib.isMuted(i)) continue;
+        shown.add(i);
+      }
+    } else {
+      shown.addAll(base.take(_cap));
+    }
+    final mutedNote = lib.muteSink ? lib.mutedTotal : 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -481,7 +493,11 @@ class _BrowseBody extends StatelessWidget {
           children: [
             const Text('全部内容', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text)),
             const SizedBox(width: 8),
-            Text('${pool.length} 项', style: Tx.faint),
+            Text('${base.length} 项', style: Tx.faint),
+            if (mutedNote > 0) ...[
+              const SizedBox(width: 6),
+              Text('· 其中 $mutedNote 项在不关注目录', style: Tx.faint.copyWith(color: Pal.text4)),
+            ],
             const Spacer(),
             for (final t in _types)
               _TypeChip(label: t.$2, active: type == t.$1, onTap: () => lib.setHomeFilter(t.$1)),
@@ -494,10 +510,15 @@ class _BrowseBody extends StatelessWidget {
           _GridBody(lib: lib, thumbs: thumbs, items: shown, onOpen: onOpen)
         else
           _BrowseTable(lib: lib, thumbs: thumbs, items: shown, onOpen: onOpen),
-        if (pool.length > shown.length)
+        if (base.length > shown.length)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Text('这里只铺前 $_cap 项；完整列表与筛选在「全部文件」。', style: Tx.faint),
+            child: Text(
+              mutedNote > 0
+                  ? '这里只铺前 $_cap 项，不关注目录的 $mutedNote 项排在末尾；完整列表在「全部文件」。'
+                  : '这里只铺前 $_cap 项；完整列表与筛选在「全部文件」。',
+              style: Tx.faint,
+            ),
           ),
       ],
     );

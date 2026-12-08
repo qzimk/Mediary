@@ -691,6 +691,23 @@ const Set<String> _mediaExts = {
   'html', 'htm',
   // design / model
   'psd', 'ai', 'fig', 'sketch', 'glb', 'gltf', 'obj', 'fbx', 'stl',
+  // 工程源文件（v3.10 起收纳）。只收「打开的工程」，不收编译/导入中间产物
+  // —— `.asset` `.meta` `.pak` `.manifest` `.dat` `.pdb` 这些仍一律不收。
+  // 3D：建模 / 场景 / 雕刻 / CAD 实体
+  'skp', 'blend', 'blend1', 'max', 'c4d', 'ma', 'mb', '3dm', '3ds', 'dae', 'ply',
+  'lwo', 'lws', 'x3d', 'wrl', 'usd', 'usda', 'usdc', 'usdz', 'abc', 'vrm',
+  'ztl', 'zpr', 'hip', 'hipnc', 'f3d', 'sldprt', 'sldasm', 'prt', 'stp', 'step',
+  'iges', 'igs',
+  // 2D：插画 / 排版 / 矢量设计稿
+  'psb', 'kra', 'clip', 'afdesign', 'afphoto', 'afpub', 'indd', 'idml', 'cdr',
+  'xcf', 'sai', 'sai2', 'eps', 'xd', 'fh', 'procreate',
+  // 建筑 / 工程图
+  'dwg', 'dxf', 'dgn', 'rvt', 'rfa', 'ifc',
+  // 剪辑 / 合成 / 音频工程
+  'prproj', 'aep', 'aepx', 'veg', 'kdenlive', 'drp', 'fcpxml', 'mogrt',
+  'flp', 'als', 'rpp', 'cpr', 'sesx', 'ptx', 'band',
+  // 引擎工程包：一个文件就代表一份可打开的工程
+  'unitypackage', 'uasset', 'umap',
 };
 
 const Set<String> _archiveExts = {'zip', 'rar', '7z', 'tar', 'gz'};

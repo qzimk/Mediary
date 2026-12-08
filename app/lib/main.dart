@@ -175,6 +175,12 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       DebugCmd.on = (line) {
         if (line.startsWith('page=')) {
           lib.setPage(line.substring(5));
+        } else if (line.startsWith('mute=')) {
+          // 沉底开关：取证要能证明「不关注目录的文件确实还在，只是排在末尾」。
+          final m = line.substring(5).trim();
+          if (m == 'inline' && lib.muteSink) lib.toggleMuteSink();
+          if (m == 'sink' && !lib.muteSink) lib.toggleMuteSink();
+          traceLog('DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}');
         } else if (line == 'openvideo') {
           Shell.debugOpenFirstVideo?.call();
         } else if (line.startsWith('openfirst=')) {
