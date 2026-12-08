@@ -1,4 +1,4 @@
-﻿# Windows 批处理必须是 CRLF：只有 LF 的 bat 在 cmd 里会被当坏文件，双击毫无反应。
-# 启动器还要求 GBK 编码（chcp 936），git 只动行尾，不动字节编码。
+# Windows batch files must keep CRLF: a LF-only .bat is treated as a broken file by cmd.exe.
+# The launcher also expects GBK text (chcp 936); git must only touch line endings, not bytes.
 *.bat text eol=crlf
 *.cmd text eol=crlf
