@@ -24,6 +24,9 @@ class Shell extends StatefulWidget {
   /// 全量回归用：关掉预览（预览是模态层，不关掉后面的 page= 切页看不到）。
   static void Function()? debugClosePreview;
 
+  /// 全量回归用：在预览里连按 N 次「下一张」。U1「预览连切」这条案例靠它。
+  static void Function(int n)? debugStepPreview;
+
   @override
   State<Shell> createState() => _ShellState();
 }
@@ -51,6 +54,23 @@ class _ShellState extends State<Shell> {
   /// 重建几千个卡片 widget。
   final ValueNotifier<PreviewSession?> _preview = ValueNotifier<PreviewSession?>(null);
   bool get _previewOpen => _preview.value != null;
+
+  /// 当前那份焦点租约。预览开着就一直握着——它在的时候，卡片缩略图与后台
+  /// 重活不再新开，构视图的让出间隔从 1ms 拉到 24ms。
+  FocusHandle? _focus;
+
+  /// 最近一次关预览的时间。
+  ///
+  /// 连按两下空格会「开—关—开」，中间那一开一关用户根本没想表达，看到的是
+  /// 闪一下。所以关掉之后 200ms 内不再响应重开，让那一下安静地作废。
+  DateTime _closedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  static const Duration _reopenGuard = Duration(milliseconds: 200);
+
+  /// 打开这次预览时列表有没有整理完。翻页不变，关掉重开才重算。
+  bool _previewPartial = false;
+
+  /// 上一帧的窗口尺寸。只用来判断「窗口正在被拖着改大小」。
+  static Size _lastSize = Size.zero;
 
   String? _toast;
   Timer? _toastTimer;
@@ -103,6 +123,15 @@ class _ShellState extends State<Shell> {
       Shell.debugClosePreview = () {
         _closePreview();
         traceLog('DBG preview closed');
+      };
+      Shell.debugStepPreview = (int n) {
+        // 连按「下一张」：U1 这条案例要的就是「上一张还在取，下一张已经来了」。
+        for (var i = 0; i < n; i++) {
+          _stepPreview(1);
+        }
+        final s = _preview.value;
+        traceLog('DBG step n=$n at=${s?.index ?? -1}/${s?.list.length ?? 0} '
+            'partial=${_previewPartial ? 1 : 0} busy=${TaskScheduler.instance.focusBusy}');
       };
     }
     // 侧栏形态是个跨会话的偏好：折叠过一次的人通常想一直折叠。
@@ -178,18 +207,34 @@ class _ShellState extends State<Shell> {
   }
 
   void _openPreview(MediaItem item) {
+    // 连按空格 / 连点两下：关掉之后 200ms 内不重开，让那一下安静作废。
+    // 不这么做的话，开—关—开会在灯箱上闪一下，像卡了一下。
+    if (DateTime.now().difference(_closedAt) < _reopenGuard) return;
     // 预览要走“当前页完整结果”，而不是已展开的那一段，否则翻到末尾就断了。
     final list = widget.lib.filteredForSelection();
-    final index = list.indexWhere((i) => i.id == item.id);
+    final index = widget.lib.indexOfInView(item);
     if (index < 0) return;
     widget.lib.markViewed(item);
+    // 宣布焦点：此刻只有这一张图对用户有意义。构视图会从 1ms 让出拉到 24ms，
+    // 卡片缩略图与后台重活不再新开 —— 用户按「下一张」时等的是这张图自己。
+    _focus?.end();
+    _focus = TaskScheduler.instance.beginFocus('preview');
+    _previewPartial = widget.lib.previewPartial;
     _preview.value = PreviewSession(list: list, index: index);
     _rootFocus.requestFocus();
   }
 
   void _closePreview() {
     if (_preview.value == null) return;
+    _closedAt = DateTime.now();
     _preview.value = null;
+    _focus?.end();
+    _focus = null;
+    // 闸门开了：把预览期间攒下的卡片图重新放行。
+    ThumbPace.reset();
+    // 焦点期 request() 直接回了 deferred 占位（不排队），在屏卡片不会自己
+    // 重来。这条信号正是它们等的那个"可以出图了"。
+    ThumbEngine.scrollSignal.value++;
     _rootFocus.requestFocus();
   }
 
@@ -210,6 +255,10 @@ class _ShellState extends State<Shell> {
     if (s == null) return;
     final next = s.index + delta;
     if (next < 0 || next >= s.list.length) return;
+    // 新的一张重新领一份焦点：上一张的租约作废，排队中的取字节插到队首。
+    _focus?.end();
+    _focus = TaskScheduler.instance.beginFocus('preview');
+    TaskScheduler.instance.noteInteraction();
     _preview.value = s.at(next);
     widget.lib.markViewed(s.list[next]);
   }
@@ -286,6 +335,13 @@ class _ShellState extends State<Shell> {
     final swBuild = BuildProbe.on ? (Stopwatch()..start()) : null;
     final lib = widget.lib;
     final items = lib.filtered();
+    final size = MediaQuery.sizeOf(context);
+    // 窗口在被拖着改大小：告诉 Library 一声，它会在 120ms 内挡住增量加载。
+    // 这里只记时间戳、不 setState —— 记在 build 里是安全的副作用。
+    if (size != _lastSize) {
+      _lastSize = size;
+      lib.noteResize();
+    }
     final isWide = MediaQuery.sizeOf(context).width >= 1120;
     // 窄窗口放不下三栏：面板宁可不开，也不去压掉图库的可读宽度。
     final showInspector = _showInspector && isWide;
@@ -445,6 +501,7 @@ class _ShellState extends State<Shell> {
                       thumbs: widget.thumbs,
                       list: session.list,
                       index: session.index,
+                      partial: _previewPartial,
                       onClose: _closePreview,
                       onIndex: (index) {
                         _preview.value = session.at(index);

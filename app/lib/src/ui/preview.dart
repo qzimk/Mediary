@@ -22,6 +22,7 @@ import '../theme.dart';
 import '../thumbs.dart';
 import '../imps/local_service.dart';
 import 'common.dart';
+import 'busy.dart';
 import 'viewer_surface.dart';
 
 /// ------------------------------------------------------------
@@ -36,6 +37,7 @@ class PreviewOverlay extends StatefulWidget {
     required this.index,
     required this.onClose,
     required this.onIndex,
+    this.partial = false,
   });
 
   final Library lib;
@@ -44,6 +46,10 @@ class PreviewOverlay extends StatefulWidget {
   final int index;
   final VoidCallback onClose;
   final void Function(int index) onIndex;
+
+  /// 打开这一刻构视图还没跑完：`list` 只是用户看到的那一段，不是全集。
+  /// 会一直跟到这个预览关掉——中途构视图跑完也不改口，因为 `list` 是快照。
+  final bool partial;
 
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
@@ -225,6 +231,31 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                       style: const TextStyle(fontSize: 10, color: Color(0x8CFFFFFF), letterSpacing: 1.2),
                     ),
                     const SizedBox(width: 10),
+                    // 用户连按 ←/→ 的时候，「这一张还在取」这件事必须被说出来。
+                    // 不说的话用户看到的就是「图没了」——同一块黑，两种含义。
+                    BusyWatch(
+                      builder: (BuildContext c, bool busy) => busy
+                          ? const Padding(
+                              padding: EdgeInsets.only(right: 10),
+                              child: Text(
+                                '· 载入中',
+                                style: TextStyle(fontSize: 10, color: Color(0xB3FFFFFF)),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                    // 构视图还没整理完时，这个会话只有用户看到的那一段。
+                    // 写清楚，比让用户滑到尽头以为「后面没有了」好。
+                    Hidden(
+                      hidden: !widget.partial,
+                      child: const Padding(
+                        padding: EdgeInsets.only(right: 10),
+                        child: Text(
+                          '· 列表仍在整理',
+                          style: TextStyle(fontSize: 10, color: Color(0x80FFFFFF)),
+                        ),
+                      ),
+                    ),
                     Expanded(
                       child: Text(
                         '← → 切换 · Esc 关闭 · ${_hint(item)}',
@@ -674,10 +705,11 @@ class _ImageStageState extends State<_ImageStage> {
     final token = ++_token;
     final item = widget.item;
     try {
-      // 取字节 + 解码都算「用户正在等的活」，走前台档：
-      // 不排在卡片缩略图后面，也不会因为后台重活把内存堆满。
+      // 取字节 + 解码都算「用户正在等的活」，走焦点档：
+      // 它是所有任务里唯一不排队的 —— 用户在预览里按「下一张」，等的是这一张，
+      // 不该排在刚滚过去那一屏的卡片解码后面，更不该等构视图把 18.9 万条扫完。
       final (Uint8List bytes, ui.Image? image) =
-          await TaskScheduler.instance.interactive(() async {
+          await TaskScheduler.instance.focus(() async {
         final bytes = await _itemBytes(item);
         // 动图判定只看内容：`.png` 里装 GIF 时，按扩展名判断会把它当静图打开，
         // 而网格里的缩略图早就在动——同一个文件两套口径，这就是「僭越」。
@@ -916,7 +948,7 @@ class _SvgStageState extends State<_SvgStage> {
 
   Future<void> _init() async {
     try {
-      final bytes = await TaskScheduler.instance.interactive(() => _itemBytes(widget.item));
+      final bytes = await TaskScheduler.instance.focus(() => _itemBytes(widget.item));
       if (!mounted) return;
       setState(() => _data = bytes);
     } catch (_) {
