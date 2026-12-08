@@ -297,7 +297,7 @@ class Sidebar extends StatelessWidget {
                   width: 32,
                   height: 32,
                   alignment: Alignment.center,
-                  // 图形品牌位：两枚错开的面（见 MediaryMark）。
+                  // 图形品牌位：Figma 原型那枚 M 字标（见 MediaryMark）。
                   // 展开态在字标左边是同一枚，20px；折叠轨这一枚 20px 居中，
                   // 因为 56 的轨道上左右各 12，32 的热区里再居中就对得上网格。
                   child: const MediaryMark(size: 20),
