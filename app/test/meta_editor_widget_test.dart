@@ -167,6 +167,30 @@ void main() {
     expect(find.text('撤销上次修改'), findsNothing);
   });
 
+  testWidgets('索引没回写时要说出来，不能画成一切正常', (t) async {
+    final item = _item();
+    final fake = FakeWriter(values: {MetaField.title: '旧标题'});
+    // refreshIndex 返回 null = 服务没起，或服务版本过旧不认 /api/patch。
+    final ctl = MetaEditController(
+      writer: fake,
+      refreshIndex: (p) async => null,
+      capture: (p, id) async => null,
+      fileSize: (p) async => null,
+    );
+    await t.pumpWidget(_host(lib, item, ctl));
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump();
+
+    await t.enterText(find.widgetWithText(TextField, '旧标题'), '新标题');
+    await t.pump();
+    await t.tap(find.text('写入文件'));
+    await t.pump();
+    await t.pump();
+
+    expect(fake.writes, hasLength(1), reason: '文件本身还是要写');
+    expect(find.textContaining('索引没回写'), findsOneWidget);
+  });
+
   testWidgets('同一文件正在写时，格子锁住', (t) async {
     final item = _item();
     final fake = FakeWriter(values: {MetaField.title: '旧标题'});

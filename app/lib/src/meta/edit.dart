@@ -27,17 +27,28 @@ class MetaEditResult {
   const MetaEditResult({
     required this.ok,
     this.error,
+    this.note,
     this.written = const [],
     this.skipped = const [],
   });
 
   final bool ok;
   final String? error;
+
+  /// 写入本身成了，但有一件事没能确认——目前只有一种：索引没回写。
+  ///
+  /// 不能塞进 [error]：那会把一个已经生效的改动画成失败；更不能什么都不说，
+  /// 因为"文件改了、时间轴不动"正是用户判断"没生效"的依据。
+  final String? note;
   final List<String> written;
   final List<String> skipped;
 
   static const busy = MetaEditResult(ok: false, error: '这个文件正在写入，等它结束');
   static const nothing = MetaEditResult(ok: false, error: '没有改动');
+
+  /// 索引没回写时的一句话。原因只有两种，都说清楚，不猜是哪一种。
+  static const staleIndexNote = '文件已写入，但索引没回写（本机索引服务没运行或版本过旧）：'
+      '时间轴、排序仍按旧时间，重启索引服务后才跟上。';
 }
 
 class MetaEditController extends ChangeNotifier {
@@ -115,10 +126,15 @@ class MetaEditController extends ChangeNotifier {
         // 而不是给一个点了会失败的按钮。
         _undo.remove(item.id);
       }
-      await _syncAfterWrite(item, path, changes);
+      final confirmed = await _syncAfterWrite(item, path, changes);
       return _remember(
         item.id,
-        MetaEditResult(ok: true, written: outcome.written, skipped: outcome.skipped),
+        MetaEditResult(
+          ok: true,
+          written: outcome.written,
+          skipped: outcome.skipped,
+          note: confirmed ? null : MetaEditResult.staleIndexNote,
+        ),
       );
     } on Object catch (e) {
       return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
@@ -143,8 +159,17 @@ class MetaEditController extends ChangeNotifier {
         return _remember(item.id, MetaEditResult(ok: false, error: rep.message));
       }
       _undo.remove(item.id);
-      await _syncAfterWrite(item, item.absPath!, const {});
-      return _remember(item.id, const MetaEditResult(ok: true, written: ['已还原到修改前的状态']));
+      final confirmed = await _syncAfterWrite(item, item.absPath!, const {});
+      return _remember(
+        item.id,
+        MetaEditResult(
+          ok: true,
+          written: const ['已还原到修改前的状态'],
+          note: confirmed
+              ? null
+              : '文件已还原，但索引没回写（本机索引服务没运行或版本过旧）：时间轴还按修改后的时间排。',
+        ),
+      );
     } on Object catch (e) {
       return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
     } finally {
@@ -157,7 +182,10 @@ class MetaEditController extends ChangeNotifier {
   ///
   /// 优先用服务端重探的结果（它是从磁盘读出来的，最可信），服务没起来时退回
   /// 本地能确定的部分：体积一定变了，拍摄时间就是刚写进去的那个值。
-  Future<void> _syncAfterWrite(MediaItem item, String path, Map<MetaField, Object?> changes) async {
+  ///
+  /// 返回**索引是否真的回写了**。退回本地估算只是让界面不至于显示旧体积，
+  /// 不代表索引认识这次改动——这个区别必须往上抛，否则调用方无从判断。
+  Future<bool> _syncAfterWrite(MediaItem item, String path, Map<MetaField, Object?> changes) async {
     Map<String, dynamic>? entry;
     try {
       entry = await _refresh(path);
@@ -203,6 +231,7 @@ class MetaEditController extends ChangeNotifier {
       clearShotAt: clearShot,
       camera: camera,
     ));
+    return entry != null;
   }
 
   Future<MetaSnapshot?> _captureOrNull(String path, String id) async {

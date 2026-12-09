@@ -190,6 +190,8 @@ void main() {
       });
       expect(r.ok, isTrue, reason: r.error);
       expect(item.shotAt, DateTime(2019, 8, 15, 14, 22, 33), reason: '客户端要立刻生效');
+      // 这条用例没有索引服务，回写必然失败——必须明说，不能画成一切正常。
+      expect(r.note, isNotNull, reason: '索引没回写时要给提示');
       expect(ctl.canUndo(item.id), isTrue);
 
       final after = await writer.readValues(file.path, fmt);
@@ -229,6 +231,42 @@ void main() {
       expect(second.ok, isFalse);
       expect(second.error, contains('正在写入'));
       await first;
+    });
+
+    test('索引回写成功时不带提示，且以服务端读到的体积为准', () async {
+      if (exe == null) {
+        markTestSkipped('这台机器没有 exiftool');
+        return;
+      }
+      final dir = await Directory.systemTemp.createTemp('mediary_sync_');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final file = File('${dir.path}${Platform.pathSeparator}sync.jpg');
+      await file.writeAsBytes(_tinyJpeg());
+
+      var patched = 0;
+      final ctl = MetaEditController(
+        writer: ExifToolWriter(exePath: exe),
+        snapshotRoot: '${dir.path}${Platform.pathSeparator}snap',
+        // 服务端口径：真的从磁盘读出来的体积与拍摄时间。
+        refreshIndex: (p) async {
+          patched++;
+          return {
+            'p': p,
+            's': await File(p).length(),
+            'm': 1_600_000_000_000,
+            't': DateTime(2020, 1, 2, 3, 4).millisecondsSinceEpoch,
+          };
+        },
+      );
+      final item = _item(name: 'sync.jpg', absPath: file.path);
+      final r = await ctl.apply(item, {MetaField.title: '回写成功'});
+      expect(r.ok, isTrue, reason: r.error);
+      expect(r.note, isNull, reason: '索引已经回写，不该出现「没回写」的提示');
+      expect(patched, 1);
+      expect(item.size, await file.length());
+      expect(item.shotAt, DateTime(2020, 1, 2, 3, 4), reason: '服务端读到的拍摄时间优先');
     });
   });
 }
