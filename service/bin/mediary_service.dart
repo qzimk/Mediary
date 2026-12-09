@@ -28,7 +28,10 @@ const String kTag = 'mediary-local-scan';
 /// v3：条目多了 `t`（EXIF 拍摄时间）与 `c`（相机）。
 /// v4：条目多了 `W/H`（解码后的真实尺寸）、`x`（64 位 dHash，十六进制串）、
 ///     `g`（平均色）、`lu`（明度）。版本一升旧缓存自动作废，客户端不需要迁移逻辑。
-const int kIndexVersion = 7;
+/// v8：EXIF 读取扩到 PNG 的 `eXIf` 块，并把体积门槛从 2048 降到 512。旧缓存里
+///     这两类文件的拍摄时间是空的，且「大小+修改时间」没变就不会被重读——
+///     不升版本，它们会永远停在空值上。代价是升级后的一次全量重扫。
+const int kIndexVersion = 8;
 const int kDefaultPort = 8790;
 const int kPortSpan = 10;
 const int kMaxEntries = 200000;
@@ -483,7 +486,8 @@ Future<ExifInfo?> readExif(String path) async {
   }
 }
 
-/// JPEG 的 APP1 段内是 "Exif\0\0" + TIFF header；TIFF 文件则直接以 TIFF header 开头。
+/// JPEG 的 APP1 段内是 "Exif\0\0" + TIFF header；TIFF 文件则直接以 TIFF header 开头；
+/// PNG 的 EXIF 在 `eXIf` 块里，块数据就是一整段 TIFF（没有 "Exif\0\0" 前缀）。
 int _findTiffStart(List<int> b) {
   if (b.length > 4 && b[0] == 0xFF && b[1] == 0xD8) {
     var i = 2;
@@ -501,7 +505,42 @@ int _findTiffStart(List<int> b) {
     }
     return -1;
   }
+  if (_isPng(b)) return _pngExifStart(b);
   if (b.length > 8 && ((b[0] == 0x49 && b[1] == 0x49) || (b[0] == 0x4D && b[1] == 0x4D))) return 0;
+  return -1;
+}
+
+bool _isPng(List<int> b) =>
+    b.length > 8 &&
+    b[0] == 0x89 &&
+    b[1] == 0x50 &&
+    b[2] == 0x4E &&
+    b[3] == 0x47 &&
+    b[4] == 0x0D &&
+    b[5] == 0x0A &&
+    b[6] == 0x1A &&
+    b[7] == 0x0A;
+
+/// 在 PNG 块链里找 `eXIf`，返回它块数据的起点。
+///
+/// 为什么要加这一段：v1 的元数据写入是覆盖 PNG 的，exiftool 把 EXIF 写进
+/// `eXIf` 块。索引侧如果只认 JPEG 的 APP1，用户改完拍摄时间、时间轴不动，
+/// 看起来就是「写了没生效」——那是最糟的一种失败。
+int _pngExifStart(List<int> b) {
+  var i = 8;
+  while (i + 8 <= b.length) {
+    final len = (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+    if (len < 0 || i + 8 + len > b.length) return -1;
+    final isExif = b[i + 4] == 0x65 && // e
+        b[i + 5] == 0x58 && // X
+        b[i + 6] == 0x49 && // I
+        b[i + 7] == 0x66; // f
+    if (isExif) return len >= 8 ? i + 8 : -1;
+    if (b[i + 4] == 0x49 && b[i + 5] == 0x44 && b[i + 6] == 0x41 && b[i + 7] == 0x54) {
+      return -1; // IDAT 之后不会再有 eXIf
+    }
+    i += 8 + len + 4; // 数据 + CRC
+  }
   return -1;
 }
 
@@ -643,6 +682,26 @@ class IndexStore {
     generatedAt = DateTime.now();
   }
 
+  /// 单条替换。批量写元数据会连着改几百条，走 [replaceAll] 等于把整个索引
+  /// 换一遍——既没必要，也会让排序缓存每次都被推倒重排。
+  void put(Entry e) {
+    entries[e.path] = e;
+    // 排序缓存存的是 Entry 对象的引用，条目被替换后旧对象还留在里面，
+    // 不清就等于继续对外发旧值。
+    _sortedCache = null;
+    generatedAt = DateTime.now();
+  }
+
+  /// 单条摘除（文件被删掉了）。返回被摘掉的那条，没摘到返回 null。
+  Entry? remove(String path) {
+    final gone = entries.remove(path);
+    if (gone != null) {
+      _sortedCache = null;
+      generatedAt = DateTime.now();
+    }
+    return gone;
+  }
+
   Map<String, Object?> toJson(List<String> roots) => {
         'tag': kTag,
         'version': kIndexVersion,
@@ -715,7 +774,16 @@ const Set<String> _binaryExts = {'exe', 'dll', 'so', 'bin', 'dmg', 'iso', 'msi',
 
 /// 值得读 EXIF 的格式。HEIC 的 EXIF 在 ISO-BMFF 的 box 里，不走 APP1，
 /// 需要另一套解析；先不给它开，等真有 HEIC 图库再补。
-const Set<String> _exifExts = {'jpg', 'jpeg', 'jpe', 'tif', 'tiff'};
+/// PNG 走 `eXIf` 块（v1 元数据写入会写它，不读就会出现「改完时间轴不动」）。
+const Set<String> _exifExts = {'jpg', 'jpeg', 'jpe', 'tif', 'tiff', 'png'};
+
+/// 小于这个体积不读 EXIF。
+///
+/// 原先是 2048，用来跳过图标与缩略图；但一张 887 字节的测试图带上 EXIF 之后
+/// 就被这条挡在门外——用户改完拍摄时间，索引里永远是空的，看起来就是没生效。
+/// 读一次只是开文件读 96KB，对这种文件等于读整个文件，成本可以忽略，所以降到
+/// 512。**扫描与单条重探必须用同一个值**，否则同一个文件换个入口就有两种结果。
+const int _exifMinBytes = 512;
 
 const Set<String> _skipFileNames = {
   'desktop.ini',
@@ -817,6 +885,81 @@ class Scanner {
 
   /// 本进程实际用的解码并发（日志与横幅都读这个）。
   int get poolWorkers => _pool.workers;
+
+  Timer? _saveTimer;
+
+  /// 单条改写不立刻落盘。
+  ///
+  /// 20 万条目压缩一次要几百毫秒；批量改 300 个文件就会连着压 300 次，
+  /// 期间磁盘和 CPU 全被这个吃掉。这里攒 3 秒合并成一次，最后一次改动
+  /// 一定会在 3 秒后落到磁盘上（进程被强杀最多丢最后 3 秒的索引更新，
+  /// 而元数据本身早就写进文件了，重启扫描能重新校准）。
+  void saveCacheSoon() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(seconds: 3), () {
+      _saveTimer = null;
+      unawaited(_saveCache());
+    });
+  }
+
+  /// 单文件重探：写元数据之后，把这一条按磁盘现状重新读一遍。
+  ///
+  /// 规则必须和 [_walkRoot] 一致，否则同一个文件会因入口不同得到两种结果。
+  ///
+  /// [reusePixel] 默认 true：写元数据不会改变像素，尺寸、dHash、平均色、
+  /// 明度沿用旧条目即可。重新解码一张几千万像素的原图要一两秒，批量写
+  /// 一批照片时这是唯一真正重的成本，而它算出来的值必然和之前一样。
+  /// 只有在文件**内容**可能被外部换掉时才需要 false。
+  Future<Entry?> reprobe(String path, {bool reusePixel = true}) async {
+    final norm = path.replaceAll('\\', '/');
+    FileStat stat;
+    try {
+      stat = await File(norm).stat();
+    } on FileSystemException {
+      return null;
+    }
+    if (stat.type != FileSystemEntityType.file) return null;
+    final size = stat.size;
+    final mtime = stat.modified.millisecondsSinceEpoch;
+    final name = norm.split('/').last;
+    final ext = _extOf(name);
+
+    ExifInfo? exif;
+    if (_exifExts.contains(ext) && size > _exifMinBytes) {
+      exif = await readExif(norm);
+    }
+    AudioMeta? audio;
+    if (kAudioExts.contains(ext) && size > 512) {
+      audio = await probeAudio(norm, size: size);
+    }
+    final base = reusePixel ? store.entries[norm] : null;
+    final needPixel = base == null &&
+        kProbeExts.contains(ext) &&
+        size > 512 &&
+        size <= kProbeMaxBytes;
+    ImageMeta? pixel;
+    if (needPixel) {
+      final metas = await _pool.probeAll({norm: size});
+      pixel = metas[norm];
+    }
+
+    return Entry(
+      path: norm,
+      name: name,
+      dir: norm.contains('/') ? norm.substring(0, norm.lastIndexOf('/')) : '',
+      size: size,
+      modifiedMs: mtime,
+      shotMs: exif?.shotMs,
+      camera: exif?.camera,
+      width: pixel?.width ?? base?.width,
+      height: pixel?.height ?? base?.height,
+      dhash: pixel?.dHashHex ?? base?.dhash,
+      dhash2: pixel?.centerHashHex ?? base?.dhash2,
+      rgb: pixel?.rgb24 ?? base?.rgb,
+      luma: pixel?.luma100 ?? base?.luma,
+      audio: audio,
+    );
+  }
 
   Future<void> start() {
     if (_running) return _done?.future ?? Future<void>.value();
@@ -938,7 +1081,7 @@ class Scanner {
         }
         // EXIF 只在图片上读，读的是文件头 96KB，不影响大文件扫描速度。
         ExifInfo? exif;
-        if (_exifExts.contains(ext) && size > 2048) {
+        if (_exifExts.contains(ext) && size > _exifMinBytes) {
           exif = await readExif(path);
         }
         // 音频：标签与时长解析很轻（实测每首 10–65ms），而且库里音频是
@@ -1276,6 +1419,9 @@ class ApiServer {
         case '/api/file':
           await _file(req, res);
           return;
+        case '/api/patch':
+          await _patch(req, res);
+          return;
         case '/api/cover':
           await _cover(req, res);
           return;
@@ -1436,6 +1582,55 @@ class ApiServer {
     // Dart 的 int 是有符号 64 位，混到最后会变成负数；直接 toRadixString(16)
     // 会得到 "-1ab…" 这种带符号的文件名。走 BigInt 取无符号位再转，稳定 16 位小写。
     return BigInt.from(h).toUnsigned(64).toRadixString(16).padLeft(16, '0');
+  }
+
+  /// 单条重探 + 索引回写：`POST /api/patch?p=<path>&full=1`。
+  ///
+  /// 为什么需要这个接口：元数据是 exiftool 直接写进文件的，索引里存的
+  /// 拍摄时间、相机、体积、音频标签不会自己跟着变。没有回写这一步，用户
+  /// 改完拍摄时间，时间轴还是按旧值排——功能看起来"写了没生效"。
+  ///
+  /// 为什么不做成"写元数据顺带重扫整个盘"：一次全量重扫 18 万个文件要十几
+  /// 分钟，为了改一张照片的标题付这个代价不可接受。这里只重读一个文件。
+  ///
+  /// `full=1` 会重新解码像素算 dHash。默认不重算：写元数据不动像素，
+  /// 重算出来的值必然一样，却是整条链路里唯一真正耗时的一步。
+  Future<void> _patch(HttpRequest req, HttpResponse res) async {
+    if (req.method != 'POST') {
+      res.statusCode = HttpStatus.methodNotAllowed;
+      await _json(res, {'ok': false, 'error': 'POST only'});
+      return;
+    }
+    final raw = req.uri.queryParameters['p'];
+    if (raw == null || raw.isEmpty) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'ok': false, 'error': 'missing p'});
+      return;
+    }
+    final path = raw.replaceAll('\\', '/');
+    // 与 /api/file 同一条边界：只处理索引里登记过的路径，不接受任意路径。
+    if (!store.entries.containsKey(path)) {
+      res.statusCode = HttpStatus.forbidden;
+      await _json(res, {'ok': false, 'error': 'not indexed'});
+      return;
+    }
+    final full = (req.uri.queryParameters['full'] ?? '') == '1';
+    final next = await scanner.reprobe(path, reusePixel: !full);
+    if (next == null) {
+      // 文件不在了：从索引里摘掉，别留一条指向空文件的记录。
+      store.remove(path);
+      scanner.saveCacheSoon();
+      res.statusCode = HttpStatus.notFound;
+      await _json(res, {'ok': false, 'error': 'file missing', 'removed': true});
+      return;
+    }
+    store.put(next);
+    scanner.saveCacheSoon();
+    await _json(res, {
+      'ok': true,
+      'pixelReused': !full,
+      'entry': next.toJson(),
+    });
   }
 
   Future<void> _file(HttpRequest req, HttpResponse res) async {
