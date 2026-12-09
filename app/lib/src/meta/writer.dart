@@ -70,6 +70,17 @@ abstract class MetaWriter {
   Future<String?> version();
 
   Future<WriteOutcome> write(MetaWrite w, {Duration timeout = const Duration(seconds: 45)});
+
+  /// 读回这个格式所有可写字段的当前值。缺失的字段不出现在 Map 里。
+  ///
+  /// 返回 null 表示"读不出来"（引擎缺失、超时、JSON 解析失败）——这和
+  /// "这个文件确实没写那些字段"是两件事，界面必须区别对待：前者不能给出一排
+  /// 空白输入框，那会让人以为文件是空的。
+  Future<Map<MetaField, Object?>?> readValues(
+    String path,
+    MetaFormat fmt, {
+    Duration timeout = const Duration(seconds: 25),
+  });
 }
 
 /// 一条可执行的引擎命令：可执行文件 + 前置参数 + 工作目录。
@@ -222,6 +233,14 @@ class ExifToolWriter implements MetaWriter {
       '-overwrite_original',
       '-q', '-q',
     ];
+    // 字段值走参数文件（UTF-8），不走命令行。
+    //
+    // 实测：把中文直接放进 argv，Windows 上 perl 拿到的是被转成 ANSI 代码页
+    // 的字节，`檐下采趣` 落盘成 `???²?Ȥ`，回读就是乱码——参数在到达 exiftool
+    // 之前就已经坏了，加多少 `-charset` 都救不回来。改成写一个 UTF-8 的
+    // 参数文件、用 `-@ 文件`（两个独立参数，不是 `-@文件`），写进去的字节
+    // 就是原样 UTF-8，回读也正确。
+    final valueArgs = <String>[];
     final written = <String>[];
     final skipped = <String>[];
 
@@ -234,26 +253,26 @@ class ExifToolWriter implements MetaWriter {
       }
       final v = entry.value;
       if (v == null) {
-        args.add('-$tag=');
+        valueArgs.add('-$tag=');
         written.add('$tag=∅');
         continue;
       }
       try {
         switch (spec.type) {
           case MetaFieldType.dateTime:
-            args.add('-$tag=${formatExifDateTime(v as DateTime)}');
+            valueArgs.add('-$tag=${formatExifDateTime(v as DateTime)}');
           case MetaFieldType.multiText:
             final list = v is Iterable ? v : [v];
             for (final one in list) {
               // `+=` 是追加：文件里已有的关键词不丢。批量打标签最需要的就是这个，
               // 用 `=` 会把别人（或别的软件）写过的关键词整段抹掉。
-              args.add('-$tag+=${_check(spec, '$one')}');
+              valueArgs.add('-$tag+=${_check(spec, '$one')}');
             }
           case MetaFieldType.integer:
-            args.add('-$tag=${_check(spec, '$v')}');
+            valueArgs.add('-$tag=${_check(spec, '$v')}');
           case MetaFieldType.coordinate:
           case MetaFieldType.text:
-            args.add('-$tag=${_check(spec, '$v')}');
+            valueArgs.add('-$tag=${_check(spec, '$v')}');
         }
       } on MetaError catch (e) {
         // 值本身不合法（太长、带换行）是"这个文件没写成功"，不是让整批崩掉。
@@ -280,10 +299,15 @@ class ExifToolWriter implements MetaWriter {
     }
     args.add(w.path);
 
+    final argFile = File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'mediary_meta_${DateTime.now().microsecondsSinceEpoch}.args',
+    );
     try {
+      await argFile.writeAsString('${valueArgs.join('\n')}\n', encoding: utf8, flush: true);
       final p = await Process.start(
         engine.exe,
-        [...engine.prefix, ...args],
+        [...engine.prefix, ...args, '-@', argFile.path],
         workingDirectory: engine.cwd,
         runInShell: false,
       );
@@ -337,7 +361,119 @@ class ExifToolWriter implements MetaWriter {
         written: written,
         skipped: skipped,
       );
+    } finally {
+      // 参数文件里有用户的内容，用完就删，不在 temp 里留痕。
+      try {
+        if (await argFile.exists()) await argFile.delete();
+      } on Object {
+        // 删不掉也不影响这次写入的结果。
+      }
     }
+  }
+
+  @override
+  Future<Map<MetaField, Object?>?> readValues(
+    String path,
+    MetaFormat fmt, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    final engine = _engine();
+    if (engine == null) return null;
+    final specs = specsFor(fmt);
+    if (specs.isEmpty) return const {};
+
+    // 用短名（去掉 `EXIF:`/`XMP:` 这类分组前缀）读：exiftool 会按文件实际
+    // 容器挑出那一个有效值，我们不用先知道它是写的 IFD 还是写的 XMP。
+    final shortBySpec = <MetaFieldSpec, String>{};
+    final names = <String>{};
+    for (final s in specs) {
+      final tag = s.tagFor(fmt);
+      if (tag == null) continue;
+      final colon = tag.indexOf(':');
+      final short = colon < 0 ? tag : tag.substring(colon + 1);
+      shortBySpec[s] = short;
+      names.add(short);
+    }
+    if (names.isEmpty) return const {};
+
+    try {
+      final r = await Process.run(
+        engine.exe,
+        [
+          ...engine.prefix,
+          '-charset', 'filename=utf8',
+          '-q', '-q',
+          // 坐标要人能读的十进制，而不是 `23 deg 30' 0.00"`。
+          '-c', '%.6f',
+          '-j',
+          for (final n in names) '-$n',
+          path,
+        ],
+        workingDirectory: engine.cwd,
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      ).timeout(timeout);
+      if (r.exitCode != 0) return null;
+      final decoded = jsonDecode(r.stdout as String);
+      if (decoded is! List || decoded.isEmpty) return null;
+      final raw = decoded.first;
+      if (raw is! Map) return null;
+
+      final out = <MetaField, Object?>{};
+      for (final entry in shortBySpec.entries) {
+        final spec = entry.key;
+        final value = raw[entry.value];
+        if (value == null) continue;
+        final parsed = _readAs(spec, value);
+        if (parsed != null) out[spec.field] = parsed;
+      }
+      return out;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// 把 exiftool 的 JSON 值转成我们这一侧的类型。解析不了就当缺失。
+  static Object? _readAs(MetaFieldSpec spec, Object raw) {
+    switch (spec.type) {
+      case MetaFieldType.dateTime:
+        return parseExifDateTime('$raw');
+      case MetaFieldType.integer:
+        return raw is num ? raw.toInt() : int.tryParse('$raw');
+      case MetaFieldType.multiText:
+        if (raw is List) {
+          final list = [for (final e in raw) if ('$e'.trim().isNotEmpty) '$e'.trim()];
+          return list.isEmpty ? null : list;
+        }
+        final one = '$raw'.trim();
+        return one.isEmpty ? null : [one];
+      case MetaFieldType.coordinate:
+        return _readCoordinate('$raw');
+      case MetaFieldType.text:
+        final t = '$raw'.trim();
+        return t.isEmpty ? null : t;
+    }
+  }
+
+  /// `23 deg 30' 0.00" N` / `23.500000 N` / `N23.5` 都收成 `23.5N`。
+  ///
+  /// 归一化是为了回写：用户看到一个值再原样提交时，写下去的必须是 exiftool
+  /// 能稳定解析的形态，而不是它自己的显示串。
+  static String? _readCoordinate(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return null;
+    final hemi = RegExp(r'[NSEWnsew]').firstMatch(t)?.group(0)?.toUpperCase();
+    final deg = RegExp(r'(\d+(?:\.\d+)?)\s*deg').firstMatch(t);
+    final num m = deg != null
+        ? double.tryParse(deg.group(1)!) ?? 0
+        : double.tryParse(t.replaceAll(RegExp(r'[^0-9.\-]'), '')) ?? 0;
+    if (m == 0) return null;
+    final sign = m < 0 ? -1 : 1;
+    final abs = m.abs();
+    final text = abs == abs.roundToDouble() ? abs.toStringAsFixed(0) : abs.toStringAsFixed(6);
+    // 负号在 exiftool 里等价于 S/W，但我们保留半字母更直观。
+    final dir = hemi ?? (sign < 0 ? (abs <= 90 ? 'S' : 'W') : (abs <= 90 ? 'N' : 'E'));
+    return '$text$dir';
   }
 
   static Future<Uint8List> _head(String path) async {

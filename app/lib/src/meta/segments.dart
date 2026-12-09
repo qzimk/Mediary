@@ -38,6 +38,27 @@ extension MetaFormatLabel on MetaFormat {
   bool get writable => this != MetaFormat.unknown && this != MetaFormat.tiff;
 }
 
+/// 按文件名猜容器格式。
+///
+/// 只给界面用（决定这一栏显示哪些字段），判断要不要写、怎么写一律以文件头
+/// 为准（[sniffFormat]）——改名的 `.png` 里装着 GIF 这种事在媒体库里很常见，
+/// 扩展名只够用来决定"先把哪些格子画出来"。
+MetaFormat formatOfName(String name) {
+  final dot = name.lastIndexOf('.');
+  // dot == 0 是 `.gitignore` 这种：整个名字就是名字，没有扩展名。
+  if (dot <= 0 || dot == name.length - 1) return MetaFormat.unknown;
+  return switch (name.substring(dot + 1).toLowerCase()) {
+    'jpg' || 'jpeg' || 'jpe' => MetaFormat.jpeg,
+    'png' => MetaFormat.png,
+    'heic' || 'heif' => MetaFormat.heic,
+    'tif' || 'tiff' => MetaFormat.tiff,
+    'mp3' => MetaFormat.mp3,
+    'flac' => MetaFormat.flac,
+    'm4a' => MetaFormat.m4a,
+    _ => MetaFormat.unknown,
+  };
+}
+
 /// TIFF 暂时只读不写。
 ///
 /// 不是因为 exiftool 做不到，而是因为 TIFF 的每一个 IFD 条目都用**绝对文件

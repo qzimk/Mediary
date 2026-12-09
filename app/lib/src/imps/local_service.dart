@@ -115,6 +115,27 @@ class LocalService {
     return result?.status == 200;
   }
 
+  /// 写完元数据让服务端重探这一个文件，返回更新后的索引条目。
+  ///
+  /// 走服务端而不是本地猜测：拍摄时间、相机、音频标签这些字段的解析规则只有
+  /// 服务端有（它的 EXIF 读取和扫描时的口径完全一致）。服务不在线或这个文件
+  /// 不在索引里时返回 null，调用方退回本地能确定的部分（体积、刚写的时间）。
+  static Future<Map<String, dynamic>?> patchEntry(String absPath) async {
+    if (!await probe()) return null;
+    final url = '$_base/api/patch?p=${Uri.encodeComponent(absPath)}';
+    final result = await httpText(url, method: 'POST', timeout: const Duration(seconds: 20));
+    if (result == null || result.status != 200) return null;
+    try {
+      final body = jsonDecode(result.body);
+      if (body is! Map) return null;
+      if (body['ok'] != true) return null;
+      final entry = body['entry'];
+      return entry is Map ? entry.cast<String, dynamic>() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Stream URL for video / audio / iframe sources. Supports HTTP Range, so a
   /// 2 GB video seeks without copying it into memory.
   static String fileUrl(String absPath) => '$_base/api/file?p=${Uri.encodeComponent(absPath)}';
