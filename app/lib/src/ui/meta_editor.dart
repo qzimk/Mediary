@@ -53,6 +53,10 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
   bool _quiet = false;
   String? _status;
   bool _statusBad = false;
+
+  /// 写成了、但有一件事没确认（索引没回写）。既不能画成成功，也不该画成失败：
+  /// 文件确实改了，错的只是索引这一环。
+  bool _statusWarn = false;
   double? _lastMs;
 
   MediaItem get _item => widget.item;
@@ -74,6 +78,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
       _fmt = formatOfName(_item.name);
       _status = null;
       _statusBad = false;
+      _statusWarn = false;
       _lastMs = null;
       _load();
     }
@@ -185,12 +190,15 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
     if (!mounted) return;
     setState(() {
       _statusBad = !r.ok;
+      _statusWarn = r.ok && r.note != null;
       if (r.ok) {
         _lastMs = DateTime.now().difference(started).inMilliseconds / 1000;
         final n = r.written.length;
-        _status = n <= 1
-            ? '已写入 ${r.written.isEmpty ? specs.first.label : r.written.first}'
-            : '已写入 $n 项';
+        // 索引没回写时这句提示比"已写入"更重要：它解释了下一次为什么看不到变化。
+        _status = r.note ??
+            (n <= 1
+                ? '已写入 ${r.written.isEmpty ? specs.first.label : r.written.first}'
+                : '已写入 $n 项');
         for (final spec in specs) {
           _baseline[spec.field] = _editors[spec.field]!.text;
         }
@@ -212,7 +220,10 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
     if (!mounted) return;
     setState(() {
       _statusBad = !r.ok;
-      _status = r.ok ? '已还原到修改前' : (r.error ?? '还原失败');
+      _statusWarn = r.ok && r.note != null;
+      _status = r.ok
+          ? (r.note ?? '已还原到修改前')
+          : (r.error ?? '还原失败');
     });
     if (r.ok) {
       widget.lib.refreshSelection();
@@ -328,16 +339,25 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
-                  _statusBad ? Icons.error_outline : Icons.check_circle_outline,
+                  _statusBad
+                      ? Icons.error_outline
+                      : (_statusWarn ? Icons.info_outline : Icons.check_circle_outline),
                   size: 11,
-                  color: _statusBad ? const Color(0xFFE08585) : Pal.accent2,
+                  color: _statusBad
+                      ? const Color(0xFFE08585)
+                      : (_statusWarn ? const Color(0xFFD9A85C) : Pal.accent2),
                 ),
                 const SizedBox(width: 5),
                 Expanded(
                   child: Text(
-                    _status! + (_statusBad || _lastMs == null ? '' : ' · ${_lastMs!.toStringAsFixed(2)}s'),
+                    _status! +
+                      (_statusBad || _statusWarn || _lastMs == null
+                          ? ''
+                          : ' · ${_lastMs!.toStringAsFixed(2)}s'),
                     style: Tx.faint.copyWith(
-                      color: _statusBad ? const Color(0xFFE08585) : Pal.text3,
+                      color: _statusBad
+                          ? const Color(0xFFE08585)
+                          : (_statusWarn ? const Color(0xFFD9A85C) : Pal.text3),
                       height: 1.5,
                     ),
                   ),
