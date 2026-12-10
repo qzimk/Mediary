@@ -389,10 +389,9 @@ class _ScrollMemoryState extends State<ScrollMemory> {
             top: 0,
             bottom: widget.bottomInset,
             right: widget.rightInset + 2,
-            // 12 → 14：滑块最宽 10、右留 3，轨道只有 12 时左边缘会算到 -1，
-            // Stack 默认硬裁，拖动/悬停放大那一刻左边就被切掉一条（用户看到
-            // 的「thumb 左边缺一块」）。加宽 2px 让最宽态也留出 1px 余量。
-            width: 14,
+            // 整个命中区 24px：视觉滑块最大 12px，左右仍有余量。
+            // 加宽的是可点、可拖、可滚轮的区域，不只是把细线画粗。
+            width: 24,
             child: SlimScrollbar(controller: _controller),
           ),
           // 「又载入了一批」的可见回执，浮在列表底部中央。
@@ -925,7 +924,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                     // 只改宽度、不改 right：宽度以右边缘为锚向内长，
                     // 悬停态才不会整体左移 2px 造成视觉抖动。
                     right: 3,
-                    width: _dragging ? 10 : (_hover ? 9 : 6),
+                    width: _dragging ? 12 : (_hover ? 11 : 8),
                     height: rH,
                     child: DecoratedBox(
                       decoration: BoxDecoration(

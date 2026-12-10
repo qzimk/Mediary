@@ -48,10 +48,8 @@ class GalleryView extends StatelessWidget {
         ? Column(children: [GroupFilterBar(lib: lib), Expanded(child: body)])
         : body;
 
-    // 网格与瀑布流已经改成"视口窗口"：条目由 VirtualGrid 自己按滚动位置
-    // 实体化，不再需要这里替它"滚到底再来一批"。列表也改成直接按全量列表
-    // 懒建行（行高固定，本来就不需要预算高度）。只剩文件夹视图仍是前缀模型。
-    final prefixPaged = lib.view == LibraryView.folder;
+    // 滚动到接近底部就展开下一批。数据仍在本机索引里，这不是联网分页，
+    // 但能把「一次构建上万张卡片 + 同时解码缩略图」摊到用户真正滚到的位置。
     Widget reveal(Widget body) => NotificationListener<ScrollNotification>(
           onNotification: (n) {
             // 滚动期间暂停冷解码，停下后只补还在屏上的卡片，避免为路过的
@@ -66,8 +64,7 @@ class GalleryView extends StatelessWidget {
               // 用户拉到的每个位置都有提前备好的元素。
               // （loadMoreItems 自带 250ms 节流，滚动中连续触发也只落一批。）
               final d = n.scrollDelta;
-              if (prefixPaged &&
-                  !ThumbEngine.scrollbarSeek &&
+              if (!ThumbEngine.scrollbarSeek &&
                   d != null &&
                   d > 0 &&
                   n.metrics.axis == Axis.vertical &&
@@ -79,8 +76,7 @@ class GalleryView extends StatelessWidget {
               // ScrollUpdate），只有「越界尝试」的 overscroll。这同样是
               // 真实的滚动动作，要触发展开；滚动条的 jumpTo 是静默钳位，
               // 不产生 overscroll，所以「拖滚动条永不展开」依旧成立。
-              if (prefixPaged &&
-                  !ThumbEngine.scrollbarSeek &&
+              if (!ThumbEngine.scrollbarSeek &&
                   n.overscroll > 0 &&
                   n.metrics.axis == Axis.vertical &&
                   n.metrics.extentAfter < 900) {
@@ -139,12 +135,10 @@ class GalleryView extends StatelessWidget {
         wrap(reveal(ScrollMemory(lib: lib, builder: builder)));
 
     if (lib.view == LibraryView.list) {
-      // 行高是常量，直接按全量列表懒建：不需要"再来一批"，也不需要预算高度。
-      final rows = lib.allFiltered;
       return scrolled((context, c) => _ListView(
           lib: lib,
           thumbs: thumbs,
-          items: rows,
+          items: items,
           onOpen: onOpen,
           controller: c));
     }
