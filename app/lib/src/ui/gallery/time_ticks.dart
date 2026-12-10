@@ -1,0 +1,29 @@
+/// 滚动条上的时间刻度
+///
+/// 灵感来自 Windows「照片」与文件管理器的图库：那条竖滚动条不是纯比例尺，
+/// 它同时是一条时间轴——滚到哪个位置，就是哪一段时间。这里只承载"画什么"，
+/// 数据由 `VirtualGrid` 按窗口账本算好后写入 [galleryTimeTicks]，`SlimScrollbar`
+/// 读它来画。放在独立库里，是为了让 `scroll_memory.dart`（独立库）能引用，
+/// 而不必把整个 gallery part 拖进来。
+library;
+
+import 'package:flutter/foundation.dart';
+
+/// 一条刻度：位置（0..1）+ 标签。
+class ScrollTimeTick {
+  const ScrollTimeTick(this.frac, this.label);
+
+  /// 在内容总高度里的比例位置，0 = 顶部，1 = 底部。
+  final double frac;
+
+  /// 时间标签，例如「2024年5月」。
+  final String label;
+}
+
+/// 当前画廊的时间刻度。
+///
+/// 只有网格 / 瀑布流会写它（按日期排序时）；列表、文件夹、时间轴视图不写，
+/// 于是滚动条退化成一条纯比例尺。同一时刻只有一个画廊在屏上，所以用全局
+/// 单值足够，不做实例级管线。
+final ValueNotifier<List<ScrollTimeTick>> galleryTimeTicks =
+    ValueNotifier<List<ScrollTimeTick>>(const []);
