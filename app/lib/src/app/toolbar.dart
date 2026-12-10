@@ -157,6 +157,10 @@ class Toolbar extends StatelessWidget {
             tooltip: '信息面板',
             onTap: onToggleInspector,
           ),
+          const SizedBox(width: 8),
+          // 任务面板：顶栏右侧同一行。空态不渲染任何东西；有任务时是小药丸，
+          // 点开为下拉浮层，只订阅 MetaTaskSource 快照。
+          const TaskPanel(),
         ],
       ),
           if (isLibrary)

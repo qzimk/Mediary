@@ -345,7 +345,8 @@ class _ShellState extends State<Shell> {
     final bool listPage = lib.page != 'recap' &&
         lib.page != 'collections' &&
         lib.page != 'settings' &&
-        lib.page != 'dups';
+        lib.page != 'dups' &&
+        lib.page != 'batchEdit';
     final items = listPage ? lib.filtered() : const <MediaItem>[];
     final size = MediaQuery.sizeOf(context);
     // 窗口在被拖着改大小：告诉 Library 一声，它会在 120ms 内挡住增量加载。
@@ -409,15 +410,18 @@ class _ShellState extends State<Shell> {
                         if (lib.page != 'recap' &&
                             lib.page != 'collections' &&
                             lib.page != 'settings' &&
-                            lib.page != 'dups')
+                            lib.page != 'dups' &&
+                            lib.page != 'batchEdit')
                           FilterChips(lib: lib),
                         Expanded(
-                          child: GalleryView(
-                            lib: lib,
-                            thumbs: widget.thumbs,
-                            items: items,
-                            onOpen: _openPreview,
-                          ),
+                          child: lib.page == 'batchEdit'
+                              ? BatchEditPage(lib: lib, thumbs: widget.thumbs)
+                              : GalleryView(
+                                  lib: lib,
+                                  thumbs: widget.thumbs,
+                                  items: items,
+                                  onOpen: _openPreview,
+                                ),
                         ),
                         /// 选择条：选中才出现，贴着状态栏上沿（sticky），
                         /// 不浮在内容上——浮层会盖住最后一行卡片，而这里是
@@ -576,6 +580,10 @@ class _SelectionBar extends StatelessWidget {
                               color: Pal.text, fontWeight: FontWeight.w600)),
                       const SizedBox(width: 14),
                       _SelAction(label: '全选', onTap: () => lib.selectAll(all)),
+                      _SelAction(
+                        label: '批量编辑',
+                        onTap: () => lib.openBatchEdit(),
+                      ),
                       _SelAction(
                         label: '收藏',
                         onTap: () {
