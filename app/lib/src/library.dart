@@ -826,12 +826,6 @@ class Library extends ChangeNotifier {
   int get viewMatched => _viewMatched;
   int get viewSourceTotal => items.length;
   int get filteredTotal => _viewAll.length;
-
-  /// 全量匹配结果（只读）。
-  ///
-  /// 窗口化的视图（网格、两种瀑布流）不再吃 [_viewVisible] 的前缀批量，
-  /// 而是自己决定"要实体化哪一段"，因此需要看到全集的下标空间。
-  List<MediaItem> get allFiltered => _viewAll;
   int get filteredLoaded => _viewVisible.length;
 
   /// 每成功把下一批放进可见列表就自增一次。

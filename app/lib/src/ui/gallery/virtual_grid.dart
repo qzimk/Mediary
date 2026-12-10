@@ -63,39 +63,6 @@ class _VirtualGridState extends State<VirtualGrid> {
   GridMode _planMode = GridMode.rows;
   Object? _planToken;
 
-  /// ── 视口窗口 ───────────────────────────────────────────────────────────
-  ///
-  /// 本地视图不再"滚到底再要一批"：一共多少条，索引早就知道。所以这里只
-  /// 实体化从第 0 条到覆盖视口的那一段，剩下的按**数量**占位，占位不假定
-  /// 宽高。[ExtentLedger] 负责"已知按实测、未知按冻结平均"的两段记账，
-  /// 冻结是关键：量到一张卡不会牵动其他格子的尺寸，视口上方高度恒定，
-  /// 于是加载不会让卡片自己漂。
-  /// **窗口**：`[_winStart, _winEnd)` 这一段是实体化的卡片，之外只有数量。
-  ///
-  /// 之所以是"区间"而不是"前 N 条"：用户可以把滚动条一把拖到五年前，那时
-  /// 从 0 开始补就等于把中间十几万张全建出来。区间窗口让跳转的代价恒等于
-  /// "一屏多一点"，落在窗口外的那两段只是占位。
-  int _winStart = 0;
-  int _winEnd = 0;
-
-  /// 一次实体化多少条。
-  ///
-  /// 这不是"一屏"——真实卡片的构建是懒的，ListView 只建看得见的那几行；
-  /// 这里定的其实是"重排计划"的粒度。给到 900（约 4~6 屏）是为了留出足够的
-  /// 缓冲：视口来回滚、上下小幅度抖动时都不用换窗口，换窗口才有一次重排。
-  static const int _initialWindow = 900;
-  static const int _margin = 220; // 视口两端之外多备的量
-  final ExtentLedger _ledger = ExtentLedger(seed: 240);
-  double _viewportH = 0;
-  String? _ledgerKey;
-  bool _winAttached = false;
-
-  /// 时间刻度的月份起点缓存：内容不变就不重扫。
-  String? _tickKey;
-  List<int> _monthFirst = const [];
-  List<String> _monthLabel = const [];
-  bool _tickFlushQueued = false;
-
   /// 新展开的一批卡片：cacheKey → 入场窗口的截止时间。
   ///
   /// 只有「刚加进来、随即就被构建到」的卡才播入场动画。用户之后才滚到
@@ -125,78 +92,15 @@ class _VirtualGridState extends State<VirtualGrid> {
   /// ListView.builder 按需实例化条目，滚动条直接读 controller 的实际布局
   /// 高度——三层各管各的，重排不会传导成滚动卡顿。
   Object _token() {
-    // Identity + 窗口区间 + 铺法 + 密度：窗口一变就必须重排计划，
-    // 而缩略图到达（items 内容不变）不触发重排。
-    return Object.hash(identityHashCode(widget.sections), _winStart, _winEnd,
-        widget.mode.index, widget.lib.density, widget.lib.filteredTotal);
-  }
-
-  /// 占位区的"每张卡"初值：按当前铺法的名义尺寸给，避免一开始占位区
-  /// 高得离谱或矮成一条线（0 高会让滚动条一上来就贴满轨道）。
-  double _seedFor(double width) {
-    switch (widget.mode) {
-      case GridMode.square:
-        final target = 172 * widget.lib.densityScale;
-        return target + _gap;
-      case GridMode.rows:
-        return 220 * widget.lib.densityScale + _gap;
-      case GridMode.cols:
-        return 260 * widget.lib.densityScale + _gap;
-    }
-  }
-
-  /// 一个条目覆盖了多少张卡（头是 0：头部高度不参与摊销）。
-  int _itemsOf(_GridEntry e) {
-    if (e is _RowEntry) return e.items.length;
-    if (e is _BandEntry) {
-      var n = 0;
-      for (final c in e.cells) {
-        n += c.length;
-      }
-      return n;
-    }
-    return 0;
+    // Identity + length is enough: Library hands out a fresh list per change.
+    // 密度并进 token：列宽变了必须重排计划，否则切密度后列数不变。
+    return Object.hash(identityHashCode(widget.sections), widget.items.length,
+        widget.sections.length, widget.mode.index, widget.lib.density);
   }
 
   void _buildPlan(double width) {
-    final all = widget.lib.allFiltered;
-    final total = all.length;
-    final key =
-        '${widget.mode.index}/${width.round()}/${widget.lib.density}/${identityHashCode(all)}/$total';
-    if (_ledgerKey != key) {
-      _ledgerKey = key;
-      _ledger.retotal(total, seed: _seedFor(width));
-      // 换了内容（筛选/排序/换页）：旧窗口的实测对新内容没有意义。
-      _winStart = 0;
-      _winEnd = math.min(total, _initialWindow);
-      _tickKey = null;
-    } else if (_ledger.total != total) {
-      _ledger.retotal(total);
-    }
-    if (_winEnd <= 0) {
-      _winStart = 0;
-      _winEnd = math.min(total, _initialWindow);
-    }
-    if (_winStart >= total) {
-      // 内容变短了（筛出几条、索引回流）：窗口落回顶部。
-      _winStart = 0;
-      _winEnd = math.min(total, _initialWindow);
-    }
-    _winStart = _winStart.clamp(0, total);
-    _winEnd = _winEnd.clamp(_winStart, total);
-    // 窗口外的实测回收掉：prefix 的成本是 O(实测数)，不回收会随"逛过的
-    // 地方"单调增长。
-    _ledger.forgetOutside(_winStart, _winEnd);
-
-    final slice = _winEnd >= total && _winStart == 0
-        ? all
-        : all.sublist(_winStart, _winEnd);
-    final sections = widget.lib.sections(slice);
     final entries = <_GridEntry>[];
-    // 窗口上方：只有数量和估计高度（不假定它有多宽多高）。
-    final leadH = _ledger.prefix(_winStart);
-    if (leadH > 0) entries.add(_GapEntry(_winStart, leadH));
-    for (final section in sections) {
+    for (final section in widget.sections) {
       if (section.type != 'none' && section.items.isNotEmpty) {
         entries.add(_HeaderEntry(section));
       }
@@ -216,192 +120,16 @@ class _VirtualGridState extends State<VirtualGrid> {
           entries.addAll(_justified(section.items, width));
       }
     }
-
-    // 实测回填：行高按张数摊销到每一张。ledger 用"张"作单元，于是
-    // 「已实体化的那一张」和「还没实体化的那一张」在同一个坐标系里。
-    var cursor = _winStart;
-    var loaded = 0.0;
-    for (final e in entries) {
-      if (e is _GapEntry) continue; // 占位带不是实测
-      final h = _heightOf(e);
-      loaded += h;
-      final n = _itemsOf(e);
-      if (n <= 0) continue;
-      final each = h / n;
-      for (var i = 0; i < n; i++) {
-        _ledger.record(cursor + i, each);
-      }
-      cursor += n;
-    }
-    // 未实体化的部分：只有数量，没有尺寸。
-    // 先把这一轮量到的尺寸提交成新的冻结平均：占位带的高度要贴近真实卡片，
-    // 否则 18 万条 × 一个臆想的种子值会把滚动条拉到离谱的长度。平均值一变，
-    // 只有"占位带"那一段的高度会变；视口上方的每一格都是实测值，[ExtentLedger]
-    // 的前缀对这些格子的结果是实测之和，与平均值无关——所以定位不会漂。
-    _ledger.reseat();
-    final tailH = _ledger.prefix(total) - _ledger.prefix(_winEnd);
-    if (tailH > 0) entries.add(_GapEntry(total - _winEnd, tailH));
-
+    if (widget.lib.hasMoreItems) entries.add(const _MoreEntry());
     _entries = entries;
-    _contentHeight = leadH + loaded + math.max(0.0, tailH);
+    var total = 0.0;
+    for (final e in entries) {
+      total += _heightOf(e);
+    }
+    _contentHeight = total;
     _planWidth = width;
     _planMode = widget.mode;
     _planToken = _token();
-    final dayGrouped = sections.isNotEmpty && sections.first.type == 'day';
-    _publishTicks(all, dayGrouped);
-  }
-
-  /// 把"时间"换算成滚动条上的位置。
-  ///
-  /// 按月取刻度（一天一条会把 18 万条压成一条实线）：列表按日期倒序时月份
-  /// 是单调的，线性扫一遍就能拿到每个月的第一条，扫完缓存在内容身份上——
-  /// 只有筛选/排序变了才重扫。比例每次重排都按当前账本重算：视口上方是实测
-  /// 高度，比例不会因为加载而漂。
-  void _publishTicks(List<MediaItem> all, bool dayGrouped) {
-    final key = '${identityHashCode(all)}/${all.length}';
-    if (key != _tickKey) {
-      _tickKey = key;
-      if (!dayGrouped || all.isEmpty) {
-        _monthFirst = const [];
-        _monthLabel = const [];
-      } else {
-        final first = <int>[];
-        final label = <String>[];
-        var i = 0;
-        while (i < all.length) {
-          final w = all[i].when;
-          first.add(i);
-          label.add('${w.year}年${w.month}月');
-          i++;
-          while (i < all.length &&
-              all[i].when.year == w.year &&
-              all[i].when.month == w.month) {
-            i++;
-          }
-        }
-        _monthFirst = first;
-        _monthLabel = label;
-      }
-    }
-    if (_monthFirst.isEmpty || _contentHeight <= 0) {
-      _queueTicks(const []);
-      return;
-    }
-    final ticks = <ScrollTimeTick>[
-      for (var k = 0; k < _monthFirst.length; k++)
-        ScrollTimeTick(
-          (_ledger.prefix(_monthFirst[k]) / _contentHeight).clamp(0.0, 1.0),
-          _monthLabel[k],
-        ),
-    ];
-    _queueTicks(ticks);
-  }
-
-  /// 滚动条是网格的祖先，构建期直接改它的数据会 markNeedsBuild(祖先)——
-  /// 那是构建期的非法操作。所以推到这一帧之后。
-  void _queueTicks(List<ScrollTimeTick> ticks) {
-    if (_tickFlushQueued || _sameTicks(ticks, galleryTimeTicks.value)) return;
-    _tickFlushQueued = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _tickFlushQueued = false;
-      if (!mounted) return;
-      galleryTimeTicks.value = ticks;
-    });
-  }
-
-  static bool _sameTicks(List<ScrollTimeTick> a, List<ScrollTimeTick> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if ((a[i].frac - b[i].frac).abs() > 0.0005 || a[i].label != b[i].label) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /// 视口位置 → 窗口该盖到哪一段。
-  ///
-  /// 这是"只注重视口和邻近区域"的入口：用户在哪儿，就把窗口挪到哪儿。
-  /// 窗口保持一个固定跨度（首屏 240 条，之后随视口宽度收敛到 ~2 屏），
-  /// 所以"一把拖到五年前"的代价和一屏滚动一样——只是换一段来实体化，
-  /// 中间没建过的部分仍然只是数字。
-  ///
-  /// 拖滚动条期间不换窗口（沿用既有约束：拖动中列表长度冻结）。
-  void _ensureAt(double offset) {
-    final total = widget.lib.allFiltered.length;
-    if (total <= 0 || _winEnd - _winStart >= total) return;
-    if (ThumbEngine.scrubSignal.value) return;
-    final at = _ledger.locate(offset + _viewportH * 0.5);
-    final u = at.unit;
-    // 视口中心已经在窗口里、而且两边都还留着一屏余量：什么都不用做。
-    if (u >= _winStart + _margin && u + _margin < _winEnd) return;
-
-    final span = (_winEnd - _winStart).clamp(_initialWindow, total);
-    // 目标窗口以视口中心为轴，两头各留一屏多；贴边时向内收。
-    var start = (u - span ~/ 3).clamp(0, math.max(0, total - span)).toInt();
-    final end = math.min(total, start + span);
-    if (start == _winStart && end == _winEnd) return;
-
-    // 换窗口会让"视口上方那一段"从估计变成实测（或反过来），内容总高改变。
-    // 先把视口顶部钉住，重排后补回像素差——这就是"卡片不许自己漂"。
-    final guard = AnchorGuard()..capture(_ledger, offset);
-    setState(() {
-      _winStart = start;
-      _winEnd = end;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final c = widget.controller;
-      if (c == null || !c.hasClients) return;
-      final maxExtent = c.position.maxScrollExtent;
-      final want = guard.resolved(_ledger, maxExtent);
-      if ((want - c.offset).abs() <= 0.5) return;
-      ThumbEngine.scrollbarSeek = true;
-      c.jumpTo(want.clamp(0.0, maxExtent));
-      ThumbEngine.scrollbarSeek = false;
-    });
-  }
-
-  void _attachController() {
-    final c = widget.controller;
-    if (c == null || _winAttached) return;
-    c.addListener(_onScroll);
-    // 拖滚动条期间 _ensureAt 是被挡住的（列表长度在拖动中必须冻结）。
-    // 松手后 offset 往往不再变化，没有新的滚动事件可以依赖，所以在这里
-    // 补一次：见 _onScrubState。
-    ThumbEngine.scrubSignal.addListener(_onScrubState);
-    _winAttached = true;
-    // 首屏：等 controller 有 client 之后立刻补齐到视口。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final live = widget.controller;
-      if (live == null || !live.hasClients) return;
-      _ensureAt(live.offset);
-    });
-  }
-
-  void _onScrubState() {
-    if (ThumbEngine.scrubSignal.value) return;
-    final c = widget.controller;
-    if (c == null || !c.hasClients) return;
-    _ensureAt(c.offset);
-  }
-
-  void _onScroll() {
-    final c = widget.controller;
-    if (c == null || !c.hasClients) return;
-    _ensureAt(c.offset);
-  }
-
-  @override
-  void dispose() {
-    widget.controller?.removeListener(_onScroll);
-    ThumbEngine.scrubSignal.removeListener(_onScrubState);
-    // 离开网格后滚动条回到纯比例尺：列表 / 文件夹没有日期分组可对齐。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      galleryTimeTicks.value = const [];
-    });
-    super.dispose();
   }
 
   /// 单条目的确切高度（含与下一条之间的间距）。渲染时用同一个值撑开，
@@ -409,7 +137,6 @@ class _VirtualGridState extends State<VirtualGrid> {
   double _heightOf(_GridEntry e) {
     if (e is _RowEntry) return e.height + _gap;
     if (e is _BandEntry) return e.height + _gap;
-    if (e is _GapEntry) return e.height;
     if (e is _HeaderEntry) {
       return e.section.type == 'day' ? _dayHeaderH : _groupHeaderH;
     }
@@ -656,8 +383,6 @@ class _VirtualGridState extends State<VirtualGrid> {
       builder: (context, constraints) {
         final width = constraints.maxWidth - 44;
         if (width <= 0) return const SizedBox.shrink();
-        _viewportH = constraints.maxHeight;
-        _attachController();
         if (_planWidth != width ||
             _planMode != widget.mode ||
             _planToken != _token()) {
@@ -701,23 +426,8 @@ class _VirtualGridState extends State<VirtualGrid> {
 
   Widget _entry(BuildContext context, int index, bool scrubbing) {
     final entry = _entries[index];
-    if (entry is _GapEntry) {
-      // 纯占位：只有"还有多少张"，不给尺寸假设。它按估计高度撑开，
-      // 滚到它就说明视口要覆盖到这里，[_ensureAt] 会把这一段实体化。
-      if (_safeExtent(entry.height) == 0) return const SizedBox.shrink();
-      return SizedBox(
-        height: entry.height,
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 18, left: 2),
-            child: Text(
-              '还有 ${entry.count} 张',
-              style: Tx.faint.copyWith(fontSize: 12),
-            ),
-          ),
-        ),
-      );
+    if (entry is _MoreEntry) {
+      return SizedBox(height: _moreH, child: _loadMoreFooter());
     }
     if (entry is _HeaderEntry) {
       return SizedBox(
@@ -834,6 +544,28 @@ class _VirtualGridState extends State<VirtualGrid> {
         if (mounted) setState(() {});
       },
       child: card,
+    );
+  }
+
+  Widget _loadMoreFooter() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 12),
+      child: Center(
+        child: GestureDetector(
+          onTap: widget.lib.loadMoreItems,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0x0DFFFFFF),
+              borderRadius: BorderRadius.circular(Radii.pill),
+            ),
+            child: Text(
+              '继续滚动载入更多 · 已显示 ${widget.items.length} / ${widget.lib.filteredTotal}',
+              style: Tx.faint.copyWith(fontSize: 12),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1121,15 +853,9 @@ class _BandEntry extends _GridEntry {
   final double colWidth;
 }
 
-/// 未实体化的那一段：只有一个数量和一个估计高度。
-///
-/// 这里刻意不存任何卡片、不假定宽高——它存在的意义是把"还有多少"换算成
-/// 一段可滚的空间，让滚动条从头到尾都是稳定的，而不是随着"再来一批"一路
-/// 变长。高度来自 [ExtentLedger] 的冻结平均，因此不会随加载抖动。
-class _GapEntry extends _GridEntry {
-  const _GapEntry(this.count, this.height);
-  final int count;
-  final double height;
+/// 增量展示的尾巴：告诉用户还有多少没展开，并给一个明确的载入入口。
+class _MoreEntry extends _GridEntry {
+  const _MoreEntry();
 }
 
 /// 知道自己确切总高度的 SliverList 代理。

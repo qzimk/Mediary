@@ -21,8 +21,6 @@ import 'context_menu.dart';
 import 'home.dart';
 import 'scroll_memory.dart';
 import 'settings.dart';
-import 'gallery/window_ledger.dart';
-import 'gallery/time_ticks.dart';
 
 
 part 'gallery/gallery_view.dart';
