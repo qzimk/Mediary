@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../library.dart';
 import '../design/tokens.dart';
 import '../imps/local_service.dart';
+import '../meta/task_source.dart';
 import '../models.dart';
 import '../plat/perms.dart';
 import '../theme.dart';
@@ -215,6 +218,7 @@ class SettingsPage extends StatelessWidget {
               ),
             ],
           ),
+          const MetaWriteGroup(),
           _Group(
             title: '首页模块',
             caption: '模块顺序和显隐会保存；隐藏的模块随时可以恢复。',
@@ -328,11 +332,22 @@ class _Group extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.icon, required this.title, required this.subtitle, this.trailing});
+  const _Row({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.trailing,
+    this.feedback,
+    this.feedbackColor,
+  });
   final IconData icon;
   final String title;
   final String subtitle;
   final Widget? trailing;
+
+  /// 行内反馈：校验失败原因或「已生效」。不弹浮层。
+  final String? feedback;
+  final Color? feedbackColor;
 
   @override
   Widget build(BuildContext context) {
@@ -351,6 +366,10 @@ class _Row extends StatelessWidget {
                 Text(title, style: Tx.body2.copyWith(color: Pal.text2)),
                 const SizedBox(height: 1),
                 Text(subtitle, style: Tx.faint.copyWith(height: 1.5)),
+                if (feedback != null) ...[
+                  const SizedBox(height: 1),
+                  Text(feedback!, style: Tx.faint.copyWith(color: feedbackColor ?? Pal.text3, height: 1.5)),
+                ],
               ],
             ),
           ),
@@ -718,6 +737,195 @@ class _ModuleRow extends StatelessWidget {
           _Switch(value: !hidden, onChanged: (_) => onToggle()),
         ],
       ),
+    );
+  }
+}
+
+/// 元数据写入：单文件超时阈值 + 重试次数。改完立即生效，落本机偏好，重启后还在。
+class MetaWriteGroup extends StatefulWidget {
+  const MetaWriteGroup({super.key});
+
+  @override
+  State<MetaWriteGroup> createState() => _MetaWriteGroupState();
+}
+
+class _MetaWriteGroupState extends State<MetaWriteGroup> {
+  late final TextEditingController _timeout =
+      TextEditingController(text: '${MetaWriteConfig.timeoutSeconds()}');
+  late final TextEditingController _retries =
+      TextEditingController(text: '${MetaWriteConfig.retries()}');
+  late final FocusNode _timeoutFocus = FocusNode();
+  late final FocusNode _retriesFocus = FocusNode();
+
+  String? _timeoutError;
+  String? _retriesError;
+
+  /// 刚保存成功的字段标记；2.5 秒后自然淡出，不弹任何浮层。
+  String? _savedFlash;
+  Timer? _flashTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // 失焦与回车走同一个保存入口：焦点落下时也提交一次。
+    _timeoutFocus.addListener(() {
+      if (!_timeoutFocus.hasFocus) _commitTimeout();
+    });
+    _retriesFocus.addListener(() {
+      if (!_retriesFocus.hasFocus) _commitRetries();
+    });
+  }
+
+  /// 唯一的校验 + 落库入口：回车、失焦都调它。越界 / 非数字不落库，输入内容
+  /// 保留让用户改；合法才持久化并亮「已生效」。不静默夹紧、不静默回退。
+  bool _persistNumber({
+    required TextEditingController controller,
+    required int min,
+    required int max,
+    required String unit,
+    required void Function(int) persist,
+    required void Function(String?) setError,
+    required String flashKey,
+  }) {
+    final raw = controller.text.trim();
+    final v = int.tryParse(raw);
+    if (v == null || v < min || v > max) {
+      setError('可用范围 $min–$max $unit');
+      return false;
+    }
+    setError(null);
+    persist(v);
+    _flash(flashKey);
+    return true;
+  }
+
+  void _commitTimeout() => _persistNumber(
+        controller: _timeout,
+        min: MetaWriteConfig.minTimeoutSeconds,
+        max: MetaWriteConfig.maxTimeoutSeconds,
+        unit: '秒',
+        persist: MetaWriteConfig.setTimeoutSeconds,
+        setError: (e) => setState(() => _timeoutError = e),
+        flashKey: 'timeout',
+      );
+
+  void _commitRetries() => _persistNumber(
+        controller: _retries,
+        min: 0,
+        max: MetaWriteConfig.maxRetries,
+        unit: '次',
+        persist: MetaWriteConfig.setRetries,
+        setError: (e) => setState(() => _retriesError = e),
+        flashKey: 'retries',
+      );
+
+  void _flash(String key) {
+    _flashTimer?.cancel();
+    setState(() => _savedFlash = key);
+    _flashTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _savedFlash = null);
+    });
+  }
+
+  @override
+  void dispose() {
+    _flashTimer?.cancel();
+    _timeout.dispose();
+    _retries.dispose();
+    _timeoutFocus.dispose();
+    _retriesFocus.dispose();
+    super.dispose();
+  }
+
+  String? _feedback(String? error, String flashKey) =>
+      error ?? (_savedFlash == flashKey ? '已生效' : null);
+
+  Color? _feedbackColor(String? error) =>
+      error != null ? const Color(0xFFE08585) : Pal.green;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Group(
+      title: '元数据写入',
+      caption: '单文件写盘的等待上限与超时后的重试次数。改动立即生效，保存在本机；'
+          '默认超时 10 秒：本机用真实 JPEG 走现有写入路径连跑 15 次，耗时 633–758ms、'
+          '中位 709ms，10s 约为实测最大值的 13 倍，给大文件与磁盘抖动留余量；'
+          '默认重试 1 次（首次之后再试 1 次，共 2 次尝试）。文件被独占、格式不支持等'
+          '确定失败不重试。',
+      children: [
+        _Row(
+          icon: Icons.timer_outlined,
+          title: '单文件写入超时阈值',
+          subtitle: '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
+          feedback: _feedback(_timeoutError, 'timeout'),
+          feedbackColor: _feedbackColor(_timeoutError),
+          trailing: _NumberField(
+            controller: _timeout,
+            focusNode: _timeoutFocus,
+            unit: '秒',
+            onSubmitted: _commitTimeout,
+          ),
+        ),
+        _Row(
+          icon: Icons.refresh,
+          title: '超时后重试次数',
+          subtitle: '只重试进程级超时；允许 0–${MetaWriteConfig.maxRetries} 次。非超时失败不重写。',
+          feedback: _feedback(_retriesError, 'retries'),
+          feedbackColor: _feedbackColor(_retriesError),
+          trailing: _NumberField(
+            controller: _retries,
+            focusNode: _retriesFocus,
+            unit: '次',
+            onSubmitted: _commitRetries,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _NumberField extends StatelessWidget {
+  const _NumberField({
+    required this.controller,
+    required this.focusNode,
+    required this.unit,
+    required this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final String unit;
+  final VoidCallback onSubmitted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 64,
+          height: 30,
+          child: TextField(
+            controller: controller,
+            focusNode: focusNode,
+            keyboardType: TextInputType.number,
+            style: Tx.body2.copyWith(color: Pal.text),
+            onSubmitted: (_) => onSubmitted(),
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              filled: true,
+              fillColor: const Color(0x0FFFFFFF),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(Radii.control),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(unit, style: Tx.faint),
+      ],
     );
   }
 }

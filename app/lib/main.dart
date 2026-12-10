@@ -24,8 +24,10 @@ import 'src/plat/trace.dart';
 import 'src/ui/common.dart';
 import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
+import 'src/ui/batch_meta.dart';
 import 'src/ui/preview.dart';
 import 'src/ui/scroll_memory.dart';
+import 'src/ui/task_panel.dart';
 import 'src/ui/thumb_pace.dart';
 
 part 'src/app/shell.dart';

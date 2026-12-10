@@ -2586,6 +2586,27 @@ class Library extends ChangeNotifier {
     return null;
   }
 
+  /// 批量页带入的选中项快照。
+  ///
+  /// [setPage] 换页会清空当前选中，所以进批量页之前先把这批 id 存下来；
+  /// 批量页按这份快照解析条目，而不是换页后已经空掉的 [selected]。
+  List<String> batchSelectionIds = const [];
+
+  /// 从选择条带选中项进入批量编辑页。
+  void openBatchEdit() {
+    batchSelectionIds = selected.toList(growable: false);
+    setPage('batchEdit');
+  }
+
+  /// 批量页当前要处理的条目：按快照在索引里解析。
+  ///
+  /// 解析不到的（已被移出索引、或不在本机索引里）不在这张表上凭空造条目，
+  /// 由页面在清单里按「不在本机索引里，改不了」标出并阻止勾选。
+  List<MediaItem> get batchItems => [
+        for (final i in items)
+          if (batchSelectionIds.contains(i.id)) i,
+      ];
+
   String? _pageFlipId;
   DateTime _pageFlipAt = DateTime.fromMillisecondsSinceEpoch(0);
 

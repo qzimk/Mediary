@@ -11,15 +11,18 @@
 // 后面都要走同一条路。如果每个入口各写一遍，锁就会各锁各的，同一个文件能被
 // 两个入口同时写——那是最难查的一类损坏。
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../perf/tasks.dart';
 import '../imps/local_service.dart';
 import '../models.dart';
 import 'segments.dart';
 import 'snapshot.dart';
 import 'spec.dart';
+import 'task_source.dart';
 import 'writer.dart';
 
 /// 一次改动的结果。失败必须带原因，不能只是 `false`。
@@ -93,6 +96,15 @@ class MetaEditController extends ChangeNotifier {
     return '$base${sep}Mediary${sep}meta_snapshots';
   }
 
+  /// 元数据写入固定走 bulk 档，而不是 visible / interactive：
+  /// ① 写入要起 exiftool 进程、重写文件字节，是后台重活，不是用户此刻正等的
+  ///    界面响应；
+  /// ② bulk 单飞串行 + 40ms 间隔，避免几个写盘进程同时把 IO / 内存顶满；
+  /// ③ 焦点期（用户在预览里看图）bulk 不再新开，让位给正看的那张图——写入在
+  ///    任务面板里排队可见，不会被悄悄丢掉。
+  /// 同一文件的串行由本层 `_busy` 锁保证，与档位并发上限是两道独立的闸。
+  static const TaskTier _metaWriteTier = TaskTier.bulk;
+
   /// 把 [changes] 写进这个文件。值为 null 表示清空该字段。
   ///
   /// 只在字段真有变化时调用；这里不判断"值是否相同"，那是调用方的事——
@@ -108,40 +120,240 @@ class MetaEditController extends ChangeNotifier {
     _busy.add(item.id);
     notifyListeners();
 
-    MetaSnapshot? snap;
     try {
-      // 先拍快照再写。写之前那一刻才是"原来的样子"，写完再拍就没得后悔了。
-      snap = await _captureOrNull(path, item.id);
-      final outcome = await _writer.write(MetaWrite(path: path, values: changes));
-      if (!outcome.ok) {
-        return _remember(
-          item.id,
-          MetaEditResult(ok: false, error: outcome.error, written: outcome.written, skipped: outcome.skipped),
-        );
-      }
-      if (snap != null) {
-        _undo[item.id] = snap;
-      } else {
-        // 拍不出快照却写成功了：结果是对的，但不能承诺撤销。界面据此不给撤销入口，
-        // 而不是给一个点了会失败的按钮。
-        _undo.remove(item.id);
-      }
-      final confirmed = await _syncAfterWrite(item, path, changes);
-      return _remember(
-        item.id,
-        MetaEditResult(
-          ok: true,
-          written: outcome.written,
-          skipped: outcome.skipped,
-          note: confirmed ? null : MetaEditResult.staleIndexNote,
-        ),
+      // 写入体整体交给调度器：入队即建任务记录，面板据此看到排队 → 执行 → 终态。
+      // 这里只做调度与投影，不重写下面的写入逻辑。
+      final task = TaskScheduler.instance.runObserved<MetaEditResult>(
+        _metaWriteTier,
+        label: _applyLabel(changes),
+        fileName: item.name,
+        pathTail: pathTailOf(path),
+        itemKey: item.id,
+        maxAttempts: MetaWriteConfig.maxAttempts(),
+        body: (record) => _applyLocked(item, path, changes, record),
       );
+      final outcome = await task.future;
+      // 结果级失败（exiftool 返回 ok:false 等）也要落进任务终态，带原文。
+      task.record.projectResult(outcome.ok, outcome.error);
+      return outcome;
     } on Object catch (e) {
       return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
     } finally {
       _busy.remove(item.id);
       notifyListeners();
     }
+  }
+
+  /// 批量写入：一条父任务 + N 个子项。供 `runMetaBatch` 顶层入口调用。
+  ///
+  /// 单条写入也是「只有一个子项的任务」，不另写一套；这里的子项复用 [apply]
+  /// 同一条锁、快照、写盘、回写路径。
+  Future<MetaBatchOutcome> runBatch({
+    required String label,
+    required List<MediaItem> items,
+    required Map<MetaField, Object?> changes,
+    List<MetaSkip> skipped = const [],
+  }) async {
+    final scheduler = TaskScheduler.instance;
+    final parent = scheduler.registerParent(
+      label: label,
+      fileName: '批量写入',
+      maxAttempts: MetaWriteConfig.maxAttempts(),
+    );
+    return _batchBody(scheduler, parent.id, label, items, changes, skipped);
+  }
+
+  Future<MetaBatchOutcome> _batchBody(
+    TaskScheduler scheduler,
+    String parentId,
+    String label,
+    List<MediaItem> items,
+    Map<MetaField, Object?> changes,
+    List<MetaSkip> skipped,
+  ) async {
+    var ok = 0;
+    var failed = 0;
+    var skippedCount = skipped.length;
+    for (final s in skipped) {
+      scheduler.registerSkipped(
+        label: label,
+        fileName: s.name,
+        pathTail: s.pathTail,
+        parentId: parentId,
+        itemKey: s.id,
+        reason: s.reason,
+      );
+    }
+    for (final item in items) {
+      final path = item.absPath;
+      if (path == null || path.isEmpty) {
+        scheduler.registerSkipped(
+          label: label,
+          fileName: item.name,
+          parentId: parentId,
+          itemKey: item.id,
+          reason: '这个文件不在本机索引里，改不了',
+        );
+        failed++;
+        continue;
+      }
+      // 与单条 apply 共用同一把按 id 的锁：入队到终态（含 queued / running /
+      // retrying 整段）都占着，重复提交在这里被挡回。锁在 finally 里释放，
+      // 提前 return / 抛错 / 超时都不会漏。
+      if (_busy.contains(item.id)) {
+        scheduler.registerSkipped(
+          label: label,
+          fileName: item.name,
+          pathTail: pathTailOf(path),
+          parentId: parentId,
+          itemKey: item.id,
+          reason: MetaEditResult.busy.error ?? '这个文件正在写入，等它结束',
+        );
+        skippedCount++;
+        continue;
+      }
+      _busy.add(item.id);
+      notifyListeners();
+      try {
+        final task = scheduler.runObserved<MetaEditResult>(
+          _metaWriteTier,
+          label: label,
+          fileName: item.name,
+          pathTail: pathTailOf(path),
+          parentId: parentId,
+          itemKey: item.id,
+          maxAttempts: MetaWriteConfig.maxAttempts(),
+          body: (record) => _applyLocked(item, path, changes, record),
+        );
+        final r = await task.future;
+        task.record.projectResult(r.ok, r.error);
+        if (r.ok) {
+          ok++;
+        } else {
+          failed++;
+        }
+      } on Object catch (e) {
+        failed++;
+        // 子项记录落一条失败终态，避免在飞占位；原文带上。
+        scheduler.recordFailure(
+          parentId: parentId,
+          label: label,
+          fileName: item.name,
+          pathTail: pathTailOf(path),
+          itemKey: item.id,
+          reason: '$e',
+        );
+      } finally {
+        _busy.remove(item.id);
+        notifyListeners();
+      }
+    }
+    return MetaBatchOutcome(ok: ok, failed: failed, skipped: skippedCount);
+  }
+
+  /// 已在本层锁内的写入体：快照 → 带超时重试地写盘 → 回写索引。
+  ///
+  /// 重试只针对进程级超时；文件被独占、格式不支持、退出码报错等属于确定结论，
+  /// 直接失败。重试期间同一文件仍在 [_busy] 锁里，用户插不进来。
+  Future<MetaEditResult> _applyLocked(
+    MediaItem item,
+    String path,
+    Map<MetaField, Object?> changes,
+    TaskRecord? record,
+  ) async {
+    MetaSnapshot? snap;
+    try {
+      // 先拍快照再写。写之前那一刻才是"原来的样子"，写完再拍就没得后悔了。
+      snap = await _captureOrNull(path, item.id);
+    } on Object {
+      snap = null;
+    }
+
+    // 在飞任务用启动时的阈值/重试快照，设置中途改动不影响本条任务。
+    final maxAttempts = MetaWriteConfig.maxAttempts();
+    final timeout = MetaWriteConfig.writeTimeout();
+    Object? lastError;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt > 1 && record != null) {
+        record.markRetrying(
+          attempt: attempt,
+          maxAttempts: maxAttempts,
+          reason: '$lastError',
+        );
+      }
+
+      WriteOutcome? outcome;
+      Object? thrown;
+      try {
+        outcome = await _writer.write(
+          MetaWrite(path: path, values: changes),
+          timeout: timeout,
+        );
+      } on TimeoutException catch (e) {
+        thrown = e;
+      } on Object catch (e) {
+        // 非超时异常：不重试，直接失败。
+        return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
+      }
+
+      if (thrown != null) {
+        lastError = thrown;
+        if (attempt >= maxAttempts) {
+          return _remember(
+            item.id,
+            MetaEditResult(ok: false, error: _failText('$thrown', attempt, maxAttempts)),
+          );
+        }
+        continue;
+      }
+
+      if (outcome!.ok) {
+        if (snap != null) {
+          _undo[item.id] = snap;
+        } else {
+          // 拍不出快照却写成功了：结果是对的，但不能承诺撤销。界面据此不给撤销入口，
+          // 而不是给一个点了会失败的按钮。
+          _undo.remove(item.id);
+        }
+        final confirmed = await _syncAfterWrite(item, path, changes);
+        return _remember(
+          item.id,
+          MetaEditResult(
+            ok: true,
+            written: outcome.written,
+            skipped: outcome.skipped,
+            note: confirmed ? null : MetaEditResult.staleIndexNote,
+          ),
+        );
+      }
+
+      lastError = outcome.error;
+      final retryable = isTimeoutError(outcome.error);
+      if (!retryable || attempt >= maxAttempts) {
+        return _remember(
+          item.id,
+          MetaEditResult(
+            ok: false,
+            error: _failText(outcome.error, attempt, maxAttempts),
+            written: outcome.written,
+            skipped: outcome.skipped,
+          ),
+        );
+      }
+      // 超时且还能重试：锁保持住，下一轮重新走一次写入。
+    }
+    return _remember(
+      item.id,
+      MetaEditResult(ok: false, error: _failText('$lastError', maxAttempts, maxAttempts)),
+    );
+  }
+
+  /// 失败文案：原始错误原文保留在前；真的重试过才把重试次数附在后头。
+  /// 不许只剩「重试失败」，也不给没重试的失败挂「已重试 0 次」的尾巴。
+  String _failText(String? original, int attempt, int maxAttempts) {
+    final base = original == null || original.isEmpty ? '未知错误' : original;
+    if (attempt <= 1 || maxAttempts <= 1) return base;
+    return '$base（已重试 ${attempt - 1} 次 / 共 $maxAttempts 次尝试）';
   }
 
   /// 撤销上一次写入：把段快照原样贴回去，再回写索引。
@@ -153,6 +365,27 @@ class MetaEditController extends ChangeNotifier {
     if (_busy.contains(item.id)) return MetaEditResult.busy;
     _busy.add(item.id);
     notifyListeners();
+    try {
+      final task = TaskScheduler.instance.runObserved<MetaEditResult>(
+        _metaWriteTier,
+        label: '撤销上次修改',
+        fileName: item.name,
+        pathTail: pathTailOf(item.absPath),
+        body: (record) => _undoBody(item, snap),
+      );
+      final outcome = await task.future;
+      task.record.projectResult(outcome.ok, outcome.error);
+      return outcome;
+    } on Object catch (e) {
+      return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
+    } finally {
+      _busy.remove(item.id);
+      notifyListeners();
+    }
+  }
+
+  /// undo 的写入体：还原快照 → 回写索引。同样只抽出来挂调度器，不改步骤。
+  Future<MetaEditResult> _undoBody(MediaItem item, MetaSnapshot snap) async {
     try {
       final rep = await MetaSnapshotter.restore(snap);
       if (!rep.ok) {
@@ -172,10 +405,13 @@ class MetaEditController extends ChangeNotifier {
       );
     } on Object catch (e) {
       return _remember(item.id, MetaEditResult(ok: false, error: '$e'));
-    } finally {
-      _busy.remove(item.id);
-      notifyListeners();
     }
+  }
+
+  /// 任务标签：把改动字段的中文名拼出来，面板一眼看出这条任务在改什么。
+  String _applyLabel(Map<MetaField, Object?> changes) {
+    final names = changes.keys.map((f) => specOf(f).label).join('、');
+    return '写入：$names';
   }
 
   /// 写成功后让索引与界面都跟上。
