@@ -93,13 +93,22 @@ class ExtentLedger {
 
   /// 记录一次实测。返回尺寸变化的差值（新 - 旧），调用方可据此判断是否
   /// 需要补偿。第一次量到时差值按"实测 - 当时用于占位的估计"计。
+  ///
+  /// 同一格会被反复量到（每次重排都会把在窗的卡片再记一遍），所以这里按
+  /// "替换"处理：`_sum` 只累计每格一份，否则重排次数会污染 [reseat] 的均值
+  /// ——越早加载的卡片被记的次数越多，估计就越偏向它们。
   double record(UnitIndex u, double extent) {
-    final before = extentOf(u);
+    final had = _measured[u];
+    final before = had ?? average;
     final safe = extent.isFinite && extent > 0 ? extent : average;
+    if (had == null) {
+      _sum += safe;
+      _samples++;
+    } else {
+      _sum += safe - had;
+    }
     _measured[u] = safe;
     _last = safe;
-    _sum += safe;
-    _samples++;
     return safe - before;
   }
 
@@ -111,6 +120,18 @@ class ExtentLedger {
       if (had != null) delta += average - had;
     }
     return delta;
+  }
+
+  /// 只保留 `[from, to)` 的实测，其余丢掉。
+  ///
+  /// 窗口会跟着视口左右移动；不回收的话，每跳一次就多留几百格实测，
+  /// [prefix] 的 O(实测数) 成本会随着"逛过多少地方"单调增长。
+  void forgetOutside(UnitIndex from, UnitIndex to) {
+    final dead = <UnitIndex>[
+      for (final k in _measured.keys)
+        if (k < from || k >= to) k,
+    ];
+    if (dead.isNotEmpty) forget(dead);
   }
 
   /// 前 [u] 个单元的总高度（不含第 u 个）。O(实测数)，实测数是窗口大小，

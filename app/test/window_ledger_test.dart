@@ -82,6 +82,34 @@ void main() {
       expect(l.average, lessThan(1000));
       expect(l.average, greaterThan(300));
     });
+
+    test('同一格被反复量到不会重复计入均值', () {
+      // 重排会把在窗的卡片再记一遍；若每次都累加样本，均值会偏向被记次数
+      // 最多的那几格（越早加载的卡被记越多次），占位高度就会失真。
+      final l = ExtentLedger(total: 100, seed: 300);
+      l.record(0, 500);
+      for (var i = 0; i < 20; i++) {
+        l.record(0, 500);
+      }
+      l.record(1, 500);
+      l.reseat();
+      expect(l.average, closeTo((500 + 500 + 300 * 4) / 6, 1e-9));
+    });
+
+    test('重排几轮后，实测区的前缀高度不变（视口上方不漂）', () {
+      final l = ExtentLedger(total: 50000, seed: 300);
+      for (var i = 0; i < 12; i++) {
+        l.record(i, 200.0 + i.toDouble());
+      }
+      final before = l.prefix(10);
+      // 第二轮重排：同样的格子被再记一遍，另外多量一张
+      for (var i = 0; i < 12; i++) {
+        l.record(i, 200.0 + i.toDouble());
+      }
+      l.record(12, 260);
+      l.reseat();
+      expect(l.prefix(10), closeTo(before, 1e-6));
+    });
   });
 
   group('AnchorGuard 锚点稳定', () {
