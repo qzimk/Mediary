@@ -27,12 +27,13 @@ $committedAt = (Invoke-Git @('log', '-1', '--pretty=%ct')) | Select-Object -Firs
 if (-not $committedAt) { exit 0 }
 $commit = [DateTimeOffset]::FromUnixTimeSeconds([int64]$committedAt).LocalDateTime
 
-# 最近的一份报告：报告目录名是 yyyyMMdd-HHmmss，排序即时间序。
+# 最近的一份「回归门禁」报告：目录名是 yyyyMMdd-HHmmss。
+# 注意排除 `stress-*` 压测报告——它不是提交门禁的判定依据，别让它抢走 GATED。
 $reports = Join-Path $PSScriptRoot 'reports'
 $latest = $null
 if (Test-Path -LiteralPath $reports) {
   $latest = Get-ChildItem -LiteralPath $reports -Directory -ErrorAction SilentlyContinue |
-    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'report.md') } |
+    Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'report.md')) } |
     Sort-Object Name -Descending | Select-Object -First 1
 }
 
@@ -66,7 +67,7 @@ Add-Content -LiteralPath $log -Value $row -Encoding utf8
 if ($ok) {
   if (Test-Path -LiteralPath $bypass) {
     Remove-Item -LiteralPath $bypass -Force -ErrorAction SilentlyContinue
-    Write-Host "[Mediary] 审计：{0} 已过门禁，清除 .gate-bypass" -f $hash -ForegroundColor Green
+    Write-Host ("[Mediary] 审计：{0} 已过门禁，清除 .gate-bypass" -f $hash) -ForegroundColor Green
   }
   exit 0
 }
