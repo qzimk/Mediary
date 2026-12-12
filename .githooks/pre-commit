@@ -1,21 +1,31 @@
 #!/bin/sh
-# Mediary 提交前门禁：默认快速档（analyze + 启动 + C8 滚轮/触底加载 + 断言，1–2 分钟）。
+# Mediary 提交前门禁（硬关卡）：默认快速档（analyze + 启动 + C8 滚轮/触底加载 + 断言）。
 #
 # 全量（Release 重建 + 全部截图场景）在合入 main、发版前手工跑一次：
-#   pwsh -NoProfile -File test\gate.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1
 # 想让这一次提交就跑全量：
 #   MEDIARY_GATE=full git commit ...
 #
 # 不需要 --no-verify：能过的提交，快速档一定放行；原生崩溃这类环境问题记 FLAKY，不拦。
-# （真要跳过也不会无声：post-commit 会往 _gate_audit.log 记一条 NO-GATE。）
+# 真要绕也拦得住：post-commit 会记 NO-GATE 并落 .gate-bypass，下一次提交直接被拒。
+root=$(git rev-parse --show-toplevel)
+if command -v pwsh >/dev/null 2>&1; then
+  PS_BIN=pwsh
+  PS_ARGS="-NoProfile"
+else
+  PS_BIN=powershell
+  PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
+fi
+
 echo "[Mediary] pre-commit: 跑 test/gate.ps1 ..."
 if [ "$MEDIARY_GATE" = "full" ]; then
-  pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
+  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1"
 else
-  pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1" -Fast
+  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Fast
 fi
-if [ $? -ne 0 ]; then
-  echo "[Mediary] 门禁未通过，提交已拒绝。"
-  exit 1
+code=$?
+if [ $code -ne 0 ]; then
+  echo "[Mediary] 门禁未通过（exit $code），提交已拒绝。"
+  exit $code
 fi
 exit 0
