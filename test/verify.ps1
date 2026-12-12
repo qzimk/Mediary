@@ -54,16 +54,20 @@ if (Test-Path -LiteralPath $bypass) {
 $hash = (& git -C $root rev-parse --short HEAD 2>$null | Select-Object -First 1)
 if ($hash -and (Test-Path -LiteralPath $log)) {
   $esc = [regex]::Escape($hash)
-  $noGate = @(Select-String -LiteralPath $log -Pattern ("^NO-GATE\s+" + $esc + "\s") -ErrorAction SilentlyContinue)
-  if ($noGate.Count -gt 0) {
+  # 审计日志是追加的；同一个 hash 可能先被误记 NO-GATE、后被补记 GATED。以最后一行为准。
+  $rows = @(Select-String -LiteralPath $log -Pattern ("^(GATED|NO-GATE)\s+" + $esc + "\s") -ErrorAction SilentlyContinue)
+  $lastTag = $null
+  if ($rows.Count -gt 0) {
+    $lastTag = if ($rows[$rows.Count - 1].Line -match '^GATED') { 'GATED' } else { 'NO-GATE' }
+  }
+  if ($lastTag -eq 'NO-GATE') {
     if ($AuditHead) {
       Write-Host ("=== 验证失败：HEAD {0} 是绕过门禁的提交（NO-GATE）===" -f $hash) -ForegroundColor Red
       exit 1
     }
     Write-Host ("[Mediary] 注意：HEAD {0} 是历史绕过提交（NO-GATE）。本次通过的新提交会覆盖它。" -f $hash) -ForegroundColor DarkYellow
   }
-  $gated = @(Select-String -LiteralPath $log -Pattern ("^GATED\s+" + $esc + "\s") -ErrorAction SilentlyContinue)
-  if ($gated.Count -eq 0 -and $noGate.Count -eq 0) {
+  elseif ($null -eq $lastTag) {
     Write-Host ("[Mediary] 提示：HEAD {0} 没有审计行（可能是装门禁前的旧提交），本次只校验工作区。" -f $hash) -ForegroundColor DarkYellow
   }
 }
