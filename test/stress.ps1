@@ -28,7 +28,8 @@ param(
   [switch]$SkipScan,
   [switch]$KeepApp,
   [switch]$NoRepro,
-  [int]$PreviewCycles = 0
+  [int]$PreviewCycles = 0,
+  [string]$Recalc = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +82,133 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $script:runStart = Get-Date
 $outDir = Join-Path $PSScriptRoot "reports\stress-$stamp"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+# ---------------------------------------------------------------- 复算模式
+# 用已有 result.json 里的原始指标，按当前阈值重新判定，不重跑应用。
+# 用途：口径改了以后，回答「同一份数据结论会不会变」。
+if ($Recalc) {
+  if (-not (Test-Path -LiteralPath $Recalc)) {
+    Write-Host "找不到 result.json：$Recalc" -ForegroundColor Red
+    exit 2
+  }
+  $res = Get-Content -LiteralPath $Recalc -Raw -Encoding utf8 | ConvertFrom-Json
+  $m = $res.metrics
+  $crashes = @($res.crashes)
+  $checks = New-Object System.Collections.ArrayList
+  $add = {
+    param($n, $s, $d)
+    [void]$checks.Add([pscustomobject]@{ name = $n; status = $s; detail = $d })
+    $color = switch ($s) { 'PASS' { 'Green' } 'FAIL' { 'Red' } 'FLAKY' { 'Yellow' } default { 'DarkGray' } }
+    Write-Host ("[{0,-6}] {1,-10} {2}" -f $s, $n, $d) -ForegroundColor $color
+  }
+
+  # 崩溃
+  if ($crashes.Count -eq 0) { & $add '崩溃' 'PASS' '原始记录未崩溃' }
+  else {
+    $bad = @($crashes | Where-Object { -not $_.native })
+    $txt = ($crashes | ForEach-Object { "{0}（{1}）" -f $_.scenario, $_.text }) -join '；'
+    if ($bad.Count -gt 0) { & $add '崩溃' 'FAIL' ("{0} 次，非原生 {1} 次：{2}" -f $crashes.Count, $bad.Count, $txt) }
+    else { & $add '崩溃' 'FLAKY' ("{0} 次原生崩溃：{1}" -f $crashes.Count, $txt) }
+  }
+
+  # 帧峰值（最差 FRAME 桶）
+  if ([double]$m.frameCount -le 0) { & $add '帧峰值' 'SKIP' '原始数据没有 FRAME 采样' }
+  elseif ([double]$m.buildMax -gt 120 -or [double]$m.frameP99Max -gt 400) {
+    & $add '帧峰值' 'FAIL' ("最差桶 p99={0}ms buildMax={1}ms rasterMax={2}ms（上限 400 / 120）" -f $m.frameP99Max, $m.buildMax, $m.rasterMax)
+  }
+  else { & $add '帧峰值' 'PASS' ("最差桶 p99={0}ms buildMax={1}ms" -f $m.frameP99Max, $m.buildMax) }
+
+  # jank（全量聚合）
+  if ([double]$m.frameCount -le 0) { & $add '卡顿比例' 'SKIP' '原始数据没有 FRAME 采样' }
+  elseif ([double]$m.jankRatio -gt 0.10) {
+    & $add '卡顿比例' 'FAIL' ("{0:P1}（{1}/{2} 帧超过 16.7ms，上限 10%）" -f $m.jankRatio, $m.jankFrames, $m.frameCount)
+  }
+  else { & $add '卡顿比例' 'PASS' ("{0:P1}（{1}/{2}）" -f $m.jankRatio, $m.jankFrames, $m.frameCount) }
+
+  # 持续滚动段（最差 FRAMESEG）
+  if ([double]$m.segP99Max -le 0) { & $add '滚动分段' 'SKIP' '原始数据没有 FRAMESEG 采样' }
+  elseif ([double]$m.segP99Max -gt 40) {
+    & $add '滚动分段' 'FAIL' ("最差段 p99={0}ms build={1}ms raster={2}ms（上限 40）" -f $m.segP99Max, $m.segBuildMax, $m.segRasterMax)
+  }
+  else { & $add '滚动分段' 'PASS' ("最差段 p99={0}ms" -f $m.segP99Max) }
+
+  # 拖拽
+  if ([double]$m.scrubMoves -le 0) { & $add '拖拽跟手' 'SKIP' '原始数据没有 SCRUBDRAG 采样' }
+  elseif ([double]$m.scrubMissRatio -gt 0.05 -or [double]$m.scrubMaxLag -gt 120) {
+    & $add '拖拽跟手' 'FAIL' ("maxLag={0}ms 丢步 {1:P1}（上限 120 / 5%）" -f $m.scrubMaxLag, $m.scrubMissRatio)
+  }
+  else { & $add '拖拽跟手' 'PASS' ("maxLag={0}ms 丢步 {1:P1}" -f $m.scrubMaxLag, $m.scrubMissRatio) }
+
+  # 甩轮
+  if ([double]$m.flickRatioMin -le 0) { & $add '甩轮跟手' 'SKIP' '原始数据没有 WHEELFLICK 采样' }
+  elseif ([double]$m.flickRatioMin -lt 0.85) { & $add '甩轮跟手' 'FAIL' ("最差比例 {0}（下限 0.85）" -f $m.flickRatioMin) }
+  else { & $add '甩轮跟手' 'PASS' ("最差比例 {0}" -f $m.flickRatioMin) }
+
+  # 内存 / 纹理
+  if ([double]$m.rssPeakMB -le 0) { & $add '内存' 'SKIP' '原始数据没有内存采样' }
+  elseif ([double]$m.rssPeakMB -gt 1536 -or [double]$m.rssDrift -gt 0.25) {
+    & $add '内存' 'FAIL' ("RSS 峰值 {0}MB 漂移 {1:P1}（上限 1536MB / 25%）" -f $m.rssPeakMB, $m.rssDrift)
+  }
+  else { & $add '内存' 'PASS' ("RSS 峰值 {0}MB 漂移 {1:P1}" -f $m.rssPeakMB, $m.rssDrift) }
+  if ($null -eq $m.imgCachePeakMB) { & $add '纹理解码' 'SKIP' '原始数据没有图片缓存采样' }
+  elseif ([double]$m.imgCachePeakMB -gt 96) { & $add '纹理解码' 'FAIL' ("图片缓存峰值 {0}MB（上限 96MB）" -f $m.imgCachePeakMB) }
+  else { & $add '纹理解码' 'PASS' ("图片缓存峰值 {0}MB / {1} 张，解码峰值 {2:N0} 张/秒" -f $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec) }
+
+  # 扫描并发
+  if ([double]$m.svcIndexP99 -le 0) { & $add '扫描并发' 'SKIP' '原始数据没有服务采样' }
+  elseif ([double]$m.svcErrors -gt 0 -or [double]$m.svcIndexP99 -gt 500 -or [double]$m.svcHealthP99 -gt 250) {
+    & $add '扫描并发' 'FAIL' ("index p99={0}ms health p99={1}ms 错误 {2}" -f $m.svcIndexP99, $m.svcHealthP99, $m.svcErrors)
+  }
+  else { & $add '扫描并发' 'PASS' ("index p99={0}ms health p99={1}ms" -f $m.svcIndexP99, $m.svcHealthP99) }
+
+  # 预览：旧 result.json 没有 previewP99 字段，明确标 SKIP，不假装通过。
+  $pv = $m.PSObject.Properties['previewP99']
+  if ($null -eq $pv -or [double]$pv.Value -le 0) { & $add '预览开关' 'SKIP' '原始数据没有 previewP99 字段' }
+  elseif ([double]$pv.Value -gt 400) { & $add '预览开关' 'FAIL' ("p99={0}ms（上限 400）" -f $pv.Value) }
+  else { & $add '预览开关' 'PASS' ("p99={0}ms" -f $pv.Value) }
+
+  $fail = @($checks | Where-Object { $_.status -eq 'FAIL' })
+  $flaky = @($checks | Where-Object { $_.status -eq 'FLAKY' })
+  $pass = @($checks | Where-Object { $_.status -eq 'PASS' })
+  $verdict = if ($fail.Count -gt 0) { 'FAIL' } elseif ($flaky.Count -gt 0) { 'PASS-WITH-FLAKY' } else { 'PASS' }
+
+  $md = New-Object System.Text.StringBuilder
+  function RW([string]$s) { [void]$md.AppendLine($s) }
+  RW "# Mediary 压力测试复算报告 $stamp"
+  RW ''
+  RW ("原始数据：``{0}``（{1}，索引 {2} 条）" -f $Recalc, $res.stamp, $res.indexTotal)
+  RW ("原始结论：**{0}** → 按当前阈值复算：**{1}**（PASS {2} / FLAKY {3} / FAIL {4}）" -f $res.verdict, $verdict, $pass.Count, $flaky.Count, $fail.Count)
+  RW ''
+  RW '## 统计口径（为什么 1272ms / 28.4% 之前没红）'
+  RW ''
+  RW ("- **{0} ms** = 所有 FRAME 2s 桶里 p99 的**最大值**（最差桶），不是平均；" -f $m.frameP99Max)
+  RW ("- **{0} ms** = 所有 FRAMESEG 持续段里 p99 的**最大值**（最差分段，排除 entry/enter）；" -f $m.segP99Max)
+  RW ("- **{0:P1}** = 所有 FRAME 桶的 jank 帧数之和 / 总帧数（全量聚合，不是最差桶）。" -f $m.jankRatio)
+  RW ''
+  RW '旧逻辑用 Test-EnvBound 把「p99 超线但 build/raster 占比低」的样本降级为 FLAKY，所以这三项都超线却判了 PASS-WITH-FLAKY。现在已删除该降级：这三项任一超线就是 FAIL；FLAKY 只保留给原生崩溃。'
+  RW ''
+  RW '## 复算明细'
+  RW ''
+  RW '| 检查 | 结果 | 说明 |'
+  RW '| --- | --- | --- |'
+  foreach ($c in $checks) { RW ("| {0} | {1} | {2} |" -f $c.name, $c.status, ($c.detail -replace '\|', '/')) }
+  RW ''
+  RW '## 原始关键数字'
+  RW ''
+  RW ("- 帧：最差桶 p99 **{0} ms**，buildMax {1} ms，rasterMax {2} ms，jank **{3:P1}**（{4}/{5}）" -f $m.frameP99Max, $m.buildMax, $m.rasterMax, $m.jankRatio, $m.jankFrames, $m.frameCount)
+  RW ("- 持续段：最差 p99 **{0} ms**（build {1} / raster {2}）" -f $m.segP99Max, $m.segBuildMax, $m.segRasterMax)
+  RW ("- 拖拽 maxLag {0} ms，丢步 {1:P1}；甩轮最差比例 {2}" -f $m.scrubMaxLag, $m.scrubMissRatio, $m.flickRatioMin)
+  RW ("- RSS 峰值 {0} MB，漂移 {1:P1}；图片缓存 {2} MB / {3} 张" -f $m.rssPeakMB, $m.rssDrift, $m.imgCachePeakMB, $m.imgCacheEntriesPeak)
+
+  Set-Content -LiteralPath (Join-Path $outDir 'recalc.md') -Value $md.ToString() -Encoding utf8
+  [pscustomobject]@{ original = $res.verdict; recalculated = $verdict; checks = $checks; metrics = $m } |
+    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $outDir 'recalc.json') -Encoding utf8
+
+  Write-Host "`n=== 复算结论：$verdict（原 $($res.verdict)）===" -ForegroundColor $(if ($verdict -eq 'FAIL') { 'Red' } else { 'Green' })
+  Write-Host "报告：$outDir\recalc.md" -ForegroundColor Cyan
+  if ($verdict -eq 'FAIL') { exit 1 }
+  exit 0
+}
 
 # ---------------------------------------------------------------- 运行状态
 $script:appPid = 0
@@ -883,12 +1011,7 @@ foreach ($s in $sustained) {
   if ($s.raster -gt $segRasterMax) { $segRasterMax = $s.raster }
 }
 
-# 卡顿是否由 build/raster 主导：否 -> 归为引擎/GPU 等待（FLAKY），是 -> 产品侧 FAIL。
-# 用比例而不是固定 8ms：1s 级停顿里 20ms 的 build 显然不是主因。
-function Test-EnvBound([double]$p99, [double]$build, [double]$raster) {
-  if ($p99 -le 40) { return $false }
-  return (($build -lt 0.25 * $p99) -and ($raster -lt 0.25 * $p99))
-}
+# （阈值判定不再按 build/raster 占比降级；见 Get-HardChecks 的硬口径。）
 # 拖拽 / 甩轮
 $scrubMoves = 0; $scrubMissed = 0; $scrubMaxLag = 0; $scrubMoved = 0.0
 foreach ($r in $script:scrubRows) {
@@ -994,66 +1117,53 @@ else {
   }
 }
 
-# 帧峰值（FRAME 2s 桶）：一次性重建允许 400ms，单帧 build 上限 120ms（与 F4 同口径）
+# 帧峰值（FRAME 2s 桶的最差桶）：≤400ms 且 build≤120ms，硬失败，不再降级为 FLAKY。
 if ($frames.Count -eq 0) {
   Add-Check '帧峰值' 'SKIP' 'trace 没有 FRAME 行（检查 _trace.on）'
 }
 else {
-  if (Test-EnvBound $frameP99Max $worstBuild $worstRaster) {
-    Add-Check '帧峰值' 'FLAKY' ("最差 p99={0}ms，但 build={1}ms raster={2}ms，时间在等 GPU/合成器" -f $frameP99Max, $worstBuild, $worstRaster)
-  }
-  elseif ($buildMax -gt 120 -or $frameP99Max -gt 800) {
-    Add-Check '帧峰值' 'FAIL' ("最差 p99={0}ms buildMax={1}ms rasterMax={2}ms" -f $frameP99Max, $buildMax, $rasterMax)
-  }
-  elseif ($frameP99Max -gt 400) {
-    Add-Check '帧峰值' 'FLAKY' ("最差 p99={0}ms buildMax={1}ms（build 正常，超线在等 GPU）" -f $frameP99Max, $buildMax)
+  $detail = "最差桶 p99={0}ms buildMax={1}ms rasterMax={2}ms（{3} 帧）" -f $frameP99Max, $buildMax, $rasterMax, $frameN
+  if ($buildMax -gt 120 -or $frameP99Max -gt 400) {
+    Add-Check '帧峰值' 'FAIL' $detail
   }
   else {
-    Add-Check '帧峰值' 'PASS' ("最差 p99={0}ms buildMax={1}ms rasterMax={2}ms（{3} 帧）" -f $frameP99Max, $buildMax, $rasterMax, $frameN)
+    Add-Check '帧峰值' 'PASS' $detail
   }
 }
 
-# 卡顿次数：jank 比例上限 10%；超线但单帧 build ≤120ms 记环境/边缘
+# 卡顿比例（全量聚合）：jank 帧 / 总帧 >10% 即失败。
 if ($frames.Count -eq 0) {
   Add-Check '卡顿比例' 'SKIP' 'trace 没有 FRAME 行'
 }
-elseif ($jankRatio -le 0.10) {
-  Add-Check '卡顿比例' 'PASS' ("{0:P1}（{1}/{2} 帧超过 16.7ms）" -f $jankRatio, $jankSum, $frameN)
-}
-elseif ($buildMax -le 120) {
-  Add-Check '卡顿比例' 'FLAKY' ("{0:P1} 超线，但单帧 build 峰值 {1}ms ≤120（等待/边缘抖动）" -f $jankRatio, $buildMax)
+elseif ($jankRatio -gt 0.10) {
+  Add-Check '卡顿比例' 'FAIL' ("{0:P1}（{1}/{2} 帧超过 16.7ms，上限 10%）" -f $jankRatio, $jankSum, $frameN)
 }
 else {
-  Add-Check '卡顿比例' 'FAIL' ("{0:P1}（{1}/{2}），单帧 build 峰值 {3}ms" -f $jankRatio, $jankSum, $frameN, $buildMax)
+  Add-Check '卡顿比例' 'PASS' ("{0:P1}（{1}/{2} 帧超过 16.7ms）" -f $jankRatio, $jankSum, $frameN)
 }
 
-# 纯滚动段（与仓库 F3 同口径：p99>40 且 build/raster 都 <8 → 环境级）
+# 纯滚动段（FRAMESEG 的最差持续段）：p99>40ms 即失败。
 if ($sustained.Count -eq 0) {
   Add-Check '滚动分段' 'SKIP' '没有 FRAMESEG（场景未跑或 stat 通道失效）'
 }
 else {
+  $detail = "最差 {0} p99={1}ms（该段 build={2}ms raster={3}ms，上限 40）" -f $segWorstTag, $segP99Max, $segWorstBuild, $segWorstRaster
   if ($segP99Max -gt 40) {
-    $envWait = Test-EnvBound $segP99Max $segWorstBuild $segWorstRaster
-    $st = if ($envWait) { 'FLAKY' } else { 'FAIL' }
-    Add-Check '滚动分段' $st ("最差 {0} p99={1}ms（该段 build={2}ms raster={3}ms）" -f $segWorstTag, $segP99Max, $segWorstBuild, $segWorstRaster)
+    Add-Check '滚动分段' 'FAIL' $detail
   }
   else {
-    Add-Check '滚动分段' 'PASS' ("最差 {0} p99={1}ms（上限 40）" -f $segWorstTag, $segP99Max)
+    Add-Check '滚动分段' 'PASS' $detail
   }
 }
 
-# 拖拽：跟手 maxLag 上限 120ms；丢步 >5% 直接算功能问题
+# 拖拽：跟手 maxLag 上限 120ms；丢步 >5% 直接算功能问题。
 if ($script:scrubRows.Count -eq 0) {
   Add-Check '拖拽跟手' 'SKIP' '没有 SCRUBDRAG 数据（探针未命中或场景未跑）'
 }
 else {
   $detail = "{0} 段 / {1} 次移动：maxLag={2}ms 丢步 {3:P1} 位移 {4}px" -f $script:scrubRows.Count, $scrubMoves, $scrubMaxLag, $scrubMissRatio, [int]$scrubMoved
-  if ($scrubMissRatio -gt 0.05 -or $scrubMaxLag -gt 300) {
+  if ($scrubMissRatio -gt 0.05 -or $scrubMaxLag -gt 120) {
     Add-Check '拖拽跟手' 'FAIL' $detail
-  }
-  elseif ($scrubMaxLag -gt 120) {
-    $envWait = Test-EnvBound $scrubMaxLag $segWorstBuild $segWorstRaster
-    Add-Check '拖拽跟手' $(if ($envWait) { 'FLAKY' } else { 'FAIL' }) $detail
   }
   else {
     Add-Check '拖拽跟手' 'PASS' $detail
@@ -1097,8 +1207,7 @@ if ($previewMark) {
     Add-Check '预览开关' 'SKIP' '预览窗口内没有 FRAME 读数'
   }
   elseif ($pmax -gt 400) {
-    $st = if ($pbuild -le 120 -and $pmax -le 800) { 'FLAKY' } else { 'FAIL' }
-    Add-Check '预览开关' $st ("p99={0}ms build={1}ms（上限 400）" -f $pmax, $pbuild)
+    Add-Check '预览开关' 'FAIL' ("p99={0}ms build={1}ms（上限 400）" -f $pmax, $pbuild)
   }
   else {
     Add-Check '预览开关' 'PASS' ("p99={0}ms build={1}ms（上限 400）" -f $pmax, $pbuild)
