@@ -269,9 +269,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Only 'S1*'
 
 | 指标 | 阈值 |
 | --- | --- |
-| 帧 p99（持续交互 FRAMESEG） | ≤ 40 ms |
-| 帧峰值（FRAME 2s 桶） | ≤ 400 ms 且 build ≤ 120 ms |
-| jank 比例（>16.7ms） | ≤ 10 % |
+| 帧峰值（FRAME 2s 桶的**最差桶**） | ≤ 400 ms 且 build ≤ 120 ms，**硬失败** |
+| 帧 p99（FRAMESEG 的**最差持续段**） | ≤ 40 ms，**硬失败** |
+| jank 比例（所有窗口**全量聚合**） | ≤ 10 %，**硬失败** |
 | 进页/开关预览 p99 | ≤ 400 ms |
 | 拖拽跟手 maxLag / 丢步 | ≤ 120 ms / ≤ 5 % |
 | 甩轮跟手比例 | ≥ 0.85（lag 含 400ms 固定收尾，仅记录） |
@@ -279,11 +279,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Only 'S1*'
 | 图片缓存峰值 | ≤ 96 MB |
 | 服务 index p99（扫描中）/ health p99 / 5xx | ≤ 500 ms / ≤ 250 ms / 0 |
 
-判定口径与全量回归一致：超线但该段 `build` 与 `raster` 都不到 p99 的 25% → 记 **FLAKY**（在等 GPU/合成器，环境级）；否则 **FAIL**。原生崩溃（`0xC0000005` / `0xC0000409`）记 FLAKY，但同一「退出码 + 出错模块」签名出现 ≥2 次会列入「稳定复现」。
+**统计口径（这三个数不是一回事）**：
+
+- `frameP99Max` = 所有场景窗口内、每个 2s `FRAME` 桶的 p99 取**最大值**（最差桶，不是平均）；
+- `segP99Max` = 所有 `FRAMESEG` 持续段（排除 `entry/enter`）的 p99 取**最大值**（最差分段）；
+- `jankRatio` = 所有 `FRAME` 桶的 jank 帧数之和 / 总帧数（**全量聚合**，不是最差桶）。
+
+旧逻辑用 `Test-EnvBound` 把「p99 超线但 build/raster 占比低」的样本降级成 FLAKY，所以 1272.2ms、803.4ms、28.4% 同时超线仍判了 PASS-WITH-FLAKY。2026-12-12 已删除该降级：这三项任一超线就是 **FAIL**；FLAKY 只保留给原生崩溃（环境问题，不拦提交但会列出）。
+
+复算同一份数据：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Recalc test\reports\stress-20261212-155719\result.json
+```
 
 ### 当前基线（2026-12-12 15:57，quick，192961 条）
 
-结论 **PASS-WITH-FLAKY**（PASS 8 / FLAKY 3 / FAIL 0）：
+按当前硬口径复算结论 **FAIL**（PASS 5 / FAIL 3 / SKIP 1）；原始跑批在旧口径下曾记 PASS-WITH-FLAKY，已作废：
+
+| 复算项 | 原始值 | 阈值 | 结果 |
+| --- | --- | --- | --- |
+| 帧峰值（最差 FRAME 桶） | **1272.2 ms** | ≤ 400 ms | FAIL |
+| 帧 p99（最差 FRAMESEG 段） | **803.4 ms** | ≤ 40 ms | FAIL |
+| jank 比例（全量聚合） | **28.4%**（780/2743） | ≤ 10% | FAIL |
+
+原始数字（同一份数据）：
 
 | 指标 | 基线值 |
 | --- | --- |
