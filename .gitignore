@@ -27,6 +27,9 @@ _trace.on
 _trace.enabled
 *.log
 
+# 门禁绕过留痕（本地状态，不入库）
+.gate-bypass
+
 # 根目录的取证截图（_t_*.png / _probe_*.png / _m_*.png 等）
 /_*.png
 

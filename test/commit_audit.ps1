@@ -1,19 +1,22 @@
-# 提交后审计：这条提交到底有没有过门禁
+﻿# 提交后审计：这条提交到底有没有过门禁
 #
 #   .githooks/post-commit 会调它。post-commit 是 `--no-verify` 唯一跳不过的钩子——
 #   pre-commit 能绕，提交这个动作一旦发生，这条审计就一定写下来。
 #
-#   目的不是拦人：`--no-verify` 在客户端技术上拦不住（钩子根本不运行）。目的是让
-#   「跳过门禁」变成留痕事件，而不是无声的默认操作。
+#   目的：`--no-verify` 在客户端技术上拦不住（钩子根本不运行）。所以这里做两件事：
+#     1. 留痕：写 `_gate_audit.log`（项目根，追加）
+#          GATED   <hash>  <时间>  门禁报告 <报告目录>（通过）
+#          NO-GATE <hash>  <时间>  没有对应的通过报告（提交时跳过了门禁）
+#     2. 禁止继续：NO-GATE 时落 `.gate-bypass` 标记。下一次 `git commit` 的
+#        pre-commit 会被 gate.ps1 以退出码 3 拒绝，直到 `gate.ps1 -ClearBypass`
+#        补跑通过。GATED 时清除标记。
 #
-#   写 `_gate_audit.log`（项目根，追加）：
-#     GATED   <hash>  <时间>  门禁报告 <报告目录>（通过）
-#     NO-GATE <hash>  <时间>  没有对应的通过报告（提交时跳过了门禁）
 #   有 FAIL 的报告也不算通过——那是「跳过了一次该被拦的提交」。
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $log = Join-Path $root '_gate_audit.log'
+$bypass = Join-Path $root '.gate-bypass'
 
 function Invoke-Git([string[]]$a) { & git -C $root @a 2>$null }
 
@@ -60,9 +63,25 @@ $detail = if ($latest) { "$($latest.Name)（$(if ($verdict) { $verdict } else { 
 $row = '{0} {1}  {2:yyyy-MM-dd HH:mm:ss}  {3}  {4}' -f $tag, $hash, $commit, $detail, $subject
 Add-Content -LiteralPath $log -Value $row -Encoding utf8
 
-if (-not $ok) {
-  Write-Host ("[Mediary] 审计：本次提交 {0} 没有对应的通过门禁（{1}）。" -f $hash, $detail) -ForegroundColor Yellow
-  Write-Host ("[Mediary] 已记入 _gate_audit.log：{0}" -f $row) -ForegroundColor Yellow
-  Write-Host "[Mediary] 建议现在补跑：pwsh -File test\gate.ps1" -ForegroundColor Yellow
+if ($ok) {
+  if (Test-Path -LiteralPath $bypass) {
+    Remove-Item -LiteralPath $bypass -Force -ErrorAction SilentlyContinue
+    Write-Host "[Mediary] 审计：{0} 已过门禁，清除 .gate-bypass" -f $hash -ForegroundColor Green
+  }
+  exit 0
 }
+
+$stamp = [pscustomobject]@{
+  hash      = $hash
+  committed = $commit.ToString('o')
+  detail    = $detail
+  subject   = $subject
+  detected  = (Get-Date).ToString('o')
+}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($bypass, ($stamp | ConvertTo-Json -Depth 4), $utf8)
+
+Write-Host ("[Mediary] 审计：本次提交 {0} 没有对应的通过门禁（{1}）。" -f $hash, $detail) -ForegroundColor Yellow
+Write-Host ("[Mediary] 已记入 _gate_audit.log，并落 .gate-bypass；下一次提交会被拒绝。" -f $row) -ForegroundColor Yellow
+Write-Host ("[Mediary] 补验证：powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1 -ClearBypass -Fast") -ForegroundColor Yellow
 exit 0
