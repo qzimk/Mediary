@@ -55,6 +55,17 @@ class Library extends ChangeNotifier {
 
   void _bumpSelection() => selectionRev.value++;
 
+  /// 选中项自身的数据变了（比如刚写完元数据：体积、拍摄时间都换了），
+  /// 让所有订阅选中态的界面重画一次。条目身份与缩略图不受影响。
+  void refreshSelection() => _bumpSelection();
+
+  /// 条目数据被就地改动，分组可能因此变化（写完拍摄时间，时间轴上的位置
+  /// 就换了地方）。这一下必须让当前视图重算，否则会出现「文件改了、时间轴
+  /// 不动」——那是用户没法自己排查的一类不一致。
+  ///
+  /// 只在写元数据这类低频动作后调用；不要拿它当通用刷新。
+  void notifyItemsChanged() => notifyListeners();
+
   List<MediaItem> items = [];
   List<LibrarySource> sources = [];
   Set<String> favorites = {};
@@ -2574,6 +2585,27 @@ class Library extends ChangeNotifier {
     }
     return null;
   }
+
+  /// 批量页带入的选中项快照。
+  ///
+  /// [setPage] 换页会清空当前选中，所以进批量页之前先把这批 id 存下来；
+  /// 批量页按这份快照解析条目，而不是换页后已经空掉的 [selected]。
+  List<String> batchSelectionIds = const [];
+
+  /// 从选择条带选中项进入批量编辑页。
+  void openBatchEdit() {
+    batchSelectionIds = selected.toList(growable: false);
+    setPage('batchEdit');
+  }
+
+  /// 批量页当前要处理的条目：按快照在索引里解析。
+  ///
+  /// 解析不到的（已被移出索引、或不在本机索引里）不在这张表上凭空造条目，
+  /// 由页面在清单里按「不在本机索引里，改不了」标出并阻止勾选。
+  List<MediaItem> get batchItems => [
+        for (final i in items)
+          if (batchSelectionIds.contains(i.id)) i,
+      ];
 
   String? _pageFlipId;
   DateTime _pageFlipAt = DateTime.fromMillisecondsSinceEpoch(0);

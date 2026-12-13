@@ -1,11 +1,15 @@
-# 把「提交前门禁」挂到 git 上（可选，仓库现在还不是 git）
+﻿# 把硬性提交门禁挂到 git 上
 #
 #   用法：
-#     pwsh -File test\install-git-hook.ps1             # 已经 git init 过：只装钩子
-#     pwsh -File test\install-git-hook.ps1 -InitRepo   # 没 init：先 git init 再装钩子
+#     powershell -NoProfile -ExecutionPolicy Bypass -File test\install-git-hook.ps1
+#     powershell -NoProfile -ExecutionPolicy Bypass -File test\install-git-hook.ps1 -InitRepo
 #
-# 装完效果：每次 `git commit` 前自动跑 test\gate.ps1，未通过则提交被拒。
-# 想临时跳过（明确知道自己在干什么时）：git commit --no-verify
+# 装完效果：
+#   · 每次 `git commit` 前自动跑 test\gate.ps1，未通过则提交被拒；
+#   · `--no-verify` 跳过时，post-commit 会记 NO-GATE 并落 .gate-bypass，
+#     下一次提交直接被 gate.ps1（退出码 3）拒绝，直到补验证通过。
+#
+# 钩子优先用 pwsh；没有 pwsh 时回退到 Windows PowerShell 5.1。
 
 param([switch]$InitRepo)
 
@@ -16,7 +20,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $project '.git'))) {
   if (-not $InitRepo) {
     Write-Host "这个目录还不是 git 仓库（没有 .git）。" -ForegroundColor Yellow
     Write-Host "想接 git 就加 -InitRepo 重跑；不想接 git，就每次提交前手动跑：" -ForegroundColor Yellow
-    Write-Host "  pwsh -File test\gate.ps1" -ForegroundColor White
+    Write-Host "  powershell -NoProfile -ExecutionPolicy Bypass -File test\verify.ps1" -ForegroundColor White
     exit 1
   }
   Push-Location $project
@@ -25,28 +29,66 @@ if (-not (Test-Path -LiteralPath (Join-Path $project '.git'))) {
   Write-Host "已执行 git init" -ForegroundColor Green
 }
 
-# 仓库内钩子目录（跟着仓库走，不依赖单个机器的 .git/hooks）
 $hooks = Join-Path $project '.githooks'
 New-Item -ItemType Directory -Force -Path $hooks | Out-Null
 
-$hookFile = Join-Path $hooks 'pre-commit'
-$body = @'
+$pre = @'
 #!/bin/sh
-# Mediary 提交前门禁：跑全量回归，失败则拒绝提交。
-# 快速自查可用：pwsh -File test\gate.ps1 -Fast
+# Mediary 提交前门禁（硬关卡）：默认快速档（analyze + 启动 + C8 滚轮/触底加载 + 断言）。
+#
+# 全量（Release 重建 + 全部截图场景）在合入 main、发版前手工跑一次：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1
+# 想让这一次提交就跑全量：
+#   MEDIARY_GATE=full git commit ...
+#
+# 不需要 --no-verify：能过的提交，快速档一定放行；原生崩溃这类环境问题记 FLAKY，不拦。
+# 真要绕也拦得住：post-commit 会记 NO-GATE 并落 .gate-bypass，下一次提交直接被拒。
+root=$(git rev-parse --show-toplevel)
+if command -v pwsh >/dev/null 2>&1; then
+  PS_BIN=pwsh
+  PS_ARGS="-NoProfile"
+else
+  PS_BIN=powershell
+  PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
+fi
+
 echo "[Mediary] pre-commit: 跑 test/gate.ps1 ..."
-pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1"
-if [ $? -ne 0 ]; then
-  echo "[Mediary] 门禁未通过，提交已拒绝。"
-  exit 1
+if [ "$MEDIARY_GATE" = "full" ]; then
+  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1"
+else
+  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Fast
+fi
+code=$?
+if [ $code -ne 0 ]; then
+  echo "[Mediary] 门禁未通过（exit $code），提交已拒绝。"
+  exit $code
 fi
 exit 0
 '@
-Set-Content -LiteralPath $hookFile -Value $body -Encoding utf8 -NoNewline
+
+$post = @'
+#!/bin/sh
+# Mediary 提交后审计：post-commit 是 `--no-verify` 跳不过的钩子，所以「跳过门禁」
+# 这件事一定留痕（_gate_audit.log 的 NO-GATE 行），并落 .gate-bypass 挡住下一次提交。
+root=$(git rev-parse --show-toplevel)
+if command -v pwsh >/dev/null 2>&1; then
+  PS_BIN=pwsh
+  PS_ARGS="-NoProfile"
+else
+  PS_BIN=powershell
+  PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
+fi
+"$PS_BIN" $PS_ARGS -File "$root/test/commit_audit.ps1"
+exit 0
+'@
+
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $hooks 'pre-commit'), ($pre -replace "`r`n", "`n"), $utf8)
+[System.IO.File]::WriteAllText((Join-Path $hooks 'post-commit'), ($post -replace "`r`n", "`n"), $utf8)
 
 Push-Location $project
-git config core.hooksPath .githooks
+git config --local core.hooksPath .githooks
 Pop-Location
 
-Write-Host "已写入 $hookFile 并设置 core.hooksPath=.githooks" -ForegroundColor Green
-Write-Host "此后每次 git commit 都会先跑全量回归。" -ForegroundColor Green
+Write-Host "已写入 .githooks\pre-commit 与 .githooks\post-commit，并设置 core.hooksPath=.githooks" -ForegroundColor Green
+Write-Host "此后每次 git commit 都会先跑门禁；--no-verify 会留痕并挡住下一次提交。" -ForegroundColor Green

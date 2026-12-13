@@ -107,7 +107,11 @@ enum Capability {
 }
 
 /// ------------------------------------------------------------
-/// A single indexed file. Original file is never modified.
+/// A single indexed file.
+///
+/// 内容本身只读：不移动、不重命名、不裁切。元数据（拍摄时间、标签、音频
+/// 标签）可以写，走 `meta/edit.dart` 那条路；写完用 [applyMetaPatch] 把
+/// 磁盘事实同步回来，身份与缩略图不重算。
 /// ------------------------------------------------------------
 class MediaItem {
   MediaItem({
@@ -324,6 +328,26 @@ late final String ext = extOf(name);
     return map[f] ?? f.toUpperCase();
   }
 
+  /// 写元数据之后只改"磁盘事实"，不动内容身份。
+  ///
+  /// 为什么不用 [rebindRemote]：那条路会 `revision++`，`cacheKey` 跟着变，
+  /// 这张卡的缩略图会被当成一张新图重新解码、重新排队——改一个标题导致整墙
+  /// 回流一次，代价完全不成比例。而写元数据**确实**改了文件字节（体积变了），
+  /// 所以体积与修改时间要更新，只是像素没变，缩略图仍然有效。
+  ///
+  /// [clearShotAt] 单独给出来：`shotAt` 传 null 既可能是"没改"，也可能是
+  /// "清空了"，用一个可空参数表达不了两件事。
+  void applyMetaPatch(MetaPatch p) {
+    if (p.size != null) size = p.size!;
+    if (p.modified != null) modified = p.modified!;
+    if (p.clearShotAt) {
+      shotAt = null;
+    } else if (p.shotAt != null) {
+      shotAt = p.shotAt;
+    }
+    if (p.camera != null) camera = p.camera;
+  }
+
   /// Rebind a changed source file. Stable identity and user data stay put;
   /// only source facts and derived metadata are refreshed.
   void rebind(PickedFile next, {required int size, required DateTime modified}) {
@@ -421,6 +445,23 @@ late final String ext = extOf(name);
     if (runnable) caps.add(Capability.run);
     return caps;
   }
+}
+
+/// 一次元数据写入对"磁盘事实"的影响。
+class MetaPatch {
+  const MetaPatch({
+    this.size,
+    this.modified,
+    this.shotAt,
+    this.clearShotAt = false,
+    this.camera,
+  });
+
+  final int? size;
+  final DateTime? modified;
+  final DateTime? shotAt;
+  final bool clearShotAt;
+  final String? camera;
 }
 
 class LibrarySource {

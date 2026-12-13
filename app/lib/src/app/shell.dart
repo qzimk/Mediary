@@ -39,8 +39,12 @@ class _ShellState extends State<Shell> {
   /// 信息面板现在是一个**常驻可收起的右侧栏**（占位挤压内容），不再是浮层：
   /// 展开时点文件就把详情送进来，收起后点文件只改选中态，不会自己弹出来。
   bool _showInspector = false;
-  /// 面板宽度：固定，不跟窗口做比例，图库那一侧自己会重排。
-  static const double _inspectorW = 312;
+  /// 面板宽度：用户可拖。默认 312，夹在 [min, max] 之间，并且不超过窗口
+  /// 可用宽度的一半——把图库挤到只剩两列的三栏布局不算「宽」，算坏。
+  double _inspectorW = kInspectorDefaultW;
+  static const double kInspectorDefaultW = 312;
+  static const double kInspectorMinW = 264; // 264 = 内容区 240 + 两侧留边 12
+  static const double kInspectorMaxW = 560;
   /// 侧栏双形态：展开（236）/ 折叠（56，只剩图标）。
   ///
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
@@ -141,6 +145,11 @@ class _ShellState extends State<Shell> {
     _sidebarCollapsed = saved == null || saved == 'collapsed';
     // 面板开合也是跨会话的形态偏好：收起来的人下次不该又被推回来。
     _showInspector = lsGet('mediary.ui.inspector') == 'open';
+    // 宽度也是跨会话偏好。旧版本没这个键，就落回默认 312，不写回存储。
+    final savedW = double.tryParse(lsGet('mediary.ui.inspector.w') ?? '');
+    if (savedW != null && savedW.isFinite) {
+      _inspectorW = savedW.clamp(kInspectorMinW, kInspectorMaxW);
+    }
     widget.lib.addListener(_onLibraryChanged);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
   }
@@ -330,6 +339,15 @@ class _ShellState extends State<Shell> {
     return false;
   }
 
+  /// 面板最多能拖到多宽：窗口宽度的一半，且不超过 560。
+  ///
+  /// 上限用「一半」而不是「窗口 - 列表最小宽」：窗口一窄，任何硬算出来的
+  /// 剩余宽度都会把图库压到两列，那已经不是「调宽」而是「换布局」了。
+  double _inspectorLimit(BuildContext context) {
+    final half = MediaQuery.sizeOf(context).width * 0.5;
+    return half < kInspectorMinW ? kInspectorMinW : (half > kInspectorMaxW ? kInspectorMaxW : half);
+  }
+
   @override
   Widget build(BuildContext context) {
     final swBuild = BuildProbe.on ? (Stopwatch()..start()) : null;
@@ -345,7 +363,8 @@ class _ShellState extends State<Shell> {
     final bool listPage = lib.page != 'recap' &&
         lib.page != 'collections' &&
         lib.page != 'settings' &&
-        lib.page != 'dups';
+        lib.page != 'dups' &&
+        lib.page != 'batchEdit';
     final items = listPage ? lib.filtered() : const <MediaItem>[];
     final size = MediaQuery.sizeOf(context);
     // 窗口在被拖着改大小：告诉 Library 一声，它会在 120ms 内挡住增量加载。
@@ -409,15 +428,18 @@ class _ShellState extends State<Shell> {
                         if (lib.page != 'recap' &&
                             lib.page != 'collections' &&
                             lib.page != 'settings' &&
-                            lib.page != 'dups')
+                            lib.page != 'dups' &&
+                            lib.page != 'batchEdit')
                           FilterChips(lib: lib),
                         Expanded(
-                          child: GalleryView(
-                            lib: lib,
-                            thumbs: widget.thumbs,
-                            items: items,
-                            onOpen: _openPreview,
-                          ),
+                          child: lib.page == 'batchEdit'
+                              ? BatchEditPage(lib: lib, thumbs: widget.thumbs)
+                              : GalleryView(
+                                  lib: lib,
+                                  thumbs: widget.thumbs,
+                                  items: items,
+                                  onOpen: _openPreview,
+                                ),
                         ),
                         /// 选择条：选中才出现，贴着状态栏上沿（sticky），
                         /// 不浮在内容上——浮层会盖住最后一行卡片，而这里是
@@ -439,12 +461,19 @@ class _ShellState extends State<Shell> {
                   // 信息面板：常驻的右侧一栏。展开时把图库挤窄（不再浮在上面
                   // 遮内容），收起时这一栏整体不建、图库立刻长回来。
                   //
-                  // 这里刻意不做宽度动画：宽度一帧一帧变，行式瀑布流就要一帧
-                  // 一帧重算行高、重排整屏卡片，视觉上是「整墙照片被反复挤压」，
-                  // 既费 GPU/IPC 又难看。开合是形态切换，一次到位更干净。
+                  // 左缘那 8px 是拖拽把手：面板宽度由用户定，图库跟着重排。
+                  // 开合仍然不做动画（形态切换一次到位），但**拖拽**天然是逐帧
+                  // 的宽度变化——这里不再回避重排，而是把重排成本压在「只有
+                  // 拖动时发生」：松手即停，且宽度只改一次状态。
                   if (showInspector)
-                    SizedBox(
-                      width: _inspectorW,
+                    _ResizablePane(
+                      width: _inspectorW
+                          .clamp(kInspectorMinW, _inspectorLimit(context)),
+                      onWidth: (w) => setState(() => _inspectorW = w),
+                      onRestore: () => setState(
+                          () => _inspectorW = kInspectorDefaultW),
+                      onSettled: (w) =>
+                          lsSet('mediary.ui.inspector.w', w.round().toString()),
                       child: InspectorPanel(
                         lib: lib,
                         thumbs: widget.thumbs,
@@ -577,6 +606,10 @@ class _SelectionBar extends StatelessWidget {
                       const SizedBox(width: 14),
                       _SelAction(label: '全选', onTap: () => lib.selectAll(all)),
                       _SelAction(
+                        label: '批量编辑',
+                        onTap: () => lib.openBatchEdit(),
+                      ),
+                      _SelAction(
                         label: '收藏',
                         onTap: () {
                           for (final item in all) {
@@ -652,7 +685,6 @@ class PreviewSession {
 }
 
 /// 灯箱入场：只淡入，不缩放。
-///
 /// `Transform.scale` 每帧都会让被包住的整棵子树重新栅格化——灯箱里是
 /// 一张全屏图和一条胶片条，重栅格一次几十毫秒，正是"打开/关闭都卡一下"的
 /// 来源之一。改成只调 alpha 的淡入，合成层开销可以忽略。
@@ -670,6 +702,80 @@ class _FadeIn extends StatelessWidget {
       curve: Curves.easeOut,
       builder: (context, t, inner) => Opacity(opacity: t, child: inner),
       child: child,
+    );
+  }
+}
+
+/// 右栏的拖拽边。
+///
+/// 命中区 8px（贴在面板左缘），视觉只是一条 1px 竖线：鼠标进来才变宽、
+/// 变主题色。把手不占面板内部宽度，所以拖动时面板内容宽度与命中区互不
+/// 干扰——这一点很关键，否则指针会「追不上」自己拖出来的边。
+///
+/// 双击回到默认宽度：拖坏了不用慢慢找。
+class _ResizablePane extends StatefulWidget {
+  const _ResizablePane({
+    required this.width,
+    required this.onWidth,
+    required this.onRestore,
+    required this.onSettled,
+    required this.child,
+  });
+
+  final double width;
+  final ValueChanged<double> onWidth;
+  final VoidCallback onRestore;
+  final ValueChanged<double> onSettled;
+  final Widget child;
+
+  @override
+  State<_ResizablePane> createState() => _ResizablePaneState();
+}
+
+class _ResizablePaneState extends State<_ResizablePane> {
+  bool _hot = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MouseRegion(
+          cursor: SystemMouseCursors.resizeColumn,
+          onEnter: (_) => setState(() => _hot = true),
+          onExit: (_) => setState(() => _hot = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // 往左拖 = 变宽。dx 是「指针位移」，所以宽度取反。
+            onHorizontalDragStart: (_) =>
+                setState(() => _dragging = true),
+            onHorizontalDragUpdate: (d) {
+              final next = widget.width - d.delta.dx;
+              widget.onWidth(next);
+            },
+            onHorizontalDragEnd: (_) {
+              setState(() => _dragging = false);
+              widget.onSettled(widget.width);
+            },
+            onDoubleTap: widget.onRestore,
+            child: SizedBox(
+              width: 8,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 90),
+                  width: (_hot || _dragging) ? 2 : 1,
+                  color: (_hot || _dragging)
+                      ? accent.withValues(alpha: 0.55)
+                      : Theme.of(context).dividerColor,
+                ),
+              ),
+            ),
+          ),
+        ),
+        SizedBox(width: widget.width, child: widget.child),
+      ],
     );
   }
 }

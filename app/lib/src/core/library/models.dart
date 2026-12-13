@@ -26,6 +26,9 @@ const List<NavPage> kPages = [
   NavPage('dups', '重复图片', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),
+  // 批量编辑是一条操作页，不是一种视图；放在视图之后、设置之前，
+  // 既在「媒体库」这一栏里找得到，也不会被当成第五种看文件的姿势。
+  NavPage('batchEdit', '批量编辑', Icons.edit_outlined),
   NavPage('settings', '设置', Icons.tune),
 ];
 

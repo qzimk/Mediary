@@ -2,38 +2,42 @@
 
 目标：**每次改完代码，一条命令跑完所有用户行为；发现回归必须挡住提交。**
 
-三条命令：
+四条命令（PowerShell 5.1 与 pwsh 均可；机器没有 pwsh 时钩子自动回退 `powershell.exe`）：
 
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
-| 改完代码立刻自测 | `pwsh -File test\run_all.ps1` | 构建 + 跑全部行为 + 出报告 |
-| 提交前门禁（快速档） | `pwsh -File test\gate.ps1 -Fast` | analyze + 启动 + C8 滚轮/触底加载 + 断言，1–2 分钟；`git commit` 默认跑这一档 |
-| 提交前门禁（全量） | `pwsh -File test\gate.ps1` | 重建 + 全部行为场景，7–10 分钟；合入 `main`、发版前跑 |
-| 装 git 钩子（已生效） | `pwsh -File test\install-git-hook.ps1` | 本仓库已是 git 仓库，钩子已装进 `.githooks/` |
+| 改完代码立刻自测 | `powershell -NoProfile -ExecutionPolicy Bypass -File test\run_all.ps1` | 构建 + 跑全部行为 + 出报告 |
+| **硬性验证（唯一入口）** | `powershell -NoProfile -ExecutionPolicy Bypass -File test\verify.ps1` | 跑门禁 + 检查 HEAD 是否绕过，任何一步不过都非 0 |
+| 提交前门禁（快速档） | `... test\gate.ps1 -Fast` | analyze + 启动 + C8 滚轮/触底加载 + 断言，1–2 分钟；`git commit` 默认跑这一档 |
+| 提交前门禁（全量） | `... test\gate.ps1` | 重建 + 全部行为场景，7–10 分钟；合入 `main`、发版前跑 |
+| 压力测试 | `... test\stress.ps1` | 冷启动 / 拖拽 / 快速滚动 / 预览开关 / 扫描并发，出阈值判定与基线 |
+| 装 git 钩子（已生效） | `... test\install-git-hook.ps1` | 本仓库已是 git 仓库，钩子已装进 `.githooks/` |
 
-报告落在 `test\reports\<时间戳>\`：`report.md`（人看）、`result.json`（机器看）、`*.png`（每个场景一张证据图）。
+报告落在 `test\reports\<时间戳>\`：`report.md`（人看）、`result.json`（机器看）、`*.png`（每个场景一张证据图）；压测报告在 `test\reports\stress-<时间戳>\`。
 
-### 提交即触发（已接 git，不再是「可选」）
+### 提交即触发（硬关卡，已接 git）
 
-本目录 2026-12-06 已 `git init`，`core.hooksPath = .githooks`。两个钩子：
+`core.hooksPath = .githooks`。两个钩子都优先 `pwsh`，没有就回退 `powershell.exe`：
 
 ```sh
 # .githooks/pre-commit —— 默认快速档
-pwsh -NoProfile -File "$(git rev-parse --show-toplevel)/test/gate.ps1" -Fast
+"$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Fast
 # .githooks/post-commit —— 审计，--no-verify 也跳不过
-pwsh -NoProfile -File "$root/test/commit_audit.ps1"
+"$PS_BIN" $PS_ARGS -File "$root/test/commit_audit.ps1"
 ```
 
-所以**「提交」这个动作 = `git commit`**，它必然先跑一遍门禁，退出码非 0 直接拒绝提交。不再依赖人记不记得跑。
+所以**「提交」这个动作 = `git commit`**，它必然先跑一遍门禁，退出码非 0 直接拒绝提交。
 
 - 想让这一次就走全量：`MEDIARY_GATE=full git commit -m "..."`。
-- **不要用 `git commit --no-verify`**（2026-12-07 起按此执行）：需要绕，说明判定口径本身有问题，应当改判定而不是绕。客户端钩子在技术上拦不住 `--no-verify`，所以改用留痕兜底——`post-commit` 必然运行，把这次提交记成 `_gate_audit.log` 里的 `GATED` / `NO-GATE` 两行之一：
-  ```
-  GATED   dfb9a0e  2026-12-07 20:41:12  20261207-203048（PASS-WITH-FLAKY）  触底加载改整段提交...
-  ```
-  `NO-GATE` 不是禁令，是账：这一条提交没有对应的通过报告，事后补跑 `test\gate.ps1` 即可销账。
-- 换机器/重新 clone 后钩子自动跟着仓库走（`.githooks` 在版本库里），只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 就是干这件事的。
-- 入库策略见根目录 `.gitignore`：构建产物 `app/build`、扫描缓存 `service/.cache`、每跑一次就变的 `test/reports`、根目录取证截图 `_*.png`、`_trace.log` 都不入库。
+- **禁止 `git commit --no-verify`**（2026-12-07 起；2026-12-12 起从「留痕」升级为「硬关卡」）：
+  - 留痕：`post-commit` 必然运行，把这次提交记成 `_gate_audit.log` 的 `GATED` / `NO-GATE`；
+  - **禁止继续**：`NO-GATE` 会落 `.gate-bypass`，下一次 `git commit` 被 `gate.ps1` 以退出码 3 直接拒绝，直到补验证通过；
+  - 销账：`powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1 -ClearBypass -Fast`（通过即删除标记）；
+  - 复核：`test\verify.ps1` 会同时检查 `.gate-bypass`、门禁退出码、HEAD 是否 `NO-GATE`（默认只告警历史欠账）；
+  - 严格复核（CI / 提交后）：`test\verify.ps1 -AuditHead`，HEAD 若是 `NO-GATE` 直接失败。
+- 换机器/重新 clone 后只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 会同时写 `pre-commit` 与 `post-commit`。
+- **PowerShell 5.1 兼容**：`.ps1` 必须存成 UTF-8 **带 BOM**，否则 PS5 按 ANSI 解析中文会语法报错（这也是没有 `pwsh` 时旧门禁直接失效的原因）。
+- 入库策略见根目录 `.gitignore`：构建产物 `app/build`、扫描缓存 `service/.cache`、`test/reports`、根目录取证截图 `_*.png`、`_trace.log`、`_gate_audit.log`、`.gate-bypass` 都不入库。
 
 ---
 
@@ -229,3 +233,97 @@ runner 现在的识别与处置：连续 3 个场景截到同一 MD5 → 判定�
 同一轮还查清了三处真实的长帧来源，都是「把重活放在错的地方」：`DateTime(y,m,d)` 在 Windows 上一次约 80µs（17.2 万条按日分桶 = 13.7 秒）；`daysByDate` 在 build 里现算（单帧 5.7 秒）；沉底段 `isMuted` 整段同步跑（4.6 秒，其中计算只占 0.3 秒，其余是每次让出等一帧）。分别改成「按日键去重后只构造 1200 个」「在扫描里顺手分桶」「顺序无关的视图不做沉底」。
 
 **边界必须说清**：分段用的是 `scroll=<px>` 跳转，跳一次只产生个位数帧（`n=4~6`），样本薄，只能证明"跳转后那几帧不贵"；**真实滚轮/拖动的连续手感无法程序化注入**（Impeller 交换链取不到、PostMessage 坐标漂移），仍归 `manual-checklist.md` 人工项。
+
+---
+
+## 七、压力测试（2026-12-12 新增）
+
+目标：在 **19.3 万条**索引的 Release 包上，可重复地压「崩溃 / 掉帧 / 内存 / 纹理解码」，给出硬阈值和可读报告；不替代全量回归，专门回答「大库连续操作会不会炸」。
+
+### 怎么跑
+
+```powershell
+# 默认 quick：冷启动 3 次、4 段拖拽、4 次甩轮、12 轮预览、35s 扫描并发
+powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1
+
+# 重档：冷启动 6 次、8 段拖拽、6 次甩轮、30 轮预览、90s 扫描并发
+powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Profile full
+
+# 只跑某个场景
+powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Only 'S1*'
+```
+
+前置：`app\build\windows\x64\runner\Release\mediary.exe` 存在、8790 服务在跑（脚本会自动尝试拉起）。退出码 0 = PASS / PASS-WITH-FLAKY，1 = 有 FAIL。报告在 `test\reports\stress-<时间戳>\report.md`。
+
+### 场景
+
+| 场景 | 做什么 | 主要指标 |
+| --- | --- | --- |
+| S0 冷启动首屏 | 重启 N 次，每次进 `page=all` + masonry + 滚动 3000 | 启动后存活率、原生崩溃签名 |
+| S1 拖拽滚动条 | 连发 `scrub=8`，每次 = 8 段 × 6 次移动（16ms 间隔，段间 80ms） | SCRUBDRAG maxLag、丢步、FRAMESEG p99 |
+| S2 快速滚动 | `wheelflick=30` 连甩 4 次 + `wheel=50` 逐格泵 | 跟手比例、WHEELBENCH maxLag、FRAMESEG p99 |
+| S3 预览反复开关 | 图片/视频/PDF/音频循环 12 轮，每 3 轮 `step=6` | 崩溃、FRAME p99/build、纹理解码峰值 |
+| S4 扫描并发 | `POST /api/rescan`，扫描期间打 `/api/index?limit=200` + health，同时跳转/甩轮/拖拽 | API p50/p99、5xx、索引总数、进程存活 |
+
+### 阈值（脚本 `$Thresholds` 是唯一口径）
+
+| 指标 | 阈值 |
+| --- | --- |
+| 帧峰值（FRAME 2s 桶的**最差桶**） | ≤ 400 ms 且 build ≤ 120 ms，**硬失败** |
+| 帧 p99（FRAMESEG 的**最差持续段**） | ≤ 40 ms，**硬失败** |
+| jank 比例（所有窗口**全量聚合**） | ≤ 10 %，**硬失败** |
+| 进页/开关预览 p99 | ≤ 400 ms |
+| 拖拽跟手 maxLag / 丢步 | ≤ 120 ms / ≤ 5 % |
+| 甩轮跟手比例 | ≥ 0.85（lag 含 400ms 固定收尾，仅记录） |
+| RSS 峰值 / 同进程漂移 | ≤ 1536 MB / ≤ 25 % |
+| 图片缓存峰值 | ≤ 96 MB |
+| 服务 index p99（扫描中）/ health p99 / 5xx | ≤ 500 ms / ≤ 250 ms / 0 |
+
+**统计口径（这三个数不是一回事）**：
+
+- `frameP99Max` = 所有场景窗口内、每个 2s `FRAME` 桶的 p99 取**最大值**（最差桶，不是平均）；
+- `segP99Max` = 所有 `FRAMESEG` 持续段（排除 `entry/enter`）的 p99 取**最大值**（最差分段）；
+- `jankRatio` = 所有 `FRAME` 桶的 jank 帧数之和 / 总帧数（**全量聚合**，不是最差桶）。
+
+旧逻辑用 `Test-EnvBound` 把「p99 超线但 build/raster 占比低」的样本降级成 FLAKY，所以 1272.2ms、803.4ms、28.4% 同时超线仍判了 PASS-WITH-FLAKY。2026-12-12 已删除该降级：这三项任一超线就是 **FAIL**；FLAKY 只保留给原生崩溃（环境问题，不拦提交但会列出）。
+
+复算同一份数据：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Recalc test\reports\stress-20261212-155719\result.json
+```
+
+### 当前基线（2026-12-12 15:57，quick，192961 条）
+
+按当前硬口径复算结论 **FAIL**（PASS 5 / FAIL 3 / SKIP 1）；原始跑批在旧口径下曾记 PASS-WITH-FLAKY，已作废：
+
+| 复算项 | 原始值 | 阈值 | 结果 |
+| --- | --- | --- | --- |
+| 帧峰值（最差 FRAME 桶） | **1272.2 ms** | ≤ 400 ms | FAIL |
+| 帧 p99（最差 FRAMESEG 段） | **803.4 ms** | ≤ 40 ms | FAIL |
+| jank 比例（全量聚合） | **28.4%**（780/2743） | ≤ 10% | FAIL |
+
+原始数字（同一份数据）：
+
+| 指标 | 基线值 |
+| --- | --- |
+| 冷启动 | 3/3 存活 |
+| 拖拽 | 192 次移动，maxLag **70 ms**，丢步 0.0% |
+| 甩轮 | 最差比例 **1.00**（4 次） |
+| 帧 | 最差 p99 **1272.2 ms**（build 24.8 / raster 27），jank **28.4%**（780/2743） |
+| 预览开关 | p99 69.7 ms，build 33 ms |
+| 内存 | RSS 峰值 **713.6 MB**，同进程漂移 **10.7%**（525→582 MB） |
+| 纹理解码 | 图片缓存峰值 **23.4 MB / 171 张**，峰值 **34 张/秒**，累计 343 张 |
+| 扫描并发 | index p50 76 / p99 **133 ms**，health p99 33 ms，0 错误，167 次请求 |
+| 其它 | SLOWFRAME 46，STALL 3，RASTER>30ms 26，重启 1 |
+
+### 能稳定复现的崩溃
+
+- **同一签名跨场景重复**：`0xC0000005` @ `flutter_windows.dll+0xF8BE3C`。15:51 压测在 S1（拖拽）与 S3（预览开关）各崩 1 次；16:15 / 16:18 两次门禁冷启动又各崩 1 次；12-12 当天该签名累计 **5 次**（15:52:33 / 15:53:00 / 16:15:13 / 16:18:07 / 08:24:19）。
+- **驱动层**：`0xC0000005` @ `nvwgf2umx.dll`（`+0x9FEA34` / `+0x15B44B` / `+0x6122B3`）累计 **3 次**；`0xC0000409` @ `nvwgf2umx.dll+0xED5585` 1 次。
+- 崩溃**不是每次必现**：15:57 压测 0 崩溃，15:51 压测 2 次，16:15 / 16:18 门禁各 1 次。冷启动并不绝对安全（16:18 就崩在启动阶段），拖拽/预览也会触发；同一签名跨场景反复出现，属于 NVIDIA/Impeller 层的间歇性原生崩溃。报告会把「本次压测崩溃」和「历史 minidump 签名」分开列，避免把环境噪声算成产品回归。
+
+### 两个已知探针边界
+
+- `wheel=`（WHEELBENCH）从 `maxScrollExtent` 起步再向下滚，固定总高下 0 位移是预期；脚本会判 **SKIP**，快速滚动看 `wheelflick`。
+- `scrub` 首屏未挂载滚动条时会打「未就绪」；脚本会重试 3 次，不把探针未命中算成产品失败。

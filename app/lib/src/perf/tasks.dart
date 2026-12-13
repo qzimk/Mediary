@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
 /// 应用内任务分级调度。
 ///
@@ -50,6 +50,10 @@ class TaskScheduler {
   /// 只会把「一次冲进去 8 张」摊成「每 40ms 一张」，峰值压力直接砍掉。
   static const Duration bulkGap = Duration(milliseconds: 40);
 
+  /// 已结束记录保留上限：超出后按最旧淘汰。进行中的记录永远不淘汰，
+  /// 即使已结束为 0、进行中超过上限也保留。
+  static const int terminalRecordLimit = 50;
+
   final Map<TaskTier, List<_Job>> _queue = <TaskTier, List<_Job>>{
     TaskTier.focus: <_Job>[],
     TaskTier.interactive: <_Job>[],
@@ -70,6 +74,65 @@ class TaskScheduler {
     TaskTier.visible: 0,
     TaskTier.bulk: 0,
   };
+
+  /* ---------------- 可观察任务记录 ----------------
+     任务面板是「此刻有哪些写入在排队 / 在跑 / 成了 / 败了」的唯一事实源。
+     调度器内部原来只有私有的 `_Job`，外界观察不到；这里在调度层补一份
+     只读记录：入队即建档，开始、终态逐项落上去。
+
+     为什么不做进度条：元数据写入没有可报的中间百分比——要么还没起进程，
+     要么 exiftool 一把写完。所以状态只有确定的四档（queued/running/ok/
+     failed/timeout），记录里**不出现 0.0–1.0 的伪进度字段**；面板只按
+     状态渲染文案，不画进度条。
+
+     记录完成后不从列表里摘掉：面板要能回看「刚才那条为什么失败」，一完成
+     就消失等于把失败原因也丢了。 */
+  final List<TaskRecord> _records = <TaskRecord>[];
+  final Map<String, TaskRecord> _byId = <String, TaskRecord>{};
+  final ValueNotifier<List<TaskRecord>> _tasks = ValueNotifier<List<TaskRecord>>(const []);
+  int _taskSeq = 0;
+
+  /// 面板订阅这个：入队、开始、终态都会刷新。对外只给不可变快照。
+  ValueListenable<List<TaskRecord>> get taskListenable => _tasks;
+
+  /// 当前全部任务的只读快照（含已完成的）。
+  List<TaskRecord> get taskSnapshot => List.unmodifiable(_records);
+
+  void _publishTasks() {
+    _pruneTerminal();
+    _tasks.value = List.unmodifiable(_records);
+  }
+
+  /// 淘汰已结束记录：只保留最近 [terminalRecordLimit] 条，超出按最旧走。
+  /// 以父任务为一组，父淘汰带子项一起走；反过来父保留则子项结构完整。
+  /// 组内任一项还在飞，整组保留，不留下孤儿子项。
+  void _pruneTerminal() {
+    var terminalCount = _records.where((r) => r.isTerminal).length;
+    if (terminalCount <= terminalRecordLimit) return;
+
+    // 顶层记录（父或叶子）；父已不在表里的孤儿记录也自成一组。
+    final roots = _records
+        .where((r) => r.parentId == null || !_byId.containsKey(r.parentId))
+        .toList()
+      ..sort((a, b) {
+        final c = a.enqueuedAt.compareTo(b.enqueuedAt);
+        return c != 0 ? c : a.seq.compareTo(b.seq);
+      });
+
+    for (final root in roots) {
+      if (terminalCount <= terminalRecordLimit) break;
+      final members = root.children.isEmpty
+          ? <TaskRecord>[root]
+          : <TaskRecord>[root, ...root.children];
+      // 整组里有在飞的：整组保留。
+      if (members.any((m) => m.inFlight)) continue;
+      for (final m in members) {
+        if (m.isTerminal) terminalCount--;
+        _records.remove(m);
+        _byId.remove(m.id);
+      }
+    }
+  }
 
   DateTime _interactUntil = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _bulkNextAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -313,7 +376,168 @@ class TaskScheduler {
   bool get suspended => _suspended;
 
   Future<T> run<T>(TaskTier tier, Future<T> Function() body) {
-    final job = _Job(tier, () async => await body());
+    final job = _Job(tier, () async => await body(), null);
+    _enqueueJob(tier, job);
+    return job.done.future.then((Object? v) => v as T);
+  }
+
+  /// 排入一条**可观察**的任务：入队即生成 [TaskRecord]，面板据此渲染。
+  ///
+  /// 与 [run] 的唯一区别是多一份对外可见的记录；档位、并发上限、串行节流
+  /// 完全沿用既有调度策略。调用方拿到 [ObservedTask] 后 await
+  /// [ObservedTask.future]，再把自己那一层的结果（成功 / 失败 / 失败原因）
+  /// 用 [TaskRecord.projectResult] 投影回记录。
+  ///
+  /// [parentId] 非空时这是一条批量父任务下的子项；[itemKey] 是媒体项稳定身份
+  /// （= `MediaItem.id`），面板按它归并同一文件的多次尝试。
+  ObservedTask<T> runObserved<T>(
+    TaskTier tier, {
+    required String label,
+    required String fileName,
+    String? pathTail,
+    String? parentId,
+    String? itemKey,
+    int maxAttempts = 1,
+    required Future<T> Function(TaskRecord record) body,
+  }) {
+    final seq = _taskSeq++;
+    final record = TaskRecord._(
+      id: 'task_$seq',
+      seq: seq,
+      label: label,
+      fileName: fileName,
+      pathTail: pathTail,
+      tier: tier,
+      enqueuedAt: DateTime.now(),
+      parentId: parentId,
+      itemKey: itemKey,
+      maxAttempts: maxAttempts,
+    );
+    _records.add(record);
+    _byId[record.id] = record;
+    if (parentId != null) {
+      _byId[parentId]?.attachChild(record);
+    }
+    final job = _Job(tier, () async => await body(record), record);
+    _enqueueJob(tier, job);
+    _publishTasks();
+    return ObservedTask<T>._(record, job.done.future.then((Object? v) => v as T));
+  }
+
+  /// 登记一条批量父任务记录：父任务只是分组与汇总，不占调度槽位——否则它占着
+  /// bulk 单飞名额，子项会排在父任务后面形成自锁死。子项由 [runObserved] 挂到
+  /// 这个父记录下面，父任务状态由子项汇总。
+  TaskRecord registerParent({
+    required String label,
+    required String fileName,
+    String? pathTail,
+    String? itemKey,
+    int maxAttempts = 1,
+  }) {
+    final seq = _taskSeq++;
+    final record = TaskRecord._(
+      id: 'task_$seq',
+      seq: seq,
+      label: label,
+      fileName: fileName,
+      pathTail: pathTail,
+      tier: TaskTier.bulk,
+      enqueuedAt: DateTime.now(),
+      itemKey: itemKey,
+      maxAttempts: maxAttempts,
+    );
+    record._markRunning();
+    _records.add(record);
+    _byId[record.id] = record;
+    _publishTasks();
+    return record;
+  }
+
+  /// 登记一条被跳过的子项（格式不支持、无改动等）。它不进调度队列、不起进程，
+  /// 但要在父任务计数与面板里可见，所以同样落一份记录。
+  TaskRecord registerSkipped({
+    required String label,
+    required String fileName,
+    String? pathTail,
+    String? parentId,
+    String? itemKey,
+    required String reason,
+  }) {
+    final seq = _taskSeq++;
+    final record = TaskRecord._(
+      id: 'task_$seq',
+      seq: seq,
+      label: label,
+      fileName: fileName,
+      pathTail: pathTail,
+      tier: TaskTier.bulk,
+      enqueuedAt: DateTime.now(),
+      parentId: parentId,
+      itemKey: itemKey,
+    );
+    record.markSkipped(reason);
+    _records.add(record);
+    _byId[record.id] = record;
+    if (parentId != null) _byId[parentId]?.attachChild(record);
+    _publishTasks();
+    return record;
+  }
+
+  /// 面板单条关闭：摘掉这条记录及其全部子项。已在飞的任务不受影响——这里只
+  /// 移除展示记录，不取消调度。
+  void dismissTask(String id) {
+    final target = _byId[id];
+    if (target == null) return;
+    final ids = <String>{id};
+    for (final r in _records) {
+      if (r.parentId == id) ids.add(r.id);
+    }
+    _records.removeWhere((r) => ids.contains(r.id));
+    for (final k in ids) {
+      _byId.remove(k);
+    }
+    _publishTasks();
+  }
+
+  /// 给批量子项补一条失败记录：body 抛错等调度器没正常落到终态的路径，避免
+  /// 面板上留下一条在飞占位。不占调度槽位。
+  TaskRecord recordFailure({
+    required String parentId,
+    required String label,
+    required String fileName,
+    String? pathTail,
+    String? itemKey,
+    required String reason,
+  }) {
+    final seq = _taskSeq++;
+    final record = TaskRecord._(
+      id: 'task_$seq',
+      seq: seq,
+      label: label,
+      fileName: fileName,
+      pathTail: pathTail,
+      tier: TaskTier.bulk,
+      enqueuedAt: DateTime.now(),
+      parentId: parentId,
+      itemKey: itemKey,
+    );
+    record._finish(TaskState.failed, reason);
+    _records.add(record);
+    _byId[record.id] = record;
+    _byId[parentId]?.attachChild(record);
+    _publishTasks();
+    return record;
+  }
+
+  /// 面板整体清空：只摘掉已结束记录；在飞任务不清，其终态会由各自 body
+  /// 重新落记录。
+  void clearTasks() {
+    _records.removeWhere((r) => r.isTerminal);
+    _byId.removeWhere((_, v) => v.isTerminal);
+    _publishTasks();
+  }
+
+  void _enqueueJob(TaskTier tier, _Job job) {
     if (tier == TaskTier.focus) {
       // 后到的那一张插到最前：用户又按了一次「下一张」，前面排队的那张
       // 已经没人要了。焦点档同时只跑一个，所以这里最多挤着两三张。
@@ -323,7 +547,6 @@ class TaskScheduler {
       _queue[tier]!.add(job);
     }
     _pump();
-    return job.done.future.then((Object? v) => v as T);
   }
 
   /// 最高档：用户此刻正盯着的那一个文件。
@@ -379,23 +602,239 @@ class TaskScheduler {
     final tier = job.tier;
     _running[tier] = _running[tier]! + 1;
     _started[tier] = _started[tier]! + 1;
+    final record = job.record;
+    if (record != null) {
+      record._markRunning();
+      _publishTasks();
+    }
     Future<Object?>.sync(job.body).then<void>((Object? v) {
       if (!job.done.isCompleted) job.done.complete(v);
+      // body 正常返回：先落一个成功终态；若调用方随后用 projectResult 把它
+      // 改判成失败（结果级失败，比如 exiftool 返回 ok:false），以那次为准。
+      if (record != null && !record.isTerminal) record._finish(TaskState.ok, null);
     }, onError: (Object e, StackTrace s) {
       if (!job.done.isCompleted) job.done.completeError(e, s);
+      // 超时单独成档：进程级等待超时和普通报错在面板上该说的不是一句话。
+      record?._finish(e is TimeoutException ? TaskState.timeout : TaskState.failed, '$e');
     }).whenComplete(() {
       _running[tier] = _running[tier]! - 1;
       if (tier == TaskTier.focus) focusTick.value++;
+      if (record != null) _publishTasks();
       _pump();
     });
   }
 }
 
 class _Job {
-  _Job(this.tier, this.body);
+  _Job(this.tier, this.body, this.record);
   final TaskTier tier;
   final Future<Object?> Function() body;
+  final TaskRecord? record;
   final Completer<Object?> done = Completer<Object?>();
+}
+
+/// 一条可观察任务的终态。只有确定状态，没有中间百分比。
+enum TaskState {
+  /// 已入队，还没轮到跑。
+  queued,
+
+  /// 正在跑。
+  running,
+
+  /// 上一次尝试超时，正在等待下一次重试（第 k/N 次）。
+  retrying,
+
+  /// 成功结束。
+  ok,
+
+  /// 失败结束，原因原文见 [TaskRecord.error]。
+  failed,
+
+  /// 等待/执行超时结束（不重试或重试用尽后的兜底档）。
+  timeout,
+
+  /// 被跳过：格式不支持、无改动等，不算失败。
+  skipped,
+
+  /// 批量父任务部分失败：既有成功子项，也有失败子项。
+  partial,
+}
+
+/// 面板可直接读取的一条任务记录。
+///
+/// 字段对外只读；状态迁移由调度器与调用方通过内部方法推进。记录在任务
+/// 结束后仍然留在列表里，供面板回看历史终态与失败原因。
+///
+/// 父子结构：批量任务 = 一条父记录 + N 条子项记录；单条写入 = 只有一个子项
+/// 的任务，不另写一套。父任务状态由子项汇总，**父任务绝不允许在有失败子项
+/// 时显示「成功」**。
+class TaskRecord {
+  TaskRecord._({
+    required this.id,
+    required this.seq,
+    required this.label,
+    required this.fileName,
+    this.pathTail,
+    required this.tier,
+    required this.enqueuedAt,
+    this.parentId,
+    this.itemKey,
+    this.maxAttempts = 1,
+  });
+
+  /// 单调自增序号：同毫秒入队时按它兜底排序，保证最旧先淘汰。
+  final int seq;
+
+  /// 调度器内自增，面板拿它做列表键。
+  final String id;
+
+  /// 这次操作是什么，如「写入：标题、拍摄时间」「撤销上次修改」。
+  final String label;
+
+  /// 目标文件名（不含目录）。
+  final String fileName;
+
+  /// 目标文件所在目录的路径尾段；取不到为 null。
+  final String? pathTail;
+
+  final TaskTier tier;
+
+  final DateTime enqueuedAt;
+  DateTime? startedAt;
+  DateTime? finishedAt;
+
+  TaskState state = TaskState.queued;
+
+  /// 失败 / 超时的原因原文。成功终态为 null。
+  String? error;
+
+  /// 父任务记录 id；null 表示这是一条顶层任务（单条写入即顶层单子项）。
+  String? parentId;
+
+  /// 媒体项稳定身份（= `MediaItem.id`），面板按它归并同一文件的多次尝试。
+  final String? itemKey;
+
+  /// 当前是第几次尝试（从 1 起）。重试段面板据此显示「第 k/N 次」。
+  int attempt = 1;
+
+  /// 一共允许几次尝试（1 + 重试次数）。
+  int maxAttempts;
+
+  /// 被跳过的原因；仅 [TaskState.skipped] 时非空。
+  String? skipReason;
+
+  /// 子项记录。父任务汇总态从这里算；空列表表示这是一条叶子任务。
+  final List<TaskRecord> children = <TaskRecord>[];
+  TaskRecord? _parent;
+
+  /// 子项计数（父任务用）。叶子任务这三个值恒为 0。
+  int get okCount => children.where((c) => c.state == TaskState.ok).length;
+  int get failedCount => children
+      .where((c) =>
+          c.state == TaskState.failed ||
+          c.state == TaskState.timeout ||
+          c.state == TaskState.partial)
+      .length;
+  int get skippedCount => children.where((c) => c.state == TaskState.skipped).length;
+
+  bool get isTerminal =>
+      state == TaskState.ok ||
+      state == TaskState.failed ||
+      state == TaskState.timeout ||
+      state == TaskState.skipped ||
+      state == TaskState.partial;
+
+  /// 还没出终态（排队 / 执行 / 重试中）。
+  bool get inFlight =>
+      state == TaskState.queued || state == TaskState.running || state == TaskState.retrying;
+
+  /// 已耗时：已结束取终态时刻；还在跑取当前时刻；还没开始返回 null。
+  Duration? elapsed([DateTime? now]) {
+    final start = startedAt;
+    if (start == null) return null;
+    final end = finishedAt ?? now ?? DateTime.now();
+    final d = end.difference(start);
+    return d < Duration.zero ? Duration.zero : d;
+  }
+
+  void attachChild(TaskRecord child) {
+    children.add(child);
+    child._parent = this;
+    recomputeFromChildren();
+  }
+
+  /// 父任务按子项汇总：有在飞的 → 进行中；全成 → 成功；有成败混杂 → 部分失败；
+  /// 全败（跳过不计入成败）→ 失败。跳过子项不拖累成功态。
+  void recomputeFromChildren() {
+    if (children.isEmpty) return;
+    if (children.any((c) => c.inFlight)) {
+      if (!isTerminal) state = TaskState.running;
+      return;
+    }
+    final failed = failedCount;
+    if (failed == 0) {
+      state = TaskState.ok;
+    } else if (okCount > 0) {
+      state = TaskState.partial;
+    } else {
+      state = TaskState.failed;
+    }
+    finishedAt ??= DateTime.now();
+    _parent?.recomputeFromChildren();
+  }
+
+  void _markRunning() {
+    if (state != TaskState.queued) return;
+    state = TaskState.running;
+    startedAt = DateTime.now();
+  }
+
+  /// 进入重试段：上一次尝试超时，文件仍被本层锁住，重新走一次写入。
+  void markRetrying({required int attempt, required int maxAttempts, String? reason}) {
+    if (isTerminal) return;
+    this.attempt = attempt;
+    this.maxAttempts = maxAttempts;
+    state = TaskState.retrying;
+    error = reason;
+  }
+
+  void markSkipped(String reason) {
+    state = TaskState.skipped;
+    finishedAt = DateTime.now();
+    skipReason = reason;
+    error = reason;
+    _parent?.recomputeFromChildren();
+  }
+
+  void _finish(TaskState s, String? err) {
+    if (isTerminal) return;
+    state = s;
+    finishedAt = DateTime.now();
+    error = err;
+    _parent?.recomputeFromChildren();
+  }
+
+  /// 结果级投影：body 正常返回了，但返回值本身带失败（如 exiftool
+  /// ok:false、快照还原失败）。失败原因必须是原文，不许归一化成空串。
+  /// 调度器先落的「成功」终态在这里允许被改判成失败。
+  void projectResult(bool ok, String? error) {
+    if (ok) {
+      if (!isTerminal) _finish(TaskState.ok, null);
+      return;
+    }
+    final err = error == null || error.isEmpty ? '未知错误' : error;
+    state = TaskState.failed;
+    finishedAt ??= DateTime.now();
+    this.error = err;
+    _parent?.recomputeFromChildren();
+  }
+}
+
+/// [TaskScheduler.runObserved] 的返回：记录供面板渲染，future 供调用方 await。
+class ObservedTask<T> {
+  ObservedTask._(this.record, this.future);
+  final TaskRecord record;
+  final Future<T> future;
 }
 
 /// 一个焦点的租约。

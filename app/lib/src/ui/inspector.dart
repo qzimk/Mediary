@@ -11,6 +11,7 @@ import '../thumbs.dart';
 import 'collections.dart';
 import 'common.dart';
 import 'content_thumb.dart';
+import 'meta_editor.dart';
 
 class InspectorPanel extends StatelessWidget {
   const InspectorPanel({
@@ -323,6 +324,10 @@ class _InspectorBody extends StatelessWidget {
               ),
             ),
 
+          // 元数据放在基本信息之后：读的人先知道这是什么（类型/大小/时间），
+          // 再决定要不要改。放在最上面等于把面板做成一个表单。
+          MetaEditorPanel(key: ValueKey('meta:${item.id}'), lib: lib, item: item),
+
           const SectionLabel('文件能力'),
           Wrap(
             spacing: 5,
@@ -499,7 +504,12 @@ class _InspectorBody extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Mediary 只读取这个文件，不会移动、重命名或修改它。',
+            // 元数据已经可以写了，这句话必须跟着改：说"不会修改"是假话，
+            // 而且会让人不敢用上面那一栏。改写的是文件本身，但只改元数据段，
+            // 像素与内容不动，并且能撤销。
+            'Mediary 不会移动或重命名这个文件。上面「元数据」那一栏会改写文件里的'
+            '标签信息（拍摄时间、标题、关键词等），不改动像素内容，写入前会留一份'
+            '快照，可以撤销。',
             style: Tx.faint.copyWith(height: 1.6),
           ),
         ],
