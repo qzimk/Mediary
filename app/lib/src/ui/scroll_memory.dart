@@ -6,17 +6,23 @@ import 'package:flutter/gestures.dart'
         DragStartBehavior,
         GestureBinding,
         PointerDeviceKind,
-        PointerScrollEvent;
+        PointerDownEvent,
+        PointerMoveEvent,
+        PointerScrollEvent,
+        PointerUpEvent,
+        kPrimaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderBox, ScrollDirection;
 import 'package:flutter/scheduler.dart';
 
 import '../library.dart';
 import '../perf.dart';
+import '../perf/tasks.dart';
 import '../design/tokens.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import '../plat/trace.dart';
+import 'gallery/time_ticks.dart';
 import 'thumb_pace.dart';
 
 /// 回归脚本用的滚动手柄：由当前挂载的 [ScrollMemory] 注册。
@@ -32,6 +38,13 @@ void Function(int count)? debugWheelPump;
 
 /// 回归脚本用的「甩一下滚轮」探针：同一帧内连发 [count] 格。
 void Function(int count)? debugWheelFlick;
+
+/// 回归脚本用的「拖滚动条」探针：模拟 [segments] 段连续短拖。
+///
+/// 连续多次拖拽是这次要保的手感：每段都由一次按下、若干次移动、一次松手
+/// 组成，逐次记录「移动发出 → 这一帧画完」的延迟与视口实际位移。它走的是
+/// 真实命中测试 → 手势识别 → seekSoon 路径，量的不是模拟出来的数字。
+void Function(int segments)? debugScrubDrag;
 
 /// 全站不要系统滚动条：网页里那条灰条既不跟主题走，也不记录位置。
 /// 只保留滚动手势，竖条由 [SlimScrollbar] 自己画。
@@ -104,13 +117,26 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     _controller = ScrollController(initialScrollOffset: _restore);
     _controller.addListener(_onScroll);
     // 回归脚本要能把列表滚到指定位置（注入滚轮事件在 Impeller 下不可靠）。
+    // dy=-1 是哨兵，表示「直接跳到底」，对应命令 `scroll=bottom`。
+    //
+    // 滚到底是典型的「深位置恢复」场景：ViewPort 从 0 一下跳到 maxScrollExtent，
+    // VirtualGrid 的 deferred 卡片瞬间被唤醒，ThumbEngine endScroll + 180ms
+    // 解禁 visible 队列后，上百张卡会在 1 秒内全部 setState —— Impeller 光栅
+    // 线程一次性上传上百张纹理，实测 rasterMax 1000ms+（trace_3.log 22:46:05
+    // 那次就是 seg:S2-bottom 里最坏帧）。这里复用 ThumbPace.slow，把滚到底
+    // 也纳入慢出图窗口，上百张卡分散在 ~4 秒里每 34ms 放 1 张，rasterMax
+    // 降到个位数。
     debugScrollJump = (dy) {
       if (!_controller.hasClients) return;
       final max = _controller.position.maxScrollExtent;
-      _controller.jumpTo(dy.clamp(0.0, max));
+      final isBottom = dy < 0;
+      final target = isBottom ? max : dy.clamp(0.0, max);
+      if (isBottom) ThumbPace.slow(const Duration(milliseconds: 1400));
+      _controller.jumpTo(target);
     };
     debugWheelPump = (count) => unawaited(_wheelPump(count));
     debugWheelFlick = (count) => unawaited(_wheelFlick(count));
+    debugScrubDrag = (segments) => unawaited(_scrubDrag(segments));
   }
 
   @override
@@ -201,7 +227,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
         // 已经没有任何东西可以再长出来了，欠着的位移作废。整库重扫期间
         // （`viewLoading`）不算「没有了」——那一轮回来会带新条目，先挂着。
         if (traceEnabled) {
-          traceLog('DRAIN zero: no more items (pending=${_pendingWheel.round()})');
+          traceLog(
+              'DRAIN zero: no more items (pending=${_pendingWheel.round()})');
         }
         _pendingWheel = 0;
         _draining = false;
@@ -233,8 +260,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       traceLog('WHEELBENCH 未就绪：拿不到区域');
       return;
     }
-    final at = box
-        .localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
+    final at =
+        box.localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
     final revs0 = widget.lib.viewBatchSignal.value;
     final started = DateTime.now();
     // 从「已经贴底」起步：这正是用户觉得滚轮卡住的那一刻。
@@ -278,12 +305,11 @@ class _ScrollMemoryState extends State<ScrollMemory> {
         ' batches=${widget.lib.viewBatchSignal.value - revs0} ms=$elapsed');
   }
 
-  /// 快速连续滚轮（一次「甩」）：同一帧内打入 [count] 格，每格 120px。
+  /// 快速连续滚轮（一次「甩」）：同一帧内打入 [count] 格。
   ///
-  /// 这才是 real world 里滚轮卡住的样子——手一甩，事件在同一帧里连发，
-  /// 而内容是一帧一帧长出来的。判据只有一条：这一甩总共该走多少，实际
-  /// 走了多少；差额就是被 `maxScrollExtent` 夹掉、也就是用户感受到的
-  /// 「滚轮空转」。
+  /// 调用方负责先落到可滚位置；本探针从当前位置起量，不再擅自跳到底部。
+  /// 固定总高下每一甩都应产生 count×120 的实际位移，旧分页的底部增长豁免
+  /// 不再适用于这里。
   Future<void> _wheelFlick(int count) async {
     if (!_controller.hasClients) {
       traceLog('WHEELFLICK 未就绪：没有滚动客户端');
@@ -303,9 +329,10 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       traceLog('WHEELFLICK 未就绪：拿不到区域');
       return;
     }
-    final at = box
-        .localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
-    _controller.jumpTo(_controller.position.maxScrollExtent);
+    final at =
+        box.localToGlobal(Offset(box.size.width * 0.45, box.size.height * 0.5));
+    // 从调用方已经落定的位置起甩。固定总高的新虚拟网格没有“触底补批”，
+    // 不能再偷偷 jumpTo(maxScrollExtent)，否则每次量的都是底部合法夹停。
     await SchedulerBinding.instance.endOfFrame;
     final before = _controller.offset;
     if (traceEnabled) {
@@ -339,10 +366,101 @@ class _ScrollMemoryState extends State<ScrollMemory> {
         ' lag=${DateTime.now().difference(t0).inMilliseconds}ms');
   }
 
+  /// 「连续多次拖拽滚动条」探针（回归脚本用）。
+  ///
+  /// 每段 = 一次按下 + 6 次移动 + 一次松手，段间停 80ms 再抓下一段。
+  /// 判据：每次移动都要把视口推动（`missed` 不做假），且「移动发出 →
+  /// 这一帧画完」的最长延迟（`maxLag`）不能因为后台任务而抬起来。
+  Future<void> _scrubDrag(int segments) async {
+    if (!_controller.hasClients) {
+      traceLog('SCRUBDRAG 未就绪：没有滚动客户端');
+      return;
+    }
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) {
+      traceLog('SCRUBDRAG 未就绪：拿不到区域');
+      return;
+    }
+    final origin = box.localToGlobal(Offset.zero);
+    final x = origin.dx + box.size.width - widget.rightInset - 12;
+    final top = origin.dy + 24;
+    final bottom = origin.dy + box.size.height - widget.bottomInset - 24;
+    if (bottom <= top) {
+      traceLog('SCRUBDRAG 未就绪：滚动条太短');
+      return;
+    }
+    // 从中间起步：上下都留出拖动空间，别一按就贴到端点。
+    _controller.jumpTo(_controller.position.maxScrollExtent * 0.5);
+    await SchedulerBinding.instance.endOfFrame;
+    final decode0 = ThumbEngine.decodeStarts;
+    var maxLag = 0;
+    var worst = -1;
+    var missed = 0;
+    var moves = 0;
+    var totalMove = 0.0;
+    final started = DateTime.now();
+    for (var seg = 0; seg < segments; seg++) {
+      final pointer = seg + 1;
+      final startY = top + (bottom - top) * (seg.isEven ? 0.32 : 0.62);
+      GestureBinding.instance.handlePointerEvent(PointerDownEvent(
+        pointer: pointer,
+        position: Offset(x, startY),
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      ));
+      for (var i = 1; i <= 6; i++) {
+        final before = _controller.offset;
+        final at = Offset(x, startY + i * 18.0);
+        final t0 = DateTime.now();
+        GestureBinding.instance.handlePointerEvent(PointerMoveEvent(
+          pointer: pointer,
+          position: at,
+          delta: const Offset(0, 18),
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        ));
+        final drew = await Future.any<bool>([
+          SchedulerBinding.instance.endOfFrame.then((_) => true),
+          Future<bool>.delayed(const Duration(milliseconds: 600), () => false),
+        ]);
+        final lag = DateTime.now().difference(t0).inMilliseconds;
+        final moved = _controller.offset - before;
+        moves++;
+        totalMove += moved.abs();
+        if (moved.abs() < 1) missed++;
+        if (lag > maxLag) {
+          maxLag = lag;
+          worst = moves;
+        }
+        if (traceEnabled) {
+          traceLog('SCRUBDRAG seg=$seg i=$i lag=$lag drew=$drew'
+              ' moved=${moved.round()}'
+              ' hand=${TaskScheduler.instance.interacting ? 1 : 0}');
+        }
+        if (i < 6) {
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+      }
+      GestureBinding.instance.handlePointerEvent(PointerUpEvent(
+        pointer: pointer,
+        position: Offset(x, startY + 6 * 18.0),
+        kind: PointerDeviceKind.mouse,
+      ));
+      await SchedulerBinding.instance.endOfFrame;
+      // 段间停顿模拟「松手、再抓一次」——连续拖拽正是在这里最容易掉链子。
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    }
+    traceLog('SCRUBDRAG n=$segments moves=$moves maxLag=$maxLag worst=$worst'
+        ' missed=$missed moved=${totalMove.round()}'
+        ' decode=$decode0..${ThumbEngine.decodeStarts}'
+        ' ms=${DateTime.now().difference(started).inMilliseconds}');
+  }
+
   @override
   void dispose() {
     widget.lib.flushScroll();
     if (debugWheelPump != null) debugWheelPump = null;
+    if (debugScrubDrag != null) debugScrubDrag = null;
     _controller.removeListener(_onScroll);
     _controller.dispose();
     super.dispose();
@@ -379,6 +497,9 @@ class _ScrollMemoryState extends State<ScrollMemory> {
                 if (n.direction != ScrollDirection.idle) {
                   _restoring = false;
                   _restored = true;
+                  // 用户真的在滚（滚轮 / 按住内容拖）：后台档、索引构视图、
+                  // 缩略图入场一起让路。程序化 jumpTo 的方向是 idle，不进这里。
+                  TaskScheduler.instance.noteInteraction();
                 }
                 return false;
               },
@@ -389,10 +510,9 @@ class _ScrollMemoryState extends State<ScrollMemory> {
             top: 0,
             bottom: widget.bottomInset,
             right: widget.rightInset + 2,
-            // 12 → 14：滑块最宽 10、右留 3，轨道只有 12 时左边缘会算到 -1，
-            // Stack 默认硬裁，拖动/悬停放大那一刻左边就被切掉一条（用户看到
-            // 的「thumb 左边缺一块」）。加宽 2px 让最宽态也留出 1px 余量。
-            width: 14,
+            // 整个命中区 24px：视觉滑块最大 12px，左右仍有余量。
+            // 加宽的是可点、可拖、可滚轮的区域，不只是把细线画粗。
+            width: 24,
             child: SlimScrollbar(controller: _controller),
           ),
           // 「又载入了一批」的可见回执，浮在列表底部中央。
@@ -501,9 +621,26 @@ class _ScrollMemoryState extends State<ScrollMemory> {
   }
 }
 
+/// 临界阻尼弹簧的解析积分。与显式 Euler 不同，任意正 dt 都不会数值发散。
+/// 返回值仍是「相对目标的位移」和速度，调用方自行加回目标位置。
+({double displacement, double velocity}) criticallyDampedSpringStep({
+  required double displacement,
+  required double velocity,
+  required double omega,
+  required double dt,
+}) {
+  if (dt <= 0) return (displacement: displacement, velocity: velocity);
+  final decay = math.exp(-omega * dt);
+  final coefficient = velocity + omega * displacement;
+  return (
+    displacement: (displacement + coefficient * dt) * decay,
+    velocity: (velocity - coefficient * omega * dt) * decay,
+  );
+}
+
 /// 自绘细滚动条：静止时隐去，滚动或悬停时出现，可拖拽、可点轨道。
 class SlimScrollbar extends StatefulWidget {
-  const SlimScrollbar({super.key, required this.controller, this.minThumb = 8});
+  const SlimScrollbar({super.key, required this.controller, this.minThumb = 16});
   final ScrollController controller;
 
   /// 只是「别小到看不见 / 抓不住」的下限，不是排版参数。
@@ -520,6 +657,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   bool _hover = false;
   bool _dragging = false;
   bool _scrolling = false;
+  double _hoverY = 0;
   Timer? _idle;
 
   /// 指针落点到 thumb 顶端的距离。抓住 thumb 拖动时要保持这个距离不变，
@@ -556,6 +694,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   /// 这次拖动是否已进入「大跨度」降级态（跨过一屏半才置位）。
   /// 微调式的短拖动保持原样：真卡、真缩略图、实时解码。
   bool _scrubArmed = false;
+
+  /// 拖动滚动条时的交互宽限：每次指针移动都把窗口推到 150ms 之后。
+  ///
+  /// 鼠标拖动的移动事件间隔通常 8–50ms（125Hz 鼠标 8ms、蓝牙鼠标 40ms 上下），
+  /// 150ms 相当于连丢两三个事件仍然整段覆盖；而 400ms 会让松手后的
+  /// 「手还在动」拖得太长，真卡与冷解码白白晚回来 0.4 秒。
+  /// 停下超过 150ms 本就到了滞留揭示（260ms）的节奏里，那时候开活不冤。
+  static const Duration _dragGrace = Duration(milliseconds: 150);
 
   /// 拖动中静止多久算「滞留」：用户停下来，说明他想看清这一段。
   static const Duration _holdAfter = Duration(milliseconds: 260);
@@ -631,17 +777,27 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   }
 
   void _onTick(Duration elapsed) {
-    var dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
+    final dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
     _lastElapsed = elapsed;
     if (dt <= 0) return;
-    if (dt > 1 / 30) dt = 1 / 30; // 掉帧时钳制，避免弹簧数值炸开
-    // 临界阻尼：a = -2ωv - ω²(x - target)，无超调、带收尾惯性。
-    final aT = -2 * _omega * _vTop - _omega * _omega * (_rTop - _tTop);
-    final aH = -2 * _omega * _vH - _omega * _omega * (_rH - _tH);
-    _vTop += aT * dt;
-    _vH += aH * dt;
-    _rTop += _vTop * dt;
-    _rH += _vH * dt;
+    // 用解析解跨过整段真实 dt。旧显式 Euler 在 ω=40、dt=1/30 时会发散，
+    // 侧栏重排后的长帧曾把 thumb top 放大到 1e13 并连续空转数秒。
+    final top = criticallyDampedSpringStep(
+      displacement: _rTop - _tTop,
+      velocity: _vTop,
+      omega: _omega,
+      dt: dt,
+    );
+    final height = criticallyDampedSpringStep(
+      displacement: _rH - _tH,
+      velocity: _vH,
+      omega: _omega,
+      dt: dt,
+    );
+    _rTop = _tTop + top.displacement;
+    _vTop = top.velocity;
+    _rH = _tH + height.displacement;
+    _vH = height.velocity;
     final settled = (_rTop - _tTop).abs() < 0.1 &&
         (_rH - _tH).abs() < 0.1 &&
         _vTop.abs() < 1 &&
@@ -686,7 +842,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
     // scrub 是静态开关，漏关会让缩略图与卡片永远停在拖动态，这里必须补一刀。
     if (_scrubArmed) {
       _scrubArmed = false;
-      ThumbEngine.endScrub();
+      ThumbEngine.endScrub(force: true);
     }
     super.dispose();
   }
@@ -718,7 +874,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       if (!mounted || !_dragging || !_scrubArmed) return;
       _scrubArmed = false;
       _revealY = _lastPointerY;
-      ThumbEngine.endScrub();
+      ThumbEngine.endScrub(force: true);
     });
   }
 
@@ -740,7 +896,8 @@ class _SlimScrollbarState extends State<SlimScrollbar>
     });
     if (_scrubArmed) {
       _scrubArmed = false;
-      ThumbEngine.endScrub();
+      // 松手后不立刻挂回真卡：连续拖拽的间隙里，下一次拖动优先。
+      ThumbEngine.endScrubSoon();
     }
     if (mounted) setState(() => _dragging = false);
   }
@@ -776,6 +933,8 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         _syncGeom(top, thumbH, _dragging);
         final rTop = _rTop;
         final rH = _rH;
+        // 横线粗细：拖动 4px、悬停 3px、静默 2px。
+        final lineH = _dragging ? 4.0 : (_hover ? 3.0 : 2.0);
 
         /// 立即落地。只给「按下轨道」这一下用：那一下必须即时响应。
         void seekNow(double pixels) {
@@ -818,7 +977,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
 
         return MouseRegion(
           cursor: SystemMouseCursors.basic,
-          onEnter: (_) => setState(() => _hover = true),
+          onEnter: (d) => setState(() {
+            _hover = true;
+            _hoverY = d.localPosition.dy;
+          }),
+          onHover: (d) {
+            if (galleryTimeTicks.value.isEmpty) return;
+            setState(() => _hoverY = d.localPosition.dy);
+          },
           onExit: (_) => setState(() => _hover = false),
           // 滚动条自己也要吃滚轮。
           //
@@ -840,6 +1006,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
               dragStartBehavior: DragStartBehavior.down,
               onVerticalDragStart: (d) {
                 setState(() => _dragging = true);
+                // 手按在滚动条上的每一段都算交互：后台档、索引构视图、
+                // 缩略图入场一起让路，直到松手后一小段。
+                TaskScheduler.instance.noteInteraction(grace: _dragGrace);
                 // 重置本轮的诊断计数与降级状态（轨道命中分支可能马上把它置位）。
                 _scrubMoves = 0;
                 _scrubJumps = 0;
@@ -863,7 +1032,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                   // 「按在远处轨道」这一下本身就是一次大跨度跳转，先降级再落地，
                   // 免得第一帧就撞上整屏卡片的构建开销。
                   if ((_dragStartPixels - pos.pixels).abs() >
-                      pos.viewportDimension * 1.5) {
+                      pos.viewportDimension * 0.5) {
                     _scrubArmed = true;
                     ThumbEngine.beginScrub();
                   }
@@ -890,6 +1059,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
               onVerticalDragUpdate: (d) {
                 _scrubMoves++;
                 _lastPointerY = d.localPosition.dy;
+                TaskScheduler.instance.noteInteraction(grace: _dragGrace);
                 final dy = d.localPosition.dy - _dragStartY;
                 final wanted = _dragStartPixels + dy * _scale;
                 _dragTarget =
@@ -897,10 +1067,15 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                 // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
                 final reopened = _revealY == null ||
                     (d.localPosition.dy - _revealY!).abs() > 120;
+                // 只要真的在拖（超过 24px）就退成轻量卡：
+                //
+                // 以前要跨过一屏半才降级，于是「拖一下、松、再拖」的每一段
+                // 都在用真卡建整屏——拖动帧里塞进几十次卡片构建，手就追不上。
+                // 轻量卡画的是缓存里已有的图，视觉上几乎不变；停下 260ms 由
+                // _armHold 把真卡揭示回来。
                 if (!_scrubArmed &&
                     reopened &&
-                    (_dragTarget - _dragStartPixels).abs() >
-                        pos.viewportDimension * 1.5) {
+                    (_dragTarget - _dragStartPixels).abs() > 24) {
                   _scrubArmed = true;
                   _revealY = null;
                   // 整段拖动按一次「滚动」处理：期间不冷解码、不唤醒卡片、
@@ -920,19 +1095,132 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                 // 不裁剪：滑块的圆角抗锯齿在轨道边缘那 1px 上会被硬裁成直边。
                 clipBehavior: Clip.none,
                 children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<List<ScrollTimeTick>>(
+                        valueListenable: galleryTimeTicks,
+                        builder: (context, ticks, _) {
+                          if (ticks.isEmpty || !_awake) {
+                            return const SizedBox.shrink();
+                          }
+                          final annotations = <Widget>[];
+                          var lastYearY = -1000.0;
+                          for (final tick in ticks) {
+                            if (!tick.major) continue;
+                            final contentOffset =
+                                tick.frac * galleryTimeContentExtent;
+                            final tickProgress = pos.maxScrollExtent <= 0
+                                ? 0.0
+                                : (contentOffset / pos.maxScrollExtent)
+                                    .clamp(0.0, 1.0);
+                            final y = travel * tickProgress + rH / 2;
+                            if (y - lastYearY < 64) continue;
+                            lastYearY = y;
+                            annotations.add(Positioned(
+                              top: y - 1,
+                              right: 12,
+                              width: 4,
+                              height: 2,
+                              child: const DecoratedBox(
+                                decoration:
+                                    BoxDecoration(color: Color(0x59FFFFFF)),
+                              ),
+                            ));
+                            annotations.add(Positioned(
+                              top: (y - 8)
+                                  .clamp(0.0, math.max(0.0, trackH - 16)),
+                              right: 32,
+                              child: Text(
+                                tick.label.split('年').first,
+                                style: Tx.faint.copyWith(
+                                  fontSize: 10,
+                                  color: Pal.text3,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures()
+                                  ],
+                                ),
+                              ),
+                            ));
+                          }
+                          final previewPixels = _dragging
+                              ? _dragTarget
+                              : _hover
+                                  ? (((_hoverY - rH / 2) / travel)
+                                          .clamp(0.0, 1.0)) *
+                                      pos.maxScrollExtent
+                                  : pos.pixels;
+                          final label = galleryTimeLabelAt(previewPixels);
+                          if (label.isNotEmpty) {
+                            final bubbleY = (_dragging ? rTop : _hoverY) - 16;
+                            annotations.add(Positioned(
+                              right: 28,
+                              top: bubbleY.clamp(
+                                  0.0, math.max(0.0, trackH - 32)),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xF2171C23),
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.control),
+                                  border: Border.all(color: Pal.accentLine),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x66000000),
+                                      blurRadius: 12,
+                                      offset: Offset(0, 4),
+                                    )
+                                  ],
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 7),
+                                  child: Text(
+                                    label,
+                                    style: Tx.body2.copyWith(
+                                      color: Pal.text,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ));
+                          }
+                          return Stack(
+                              clipBehavior: Clip.none, children: annotations);
+                        },
+                      ),
+                    ),
+                  ),
+                  // 高亮横线：滑块画成一条水平亮线，不做竖条。
+                  //
+                  // 纵向滚动的滑块用横线表达，沿用 Windows「照片」那条时间轴
+                  // 的语言：线在轨道上的高度 = 位置，线的亮度 = 是否可交互。
+                  // 静默时是一条淡横线，悬停变亮变粗，拖动时满亮度并带一点
+                  // 上下辉光。命中区仍是整条 24px 轨道，细线也抓得住。
                   Positioned(
-                    top: rTop,
-                    // 只改宽度、不改 right：宽度以右边缘为锚向内长，
-                    // 悬停态才不会整体左移 2px 造成视觉抖动。
+                    left: 3,
                     right: 3,
-                    width: _dragging ? 10 : (_hover ? 9 : 6),
-                    height: rH,
+                    top: rTop + rH / 2 - lineH / 2,
+                    height: lineH,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: _awake
-                            ? const Color(0x99FFFFFF)
-                            : const Color(0x2EFFFFFF),
-                        borderRadius: BorderRadius.circular(Radii.control),
+                        color: _dragging
+                            ? const Color(0xFFFFFFFF)
+                            : _hover
+                                ? const Color(0xD9FFFFFF)
+                                : _awake
+                                    ? const Color(0x8CFFFFFF)
+                                    : const Color(0x59FFFFFF),
+                        borderRadius: BorderRadius.circular(lineH / 2),
+                        boxShadow: _dragging || _hover
+                            ? const [
+                                BoxShadow(
+                                  color: Color(0x59FFFFFF),
+                                  blurRadius: 10,
+                                  spreadRadius: 1,
+                                ),
+                              ]
+                            : null,
                       ),
                     ),
                   ),
@@ -1006,7 +1294,10 @@ class _BatchNoticeState extends State<BatchNotice> {
             borderRadius: BorderRadius.circular(Radii.pill),
             border: Border.all(color: const Color(0x33FFFFFF)),
             boxShadow: const [
-              BoxShadow(color: Color(0x88000000), blurRadius: 18, offset: Offset(0, 6)),
+              BoxShadow(
+                  color: Color(0x88000000),
+                  blurRadius: 18,
+                  offset: Offset(0, 6)),
             ],
           ),
           child: Padding(
@@ -1069,7 +1360,8 @@ class ScrollBusyStrip extends StatelessWidget {
         widthFactor: progress.clamp(0.02, 1.0),
         child: DecoratedBox(
             decoration: BoxDecoration(
-                color: Pal.accent, borderRadius: BorderRadius.circular(Radii.dot))),
+                color: Pal.accent,
+                borderRadius: BorderRadius.circular(Radii.dot))),
       ),
     );
   }

@@ -24,8 +24,11 @@ import 'src/plat/trace.dart';
 import 'src/ui/common.dart';
 import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
+import 'src/ui/batch_meta.dart';
 import 'src/ui/preview.dart';
+import 'src/ui/resizable_pane.dart';
 import 'src/ui/scroll_memory.dart';
+import 'src/ui/task_panel.dart';
 import 'src/ui/thumb_pace.dart';
 
 part 'src/app/shell.dart';
@@ -250,9 +253,20 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           final n = int.tryParse(line.substring(11).trim()) ?? 24;
           traceLog('DBG wheelflick n=$n ready=${debugWheelFlick != null}');
           debugWheelFlick?.call(n);
+        } else if (line.startsWith('scrub=')) {
+          // 连续多次拖拽滚动条：每段一次按下 + 若干次移动 + 松手，
+          // 逐次记录跟手延迟。用来验「拖动永远排在后台任务前面」。
+          final n = int.tryParse(line.substring(6).trim()) ?? 3;
+          traceLog('DBG scrub n=$n ready=${debugScrubDrag != null}');
+          debugScrubDrag?.call(n);
         } else if (line.startsWith('scroll=')) {
-          final dy = double.tryParse(line.substring(7).trim());
-          if (dy != null) debugScrollJump?.call(dy);
+          final suffix = line.substring(7).trim();
+          final dy = double.tryParse(suffix);
+          if (dy != null) {
+            debugScrollJump?.call(dy);
+          } else if (suffix == 'bottom') {
+            debugScrollJump?.call(-1); // 哨兵：scroll_memory 里转成 maxScrollExtent
+          }
         } else if (line.startsWith('search=')) {
           lib.setQuery(line.substring(7));
         } else if (line.startsWith('select=')) {

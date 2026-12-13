@@ -1,4 +1,4 @@
-# Mediary 全量回归 runner
+﻿# Mediary 全量回归 runner
 #
 #   用法：pwsh -File test\run_all.ps1 [-SkipBuild] [-Only <场景名通配>] [-KeepApp]
 #
@@ -332,10 +332,25 @@ function Test-ScenarioError {
 }
 
 # ---------------------------------------------------------------- 1. 静态检查
+# PS5 下 $ErrorActionPreference='Stop' 会把原生命令的 stderr 当成终止错误；
+# flutter analyze/test/build 即便只有 info 也会非 0 退出并写 stderr，必须降级捕获。
+function Invoke-Native([scriptblock]$Block) {
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  $code = 0
+  try {
+    $out = & $Block 2>&1
+    $code = $LASTEXITCODE
+  }
+  finally { $ErrorActionPreference = $old }
+  return [pscustomobject]@{ Output = @($out); Code = $code }
+}
+
 Write-Host "`n=== 1/5 analyze ===" -ForegroundColor Cyan
 if (Test-Path -LiteralPath $flutter) {
   Push-Location $app
-  $analyzeOut = & $flutter analyze --no-pub 2>&1
+  $r = Invoke-Native { & $flutter analyze --no-pub }
+  $analyzeOut = $r.Output
   Pop-Location
   $errors = @($analyzeOut | Where-Object { $_ -match '^\s*error\s+-' })
   if ($errors.Count -gt 0) {
@@ -353,8 +368,9 @@ else {
 Write-Host "`n=== 2/5 flutter test ===" -ForegroundColor Cyan
 if ((-not $SkipBuild) -and (Test-Path -LiteralPath (Join-Path $app 'test'))) {
   Push-Location $app
-  $testOut = & $flutter test --no-pub 2>&1
-  $testCode = $LASTEXITCODE
+  $r = Invoke-Native { & $flutter test --no-pub }
+  $testOut = $r.Output
+  $testCode = $r.Code
   Pop-Location
   if ($testCode -eq 0) {
     Add-Result -Name 'unit-tests' -Status 'PASS' -Detail (($testOut | Select-Object -Last 1) -join '')
@@ -371,8 +387,9 @@ if ($SkipBuild) {
 }
 else {
   Push-Location $app
-  $buildOut = & $flutter build windows --release --no-pub 2>&1
-  $buildCode = $LASTEXITCODE
+  $r = Invoke-Native { & $flutter build windows --release --no-pub }
+  $buildOut = $r.Output
+  $buildCode = $r.Code
   Pop-Location
   if ($buildCode -eq 0) {
     Add-Result -Name 'build' -Status 'PASS' -Detail (($buildOut | Select-Object -Last 1) -join '')
