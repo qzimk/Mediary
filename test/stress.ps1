@@ -712,6 +712,45 @@ function Invoke-S2Wheel {
     Sample-Mem 'S2'
   }
 
+  # 滚到底：压「全量条目一次性进视图 + 底部分批加载 + 缩略图扎堆解码」的极端路径。
+  #
+  # 平时 wheelflick 只甩 FlickTicks 格（quick=30 → 3600px），maxScrollExtent 可达
+  # 20 万+ 条（≈ 230000px），走不到 2%。滚到底才会：
+  #   · buildMax 顶满（几千张卡同帧构建）
+  #   · _scheduleCommit 分批加载连发多次（每批触发 GEOINPUT 与 THUMB decode）
+  #   · 底部 wheelflick 完全顶到 max，被吞的滚轮事件触发 _drainWheel 补位移
+  Write-Host "  [S2] 滚到底极端场景" -ForegroundColor DarkCyan
+  Send-Cmd 'stat=seg:S2-bottom' 300
+  Send-Cmd 'scroll=bottom' 2500
+  # 等分批加载与首批缩略图解码落地，避免把「还在加载」算进交互帧里。
+  Start-Sleep -Milliseconds 2500
+  for ($r = 0; $r -lt [Math]::Min([int]$cfg.WheelRounds, 2); $r++) {
+    if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+    $done = $false
+    for ($try = 0; $try -lt 3 -and -not $done; $try++) {
+      Write-CmdLine ("wheelflick={0}" -f $flickTicks)
+      $hit = Wait-Trace ("(WHEELFLICK n={0} moved=|WHEELFLICK 未就绪)" -f $flickTicks) 20
+      if ($null -eq $hit) { continue }
+      $summary = @($hit | Where-Object { $_ -match ("WHEELFLICK n={0} moved=" -f $flickTicks) })
+      if ($summary.Count -eq 0) { Start-Sleep -Milliseconds 1200; continue }
+      foreach ($ln in $summary) {
+        if ($ln -match 'WHEELFLICK n=(\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+) lag=(\d+)ms') {
+          if (-not $script:reproMode) {
+            $script:flickRows += [pscustomobject]@{
+              n = [int]$Matches[1]; moved = [double]$Matches[2]; want = [double]$Matches[3]
+              ratio = [double]$Matches[4]; lag = [int]$Matches[5]
+            }
+          }
+        }
+      }
+      $done = $true
+      Start-Sleep -Milliseconds 200
+    }
+    Sample-Mem 'S2-bottom'
+  }
+  Send-Cmd 'stat=seg:S2-bottom-end' 300
+  Send-Cmd 'scroll=0' 500
+
   # 逐格滚轮泵：模拟用户快速连续滚动，量每格等待与丢步。
   for ($r = 0; $r -lt 2; $r++) {
     if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
