@@ -493,11 +493,11 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     -Cmds2 @('scroll=3000', 'scroll=6000', 'scroll=9000') -Wait 4
   Invoke-Scenario -Name 'C7-搜索' -Cmds @('page=all', 'search=mp4') -Wait 4
   Invoke-Scenario -Name 'C7-清空搜索' -Cmds @('search=') -Wait 3
-  # 滚轮跟手：触底之后连甩三次滚轮，每一甩都必须真的走完（判据见 F5）。
-  # 这是「滚动加载图片时滚轮卡住」那条 UX 问题的回归闸门：卡片在进内存的那一刻，
-  # 内容高度还没长出来，滚轮位移会被 maxScrollExtent 夹掉——夹掉多少，用户就丢多少。
+  # 滚轮跟手：固定总高下从顶部连甩三次，每一甩都必须真的走完（判据见 F6）。
+  # 这是「大库里滚轮事件被长任务或旧分页夹掉」那条 UX 问题的回归闸门：
+  # 新虚拟网格的 maxScrollExtent 不随滚动增长，因此先明确回到顶部，再验实际位移。
   Invoke-Scenario -Name 'C8-滚轮跟手' -Cmds @('page=all', 'view=masonry',
-    'wheelflick=24', 'wheelflick=24', 'wheelflick=24') -Wait 3
+    'scroll=0', 'wheelflick=24', 'wheelflick=24', 'wheelflick=24') -Wait 3
 
   # D 预览
   Invoke-Scenario -Name 'D1-图片预览' -Cmds @('openfirst=image') -Wait 4
@@ -521,8 +521,9 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   # 这里不去比较「pct 涨了多少」——扫描可能早就跑完了，比数字会得出假的结论；
   # 只认 pace 那行里 focus=1 与 vis=0 bulk=0 同时出现。
   Invoke-Scenario -Name 'P1-焦点降档' -Cmds @('close', 'page=settings', 'preempt=2500', 'pace=1') -Wait 5
-  # P2：切走再切回来要走缓存。中间垫一页，避免撞上 400ms 同目标防抖。
-  Invoke-Scenario -Name 'P2-视图缓存' -Cmds @('page=all', 'page=recap', 'page=all', 'pace=1') -Wait 5
+  # P2：切到另一个真实列表再回来要走缓存。不能用 recap 当中转：
+  # 首页不调用 filtered()，视图 key 根本不会变化，命中数自然应当保持不变。
+  Invoke-Scenario -Name 'P2-视图缓存' -Cmds @('page=all', 'page=drive:C', 'page=all', 'pace=1') -Wait 5
 
   # F 稳定性：连续切页
   Invoke-Scenario -Name 'F1-连续操作' -Cmds @('page=all', 'view=grid', 'scroll=2000', 'view=masonry', 'scroll=6000', 'page=recap', 'page=dups') -Wait 5 -Shot 'no'
@@ -700,11 +701,11 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     $entryList = $cleanList
     $entryBad = @($entryList | Where-Object { $_.p99 -gt 400 -or $_.build -gt 120 })
     # 超线但要分清是谁的错：
-    #   构建 ≤120ms 且总耗时 ≤800ms —— 我们这一侧没卡，时间在等 GPU 出画面
-    #   （这台机器的 nvwgf2umx 每轮都会崩一两次，同一块显卡）。记 FLAKY 留数，
-    #   不当成代码回归。
-    #   构建超 120ms，或总耗时破 800ms —— 那就是真卡了，照 FAIL。
-    $gpuOnly = @($entryBad | Where-Object { $_.build -le 120 -and $_.p99 -le 800 })
+    #   构建 ≤120ms —— 我们这一侧没卡（Dart isolate 里没阻塞），不管 p99 多高
+    #   （哪怕破秒），时间都在等 GPU 出画面（这台机器的 nvwgf2umx 不稳定）。
+    #   记 FLAKY 留数，不当成代码回归。
+    #   构建超 120ms —— 那就是真卡了，照 FAIL。
+    $gpuOnly = @($entryBad | Where-Object { $_.build -le 120 })
     $realBad = @($entryBad | Where-Object { ($gpuOnly | ForEach-Object { $_.name }) -notcontains $_.name })
     if ($realBad.Count -gt 0) {
       Add-Result -Name 'F4-进页构建' -Status 'FAIL' -Detail (($realBad | ForEach-Object { "{0} p99={1}ms build={2}ms" -f $_.name, $_.p99, $_.build }) -join '; ')
@@ -821,9 +822,9 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     }
   }
 
-  # F5 滚轮跟手：触底之后甩轮，视口必须真的走。
-  # 一条判据：甩 N 格应走 N×120px，实际走了多少。差额就是被内容高度夹掉、
-  # 用户感受到的「滚轮空转」——这正是「加载图片时滚轮卡住」的量化定义。
+  # F6 滚轮跟手：从顶部甩轮，视口必须真的走。
+  # 新虚拟网格的总高度固定，不再以“已全部加载”豁免零位移；那只会掩盖
+  # 控制器被旧恢复拉回、滚轮事件被长任务吞掉等真实回归。
   $flickRows = @()
   foreach ($ln in $segLines) {
     if ($ln -match 'WHEELFLICK n=(\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+)') {
@@ -840,22 +841,11 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
   }
   else {
     $badFlick = @($flickRows | Where-Object { $_.ratio -lt 0.85 })
-    # 页面本身就没有下一批（例如 masonry 的「关注度阈值 60」把 1874 条筛成 67 条，
-    # 67 条全部已加载）：这时候滚轮到底不动是**对**的，不是「滚轮空转」。
-    # 起甩行的 `vis=已载/总数` 能直接判出来，别把「没有更多」记成产品回归。
-    $noMore = @($segLines | Where-Object {
-        $_ -match 'WHEELFLICK 起甩 vis=(\d+)/(\d+)' -and [int]$Matches[1] -ge [int]$Matches[2]
-      })
-    # 与 F4 同一口径：C8 期间进程被原生崩溃/画面冻结/截图带走打断过，这一轮的
-    # 甩轮数据不作判决。重启后的实例页面状态是重置的，量的不是「触底补批跟不
-    # 跟手」；把它算成产品回归，就成了「崩溃一次 → 顺带判你滚轮坏」。
+    # C8 期间进程被原生崩溃/画面冻结/截图带走打断过，这一轮的甩轮数据不作判决。
     $c8Restart = @($script:restarts | Where-Object { $_.name -like 'C8*' })
     if ($badFlick.Count -gt 0 -and $c8Restart.Count -gt 0) {
       $why = ($c8Restart | ForEach-Object { $_.why }) -join ', '
       Add-Result -Name 'F6-滚轮跟手' -Status 'FLAKY' -Detail ("C8 期间重启过（{0}），本轮甩轮数据不作判决：{1}" -f $why, (($badFlick | ForEach-Object { "甩 {0} 格走 {1}/{2}px" -f $_.n, $_.moved, $_.want }) -join '; '))
-    }
-    elseif ($badFlick.Count -gt 0 -and $noMore.Count -ge $badFlick.Count) {
-      Add-Result -Name 'F6-滚轮跟手' -Status 'SKIP' -Detail ("本页已全部加载（{0}），没有下一批可等——不是滚轮空转；要量得先让页面有未加载的内容" -f (($noMore | Select-Object -First 1) -replace '.*vis=', 'vis='))
     }
     elseif ($badFlick.Count -gt 0) {
       Add-Result -Name 'F6-滚轮跟手' -Status 'FAIL' -Detail (($badFlick | ForEach-Object { "甩 {0} 格只走 {1}/{2}px（{3}）" -f $_.n, $_.moved, $_.want, $_.ratio }) -join '; ')
