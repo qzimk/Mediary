@@ -131,7 +131,7 @@ class Sidebar extends StatelessWidget {
                   child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
                 )
               else
-                for (final d in lib.drives)
+                for (final d in lib.drives) ...[
                   _NavItem(
                     icon: Icons.storage_rounded,
                     label: '${d.letter} 盘',
@@ -140,6 +140,15 @@ class Sidebar extends StatelessWidget {
                     active: lib.page == 'drive:${d.letter}',
                     onTap: () => lib.setPage('drive:${d.letter}'),
                   ),
+                  for (final dir in lib.realTopFoldersOfDrive(d.letter))
+                    _NavItem(
+                      icon: Icons.folder_outlined,
+                      label: dir.path.replaceAll('\\', '/').split('/').last,
+                      indent: Insets.x3l,
+                      active: lib.page == 'path:${dir.path}',
+                      onTap: () => lib.setPage('path:${dir.path}'),
+                    ),
+                ],
               _sectionHeader('文件夹',
                   indent: Insets.x3l,
                   trailing: SoftIconButton(
