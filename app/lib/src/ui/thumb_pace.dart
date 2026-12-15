@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/scheduler.dart';
 
+import '../perf/tasks.dart';
+import '../thumbs.dart';
+
 /// 缩略图「入场」节流。
 ///
 /// 为什么要它：停止滚动 180ms 后，引擎会统一唤醒屏上所有占位卡去要图。
@@ -40,6 +43,9 @@ class ThumbPace {
   static int _quota = maxPerFrame;
   static final List<void Function()> _queue = <void Function()>[];
   static bool _armed = false;
+
+  /// 手还在动时的等待定时器：先压住队列，交互窗口过去再放行。
+  static Timer? _holdTimer;
 
   static double _emaMs = 0;
   static bool _watching = false;
@@ -89,6 +95,14 @@ class ThumbPace {
     }
   }
 
+  /// 手是否还在滚动/拖动。
+  ///
+  /// 不只看交互宽限：滚动条拖动的「降级态」（`scrubbing`）从按下一直持续到
+  /// 冷却结束，比逐次指针事件更可靠。宽限调短后哪怕两次移动之间隔得久一点，
+  /// 只要还在拖，入场就一张都不放。
+  static bool get _handBusy =>
+      TaskScheduler.instance.interacting || ThumbEngine.scrubbing;
+
   /// 排队执行 [f]；本帧还有额度就立刻执行。
   static void schedule(void Function() f) {
     _watch();
@@ -114,6 +128,11 @@ class ThumbPace {
     Timer(const Duration(milliseconds: slowGapMs), () {
       _slowArmed = false;
       if (_queue.isEmpty) return;
+      // 手在动：慢速档也不放行，等交互窗口过去再说。
+      if (_handBusy) {
+        _holdUntilQuiet();
+        return;
+      }
       final f = _queue.removeAt(0);
       try {
         f();
@@ -124,11 +143,34 @@ class ThumbPace {
     });
   }
 
+  /// 交互期把队列按住，交互结束后再按帧配额放行。
+  ///
+  /// 已经解好的图只差一次 `setState` 和一次纹理上传；一次放几十张出去，
+  /// 光栅线程会在拖动帧里上传纹理——用户看到的就是「拖到一半顿一下」。
+  /// 这里不丢弃，只是把「入场」推迟到用户松手之后。
+  static void _holdUntilQuiet() {
+    _holdTimer?.cancel();
+    _holdTimer = Timer(const Duration(milliseconds: 90), () {
+      _holdTimer = null;
+      if (_queue.isEmpty) return;
+      if (_handBusy) {
+        _holdUntilQuiet();
+        return;
+      }
+      _arm();
+    });
+  }
+
   static void _arm() {
     if (_armed) return;
     _armed = true;
     SchedulerBinding.instance.addPostFrameCallback((_) {
       _armed = false;
+      // 用户正拖着滚动条 / 滚轮还在滚：这一帧一张都不放。
+      if (_handBusy) {
+        _holdUntilQuiet();
+        return;
+      }
       // 每帧重新按最新 EMA 取配额：上一帧贵了，这一帧就少放几张。
       _budget = _quota;
       while (_budget > 0 && _queue.isNotEmpty) {
@@ -147,6 +189,8 @@ class ThumbPace {
 
   /// 视口整体换掉（切视图、换目录）时清空，避免旧卡片的回调拖住新卡片。
   static void reset() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
     _queue.clear();
     _budget = _quota;
   }
