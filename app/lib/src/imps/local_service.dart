@@ -18,7 +18,18 @@ class LocalService {
   LocalService._();
 
   static const String tag = 'mediary-local-scan';
-  static const List<int> ports = [8790, 8791, 8792, 8793, 8794, 8795, 8796, 8797, 8798, 8799];
+  static const List<int> ports = [
+    8790,
+    8791,
+    8792,
+    8793,
+    8794,
+    8795,
+    8796,
+    8797,
+    8798,
+    8799
+  ];
 
   static String? _base;
   static String? _platform;
@@ -36,9 +47,11 @@ class LocalService {
     for (final port in _cachedPorts ?? ports) {
       final url = 'http://127.0.0.1:$port/api/health';
       try {
-        final body = await _getText(url, timeout: const Duration(milliseconds: 900));
+        final body =
+            await _getText(url, timeout: const Duration(milliseconds: 900));
         if (body == null || !body.contains('"$tag"')) continue;
-        final platformMatch = RegExp(r'"platform"\s*:\s*"([^"]+)"').firstMatch(body);
+        final platformMatch =
+            RegExp(r'"platform"\s*:\s*"([^"]+)"').firstMatch(body);
         _base = 'http://127.0.0.1:$port';
         _platform = platformMatch?.group(1);
         _cachedPorts = [port];
@@ -57,7 +70,8 @@ class LocalService {
     return LocalHealth.parse(body);
   }
 
-  static Future<LocalIndexPage?> fetchIndex({int limit = 0, int offset = 0, String? query}) async {
+  static Future<LocalIndexPage?> fetchIndex(
+      {int limit = 0, int offset = 0, String? query}) async {
     if (!await probe()) return null;
     final params = <String>[
       if (limit > 0) 'limit=$limit',
@@ -65,7 +79,8 @@ class LocalService {
       if (query != null && query.isNotEmpty) 'q=${Uri.encodeComponent(query)}',
     ];
     final suffix = params.isEmpty ? '' : '?${params.join('&')}';
-    final body = await _getText('$_base/api/index$suffix', timeout: const Duration(seconds: 40));
+    final body = await _getText('$_base/api/index$suffix',
+        timeout: const Duration(seconds: 40));
     if (body == null) return null;
     // 解析必须离开 UI isolate：`?limit=all` 的载荷是 62MB / 18 万条，同步
     // `jsonDecode` 会把界面钉住几百毫秒到几秒——扫描刚结束、界面正好要刷新的
@@ -74,11 +89,11 @@ class LocalService {
     return Isolate.run(() => LocalIndexPage.parse(body));
   }
 
-
   /// 相似 / 重复图片分组。服务端按 dHash 聚类，这里只做传输与解析。
   static Future<DupReport?> fetchDups() async {
     if (!await probe()) return null;
-    final body = await _getText('$_base/api/dups', timeout: const Duration(seconds: 60));
+    final body =
+        await _getText('$_base/api/dups', timeout: const Duration(seconds: 60));
     if (body == null) return null;
     try {
       // 同样搬出 UI isolate：重复组可能上千组、每组几十条。
@@ -87,6 +102,7 @@ class LocalService {
       return null;
     }
   }
+
   static Future<LocalScanState?> fetchScan() async {
     if (!await probe()) return null;
     final body = await _getText('$_base/api/scan');
@@ -100,7 +116,8 @@ class LocalService {
   /// 「允许」的做法都是越权。应用侧拿这份结果画权限面板。
   static Future<PermReport?> fetchPerms() async {
     if (!await probe()) return null;
-    final body = await _getText('$_base/api/perms', timeout: const Duration(seconds: 12));
+    final body = await _getText('$_base/api/perms',
+        timeout: const Duration(seconds: 12));
     if (body == null) return null;
     try {
       return PermReport.parse(body);
@@ -123,7 +140,8 @@ class LocalService {
   static Future<Map<String, dynamic>?> patchEntry(String absPath) async {
     if (!await probe()) return null;
     final url = '$_base/api/patch?p=${Uri.encodeComponent(absPath)}';
-    final result = await httpText(url, method: 'POST', timeout: const Duration(seconds: 20));
+    final result = await httpText(url,
+        method: 'POST', timeout: const Duration(seconds: 20));
     if (result == null || result.status != 200) return null;
     try {
       final body = jsonDecode(result.body);
@@ -138,7 +156,8 @@ class LocalService {
 
   /// Stream URL for video / audio / iframe sources. Supports HTTP Range, so a
   /// 2 GB video seeks without copying it into memory.
-  static String fileUrl(String absPath) => '$_base/api/file?p=${Uri.encodeComponent(absPath)}';
+  static String fileUrl(String absPath) =>
+      '$_base/api/file?p=${Uri.encodeComponent(absPath)}';
 
   /// Read a file's bytes from the local service.
   ///
@@ -175,9 +194,11 @@ class LocalService {
   /// 前者是结论（settled=true, bytes=null），调用方可以永久记住；
   /// 后者（服务还没起来 / 连接断了）不能当成结论，否则一次抖动就把这张
   /// 卡的封面永久判死，之后再也不问。
-  static Future<({bool settled, Uint8List? bytes})> coverOf(String absPath) async {
+  static Future<({bool settled, Uint8List? bytes})> coverOf(
+      String absPath) async {
     if (!await probe()) return (settled: false, bytes: null);
-    final result = await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}');
+    final result =
+        await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}');
     if (result == null) return (settled: false, bytes: null);
     if (result.status == 200) return (settled: true, bytes: result.bytes);
     // 204 = 服务端确认这个文件里没有可取的图，是最终答案。
@@ -193,7 +214,11 @@ class LocalService {
 }
 
 class LocalHealth {
-  const LocalHealth({required this.port, required this.total, required this.scanning, required this.platform});
+  const LocalHealth(
+      {required this.port,
+      required this.total,
+      required this.scanning,
+      required this.platform});
 
   final int port;
   final int total;
@@ -417,6 +442,7 @@ class LocalFile {
 
   /// EXIF 拍摄时间（索引 v3 起）。老缓存没有这项时为 null。
   final int? shotMs;
+
   /// EXIF 相机标识，如 "Apple iPhone 15 Pro"。
   final String? camera;
 
@@ -437,7 +463,9 @@ class LocalFile {
   /// 时长毫秒（音频）。
   int? get durationMs => audio?.durationMs;
 
-  double? get aspect => (width == null || height == null || height == 0) ? null : width! / height!;
+  double? get aspect => (width == null || height == null || height == 0)
+      ? null
+      : width! / height!;
 
   /// 横 / 竖 / 方，按 5% 容差判，避免 4032×3024 这种被算成「方」。
   String get orientation {
@@ -463,7 +491,9 @@ class LocalFile {
         dhash: map['x'] as String?,
         rgb: (map['g'] as num?)?.toInt(),
         luma: (map['lu'] as num?)?.toInt(),
-        audio: map['au'] is Map ? AudioInfo.fromMap((map['au'] as Map).cast<String, dynamic>()) : null,
+        audio: map['au'] is Map
+            ? AudioInfo.fromMap((map['au'] as Map).cast<String, dynamic>())
+            : null,
       );
 }
 
@@ -518,7 +548,8 @@ class AudioInfo {
     final w = wave;
     if (w == null || w.isEmpty) return null;
     return [
-      for (final c in w.split('')) ((int.tryParse(c, radix: 16) ?? 0) / 15).clamp(0.0, 1.0),
+      for (final c in w.split(''))
+        ((int.tryParse(c, radix: 16) ?? 0) / 15).clamp(0.0, 1.0),
     ];
   }
 
@@ -529,30 +560,33 @@ class AudioInfo {
     final h = total ~/ 3600;
     final m = (total % 3600) ~/ 60;
     final s = total % 60;
-    if (h > 0) return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    if (h > 0)
+      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
     return '$m:${s.toString().padLeft(2, '0')}';
   }
 }
 
 /// Tiny JSON reader for the index payload.
-Map<String, dynamic> _decodeObject(String raw) => jsonDecode(raw) as Map<String, dynamic>;
+Map<String, dynamic> _decodeObject(String raw) =>
+    jsonDecode(raw) as Map<String, dynamic>;
 
-int _asInt(Object? value) => value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+int _asInt(Object? value) =>
+    value is num ? value.toInt() : int.tryParse('$value') ?? 0;
 
 /// 一组「同一张图的不同副本」。
 class DupGroup {
-  DupGroup(this.files);
+  DupGroup(this.files) : redundantBytes = _calculateRedundantBytes(files);
   final List<DupFile> files;
 
-  /// 除最大那份之外全部算冗余体积——这是「清掉能省多少」的口径。
-  int get redundantBytes {
+  /// 构造时落定。排序比较器会读取 O(n log n) 次，不能每次再扫两遍文件。
+  final int redundantBytes;
+
+  static int _calculateRedundantBytes(List<DupFile> files) {
     if (files.length < 2) return 0;
     var largest = 0;
-    for (final f in files) {
-      if (f.size > largest) largest = f.size;
-    }
     var total = 0;
     for (final f in files) {
+      if (f.size > largest) largest = f.size;
       total += f.size;
     }
     return total - largest;
@@ -560,7 +594,13 @@ class DupGroup {
 }
 
 class DupFile {
-  DupFile({required this.path, required this.name, required this.size, this.width, this.height, this.shotMs});
+  DupFile(
+      {required this.path,
+      required this.name,
+      required this.size,
+      this.width,
+      this.height,
+      this.shotMs});
   final String path;
   final String name;
   final int size;
@@ -570,11 +610,16 @@ class DupFile {
 }
 
 class DupReport {
-  DupReport({required this.scanned, required this.groups});
+  DupReport({required this.scanned, required List<DupGroup> groups})
+      : groups = groups,
+        fileCount = _countFiles(groups),
+        redundantBytes = _countRedundantBytes(groups);
   final int scanned;
   final List<DupGroup> groups;
+  final int fileCount;
+  final int redundantBytes;
 
-  int get fileCount {
+  static int _countFiles(List<DupGroup> groups) {
     var n = 0;
     for (final g in groups) {
       n += g.files.length;
@@ -582,7 +627,7 @@ class DupReport {
     return n;
   }
 
-  int get redundantBytes {
+  static int _countRedundantBytes(List<DupGroup> groups) {
     var n = 0;
     for (final g in groups) {
       n += g.redundantBytes;
@@ -609,6 +654,7 @@ class DupReport {
       ];
       if (files.length > 1) groups.add(DupGroup(files));
     }
-    return DupReport(scanned: (map['scanned'] as num?)?.toInt() ?? 0, groups: groups);
+    return DupReport(
+        scanned: (map['scanned'] as num?)?.toInt() ?? 0, groups: groups);
   }
 }

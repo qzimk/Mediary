@@ -14,7 +14,11 @@ import 'scroll_memory.dart';
 /// Home feed (PRD 2.0 §4): modules are composed at runtime, each with an
 /// explanation, a layout of its own, and cross-module de-duplication.
 class HomeFeed extends StatefulWidget {
-  const HomeFeed({super.key, required this.lib, required this.thumbs, required this.onOpen});
+  const HomeFeed(
+      {super.key,
+      required this.lib,
+      required this.thumbs,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final void Function(MediaItem) onOpen;
@@ -32,7 +36,15 @@ class _HomeFeedState extends State<HomeFeed> {
     final lib = widget.lib;
     final modules = lib.homeModules();
     final hour = DateTime.now().hour;
-    final greet = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 19 ? '下午好' : '晚上好';
+    final greet = hour < 6
+        ? '夜深了'
+        : hour < 11
+            ? '早上好'
+            : hour < 14
+                ? '中午好'
+                : hour < 19
+                    ? '下午好'
+                    : '晚上好';
     final previewable = lib.previewableCount;
 
     /// 首页自己的三档视图，照 Figma 首页那套：**模块**(智能编排) / **网格** /
@@ -42,11 +54,21 @@ class _HomeFeedState extends State<HomeFeed> {
     final view = lib.homeView;
 
     final children = <Widget>[
-      _WelcomeLine(lib: lib, greet: greet, previewable: previewable, view: view, onView: lib.setHomeView),
+      _WelcomeLine(
+          lib: lib,
+          greet: greet,
+          previewable: previewable,
+          view: view,
+          onView: lib.setHomeView),
     ];
     if (view != 'modules') {
       children.add(const SizedBox(height: 40));
-      children.add(_BrowseBody(key: ValueKey(view), lib: lib, thumbs: widget.thumbs, view: view, onOpen: widget.onOpen));
+      children.add(_BrowseBody(
+          key: ValueKey(view),
+          lib: lib,
+          thumbs: widget.thumbs,
+          view: view,
+          onOpen: widget.onOpen));
       children.add(const SizedBox(height: 32));
       children.add(_StatusModule(lib: lib));
     } else if (modules.isEmpty) {
@@ -213,7 +235,10 @@ class _ModuleCard extends StatelessWidget {
             children: [
               Text(module.title,
                   style: const TextStyle(
-                      fontSize: 13, height: 1.1, fontWeight: FontWeight.w500, color: Pal.text)),
+                      fontSize: 13,
+                      height: 1.1,
+                      fontWeight: FontWeight.w500,
+                      color: Pal.text)),
               const SizedBox(width: 8),
               Text(module.caption, style: Tx.faint),
               const Spacer(),
@@ -243,23 +268,26 @@ class _ModuleCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-          if (whyOpen && module.reason != null)
-            Container(
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: const Color(0x0FFFFFFF),
-                borderRadius: BorderRadius.circular(Radii.field),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.account_tree_outlined, size: 12, color: Pal.accent),
-                  const SizedBox(width: 7),
-                  Expanded(child: Text(module.reason!, style: Tx.faint.copyWith(height: 1.5))),
-                ],
-              ),
+        if (whyOpen && module.reason != null)
+          Container(
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0x0FFFFFFF),
+              borderRadius: BorderRadius.circular(Radii.field),
             ),
-          if (!collapsed) _body(),
+            child: Row(
+              children: [
+                const Icon(Icons.account_tree_outlined,
+                    size: 12, color: Pal.accent),
+                const SizedBox(width: 7),
+                Expanded(
+                    child: Text(module.reason!,
+                        style: Tx.faint.copyWith(height: 1.5))),
+              ],
+            ),
+          ),
+        if (!collapsed) _body(),
       ],
     );
   }
@@ -267,13 +295,17 @@ class _ModuleCard extends StatelessWidget {
   Widget _body() {
     switch (module.layout) {
       case 'collections':
-        return _CollectionsRow(lib: lib, collections: module.collections, onOpen: onOpen);
+        return _CollectionsRow(
+            lib: lib, collections: module.collections, onOpen: onOpen);
       case 'list':
-        return _ListBody(lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
+        return _ListBody(
+            lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
       case 'grid':
-        return _GridBody(lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
+        return _GridBody(
+            lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
       default:
-        return _StripBody(lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
+        return _StripBody(
+            lib: lib, thumbs: thumbs, items: module.items, onOpen: onOpen);
     }
   }
 }
@@ -308,39 +340,60 @@ class _HomeSplit extends StatelessWidget {
   /// 无关的重建（悬停、通知、缩略图回来）都会把它再跑一次；只挑音频的一支
   /// 在库里没有音频时必须走完整张表，等于白扫两遍。结果按「数据版本 + 最近
   /// 预览表长度」缓存：同一版数据反复重建直接命中，数据真变了才重挑。
-  static final Map<String, List<MediaItem>> _pickedMemo = {};
+  /// 一次扫全库，把「最近试听」和「最近在读」一起挑完。
+  ///
+  /// 原来是两种各扫两遍（先收最近预览过的候选，空则回退再扫一遍），
+  /// 冷启动那一屏等于 4 × 19 万次判定，实测能连成 3 秒的同步块
+  /// （`STALL 3117ms`，就压在看智能首页那一刻）。现在一趟收齐；
+  /// 缓存键也从 `dataVersion` 换成条目数——后台每通知一次就换版本，
+  /// 会把这个结果反复作废，同一份数据被扫了十几遍。
+  static final Map<String, (List<MediaItem>, List<MediaItem>)> _pickMemo = {};
 
-  static List<MediaItem> _pick(Library lib, String tag, bool Function(MediaItem) test, int n) {
-    final key = '$tag|${lib.dataVersion}|${lib.recent.length}|$n';
-    final cached = _pickedMemo[key];
+  static (List<MediaItem>, List<MediaItem>) _pickRecent(Library lib) {
+    final key = '${lib.items.length}|${lib.recent.length}';
+    final cached = _pickMemo[key];
     if (cached != null) return cached;
-    final seen = <MediaItem>[];
-    if (lib.recent.isNotEmpty) {
-      for (final it in lib.items) {
-        if (!test(it)) continue;
-        if (lib.recent.containsKey(it.rel)) seen.add(it);
-        if (seen.length >= n * 4) break;
+    final audioPool = <MediaItem>[];
+    final docPool = <MediaItem>[];
+    for (final it in lib.items) {
+      if (audioPool.length < _audioPool) {
+        if (_isAudio(it)) audioPool.add(it);
       }
-      seen.sort((a, b) => (lib.recent[b.rel] ?? 0).compareTo(lib.recent[a.rel] ?? 0));
-      if (seen.length > n) seen.removeRange(n, seen.length);
-    }
-    if (seen.isEmpty) {
-      for (final it in lib.items) {
-        if (!test(it)) continue;
-        seen.add(it);
-        if (seen.length >= n) break;
+      if (docPool.length < _docPool) {
+        if (_isDoc(it)) docPool.add(it);
       }
+      if (audioPool.length >= _audioPool && docPool.length >= _docPool) break;
     }
-    // 只留最近几次，避免首页长跑攒下一堆列表（每份最多 12 个引用）。
-    if (_pickedMemo.length > 8) _pickedMemo.clear();
-    _pickedMemo[key] = seen;
-    return seen;
+    List<MediaItem> pick(List<MediaItem> pool, int n) {
+      final seen = <MediaItem>[];
+      if (lib.recent.isNotEmpty) {
+        for (final it in pool) {
+          if (lib.recent.containsKey(it.rel)) seen.add(it);
+        }
+        seen.sort((a, b) =>
+            (lib.recent[b.rel] ?? 0).compareTo(lib.recent[a.rel] ?? 0));
+        if (seen.length > n) seen.removeRange(n, seen.length);
+      }
+      if (seen.isEmpty) {
+        seen.addAll(pool.take(n));
+      }
+      return seen;
+    }
+
+    final result = (pick(audioPool, 3), pick(docPool, 1));
+    if (_pickMemo.length > 8) _pickMemo.clear();
+    _pickMemo[key] = result;
+    return result;
   }
+
+  static const int _audioPool = 12;
+  static const int _docPool = 4;
 
   @override
   Widget build(BuildContext context) {
-    final audios = _pick(lib, 'audio', _isAudio, 3);
-    final docs = _pick(lib, 'doc', _isDoc, 1);
+    final picked = _pickRecent(lib);
+    final audios = picked.$1;
+    final docs = picked.$2;
     if (audios.isEmpty && docs.isEmpty) return const SizedBox.shrink();
     return Padding(
       // 左宽右窄（1.5fr : .7fr），和原型 `.home-split` 同比例；40 的沟，
@@ -358,7 +411,8 @@ class _HomeSplit extends StatelessWidget {
                 if (audios.isEmpty)
                   Text('还没有试听过音频', style: Tx.faint)
                 else
-                  for (final a in audios) _AudioLine(item: a, onTap: () => onOpen(a)),
+                  for (final a in audios)
+                    _AudioLine(item: a, onTap: () => onOpen(a)),
               ],
             ),
           ),
@@ -372,7 +426,8 @@ class _HomeSplit extends StatelessWidget {
                 if (docs.isEmpty)
                   Text('还没有打开过文档', style: Tx.faint)
                 else
-                  _ReadingCard(item: docs.first, onTap: () => onOpen(docs.first)),
+                  _ReadingCard(
+                      item: docs.first, onTap: () => onOpen(docs.first)),
               ],
             ),
           ),
@@ -388,7 +443,10 @@ class _HomeSplit extends StatelessWidget {
         children: [
           Text(name,
               style: const TextStyle(
-                  fontSize: 13, height: 1.1, fontWeight: FontWeight.w500, color: Pal.text)),
+                  fontSize: 13,
+                  height: 1.1,
+                  fontWeight: FontWeight.w500,
+                  color: Pal.text)),
           const SizedBox(width: 8),
           Text(meta, style: Tx.faint),
         ],
@@ -428,7 +486,8 @@ class _AudioLine extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border: Border.all(color: Pal.line, width: Strokes.hairline),
               ),
-              child: const Icon(Icons.play_arrow_rounded, size: 16, color: Pal.text2),
+              child: const Icon(Icons.play_arrow_rounded,
+                  size: 16, color: Pal.text2),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -439,7 +498,8 @@ class _AudioLine extends StatelessWidget {
                   Text(item.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, height: 1.3, color: Pal.text)),
+                      style: const TextStyle(
+                          fontSize: 13, height: 1.3, color: Pal.text)),
                   const SizedBox(height: 2),
                   Text(item.dir,
                       maxLines: 1,
@@ -466,7 +526,19 @@ class _AudioLine extends StatelessWidget {
 
 class _WavePainter extends CustomPainter {
   static const List<double> _bars = [
-    0.35, 0.6, 0.42, 0.78, 0.55, 0.9, 0.48, 0.7, 0.4, 0.82, 0.52, 0.66, 0.38,
+    0.35,
+    0.6,
+    0.42,
+    0.78,
+    0.55,
+    0.9,
+    0.48,
+    0.7,
+    0.4,
+    0.82,
+    0.52,
+    0.66,
+    0.38,
   ];
 
   @override
@@ -478,7 +550,8 @@ class _WavePainter extends CustomPainter {
       final x = i * gap;
       canvas.drawRRect(
         RRect.fromRectAndRadius(
-            Rect.fromLTWH(x, (size.height - h) / 2, gap * 0.5, h), const Radius.circular(1)),
+            Rect.fromLTWH(x, (size.height - h) / 2, gap * 0.5, h),
+            const Radius.circular(1)),
         paint,
       );
     }
@@ -499,7 +572,9 @@ class _ReadingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ext = item.name.contains('.') ? item.name.split('.').last.toUpperCase() : 'FILE';
+    final ext = item.name.contains('.')
+        ? item.name.split('.').last.toUpperCase()
+        : 'FILE';
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(Radii.panel),
@@ -519,9 +594,13 @@ class _ReadingCard extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                    fontSize: 17, height: 1.35, fontWeight: FontWeight.w500, color: Pal.text)),
+                    fontSize: 17,
+                    height: 1.35,
+                    fontWeight: FontWeight.w500,
+                    color: Pal.text)),
             const SizedBox(height: 8),
-            Text(item.dir, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint),
+            Text(item.dir,
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint),
             const SizedBox(height: 14),
             Row(
               children: [
@@ -566,9 +645,12 @@ class _HomeSearchPill extends StatelessWidget {
             ),
             child: Row(
               children: [
-                Icon(Icons.search, size: 13, color: hover ? Pal.text2 : Pal.text3),
+                Icon(Icons.search,
+                    size: 13, color: hover ? Pal.text2 : Pal.text3),
                 const SizedBox(width: 6),
-                Text('搜索内容', style: Tx.faint.copyWith(color: hover ? Pal.text2 : Pal.text3)),
+                Text('搜索内容',
+                    style: Tx.faint
+                        .copyWith(color: hover ? Pal.text2 : Pal.text3)),
               ],
             ),
           ),
@@ -611,14 +693,20 @@ class _HomeViewSwitch extends StatelessWidget {
                   duration: const Duration(milliseconds: 120),
                   padding: const EdgeInsets.symmetric(horizontal: 9),
                   decoration: BoxDecoration(
-                    color: view == e.$1 ? const Color(0x1FFFFFFF) : Colors.transparent,
+                    color: view == e.$1
+                        ? const Color(0x1FFFFFFF)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(Radii.chip),
                   ),
                   child: Row(
                     children: [
-                      Icon(e.$3, size: 12, color: view == e.$1 ? Pal.text : Pal.text4),
+                      Icon(e.$3,
+                          size: 12, color: view == e.$1 ? Pal.text : Pal.text4),
                       const SizedBox(width: 5),
-                      Text(e.$2, style: TextStyle(fontSize: 11, color: view == e.$1 ? Pal.text : Pal.text3)),
+                      Text(e.$2,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: view == e.$1 ? Pal.text : Pal.text3)),
                     ],
                   ),
                 ),
@@ -637,7 +725,12 @@ class _HomeViewSwitch extends StatelessWidget {
 /// 明确的范围标尺（名称 + 总数 + 出口），下面才是铺满的格子，避免用户以为
 /// 这还是某个模块的延伸。
 class _BrowseBody extends StatelessWidget {
-  const _BrowseBody({super.key, required this.lib, required this.thumbs, required this.view, required this.onOpen});
+  const _BrowseBody(
+      {super.key,
+      required this.lib,
+      required this.thumbs,
+      required this.view,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final String view;
@@ -681,7 +774,8 @@ class _BrowseBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final type = lib.homeFilter;
     final all = lib.items;
-    final base = type == 'all' ? all : all.where((i) => _match(i, type)).toList();
+    final base =
+        type == 'all' ? all : all.where((i) => _match(i, type)).toList();
     // 不关注目录不占首屏：这里只铺前 160 项，静默项直接跳过，凑够就停，
     // 不必为了一次布局把 18 万条全扫一遍。数量在下方如实写出来。
     final shown = <MediaItem>[];
@@ -700,16 +794,24 @@ class _BrowseBody extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text('全部内容', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text)),
+            const Text('全部内容',
+                style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: Pal.text)),
             const SizedBox(width: 8),
             Text('${base.length} 项', style: Tx.faint),
             if (mutedNote > 0) ...[
               const SizedBox(width: 6),
-              Text('· 其中 $mutedNote 项在不关注目录', style: Tx.faint.copyWith(color: Pal.text4)),
+              Text('· 其中 $mutedNote 项在不关注目录',
+                  style: Tx.faint.copyWith(color: Pal.text4)),
             ],
             const Spacer(),
             for (final t in _types)
-              _TypeChip(label: t.$2, active: type == t.$1, onTap: () => lib.setHomeFilter(t.$1)),
+              _TypeChip(
+                  label: t.$2,
+                  active: type == t.$1,
+                  onTap: () => lib.setHomeFilter(t.$1)),
             const SizedBox(width: 6),
             _MiniButton(label: '在全部文件中打开', onTap: () => lib.setPage('all')),
           ],
@@ -736,7 +838,8 @@ class _BrowseBody extends StatelessWidget {
 
 /// 类型胶囊：24 高、选中实心、未选只在 hover 时提亮。
 class _TypeChip extends StatelessWidget {
-  const _TypeChip({required this.label, required this.active, required this.onTap});
+  const _TypeChip(
+      {required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -755,13 +858,18 @@ class _TypeChip extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? const Color(0x1FFFFFFF) : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
+              color: active
+                  ? const Color(0x1FFFFFFF)
+                  : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
               borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(color: active ? const Color(0x26FFFFFF) : Pal.line, width: Strokes.hairline),
+              border: Border.all(
+                  color: active ? const Color(0x26FFFFFF) : Pal.line,
+                  width: Strokes.hairline),
             ),
             child: Text(
               label,
-              style: Tx.faint.copyWith(color: active ? Pal.text : (hover ? Pal.text2 : Pal.text3)),
+              style: Tx.faint.copyWith(
+                  color: active ? Pal.text : (hover ? Pal.text2 : Pal.text3)),
             ),
           ),
         ),
@@ -774,7 +882,11 @@ class _TypeChip extends StatelessWidget {
 /// 表头的存在本身就是「这是个列表视图」的宣言，也让「修改时间」这一列
 /// 有地方落脚——Figma 首页切到列表时左边也有列名。
 class _BrowseTable extends StatefulWidget {
-  const _BrowseTable({required this.lib, required this.thumbs, required this.items, required this.onOpen});
+  const _BrowseTable(
+      {required this.lib,
+      required this.thumbs,
+      required this.items,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -828,15 +940,37 @@ class _BrowseTableState extends State<_BrowseTable> {
           padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
           child: Row(
             children: [
-              Expanded(child: _HeadCell(label: '名称', active: _by == 'name', asc: _asc, onTap: () => _tap('name'))),
-              SizedBox(width: 96, child: _HeadCell(label: '类型', active: _by == 'kind', asc: _asc, onTap: () => _tap('kind'))),
-              SizedBox(width: 78, child: _HeadCell(label: '修改时间', active: _by == 'modified', asc: _asc, onTap: () => _tap('modified'))),
+              Expanded(
+                  child: _HeadCell(
+                      label: '名称',
+                      active: _by == 'name',
+                      asc: _asc,
+                      onTap: () => _tap('name'))),
+              SizedBox(
+                  width: 96,
+                  child: _HeadCell(
+                      label: '类型',
+                      active: _by == 'kind',
+                      asc: _asc,
+                      onTap: () => _tap('kind'))),
+              SizedBox(
+                  width: 78,
+                  child: _HeadCell(
+                      label: '修改时间',
+                      active: _by == 'modified',
+                      asc: _asc,
+                      onTap: () => _tap('modified'))),
             ],
           ),
         ),
         Container(height: Strokes.hairline, color: Pal.line),
         for (final item in rows)
-          _BrowseRow(lib: widget.lib, thumbs: widget.thumbs, item: item, items: rows, onOpen: widget.onOpen),
+          _BrowseRow(
+              lib: widget.lib,
+              thumbs: widget.thumbs,
+              item: item,
+              items: rows,
+              onOpen: widget.onOpen),
       ],
     );
   }
@@ -845,7 +979,11 @@ class _BrowseTableState extends State<_BrowseTable> {
 /// 表头单元格：hover 才亮、激活列带方向箭头。整列只有 12px 高，
 /// 指针区域得自己撑满，否则点起来像在点空气。
 class _HeadCell extends StatelessWidget {
-  const _HeadCell({required this.label, required this.active, required this.asc, required this.onTap});
+  const _HeadCell(
+      {required this.label,
+      required this.active,
+      required this.asc,
+      required this.onTap});
   final String label;
   final bool active;
   final bool asc;
@@ -866,12 +1004,15 @@ class _HeadCell extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Tx.faint.copyWith(color: active ? Pal.text2 : (hover ? Pal.text3 : Pal.text4)),
+                  style: Tx.faint.copyWith(
+                      color:
+                          active ? Pal.text2 : (hover ? Pal.text3 : Pal.text4)),
                 ),
               ),
               if (active) ...[
                 const SizedBox(width: 3),
-                Icon(asc ? Icons.arrow_upward : Icons.arrow_downward, size: 10, color: Pal.text3),
+                Icon(asc ? Icons.arrow_upward : Icons.arrow_downward,
+                    size: 10, color: Pal.text3),
               ],
             ],
           ),
@@ -882,7 +1023,12 @@ class _HeadCell extends StatelessWidget {
 }
 
 class _BrowseRow extends StatelessWidget {
-  const _BrowseRow({required this.lib, required this.thumbs, required this.item, required this.items, required this.onOpen});
+  const _BrowseRow(
+      {required this.lib,
+      required this.thumbs,
+      required this.item,
+      required this.items,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final MediaItem item;
@@ -917,20 +1063,28 @@ class _BrowseRow extends StatelessWidget {
                   child: SizedBox(
                     width: 34,
                     height: 26,
-                    child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || item.kind == MediaKind.audio
+                    child: item.hasFrameThumb ||
+                            item.isTextLike ||
+                            item.kind == MediaKind.pdf ||
+                            item.kind == MediaKind.audio
                         ? ContentThumb(item: item, thumbs: thumbs, dense: true)
                         : KindArtwork(item: item, compact: true),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text2)),
+                  child: Text(item.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Tx.body2.copyWith(color: Pal.text2)),
                 ),
                 // 音频把时长并进类型列：行内缩略图只有 34×26，盖读数会糊成一团。
                 SizedBox(
                   width: 96,
                   child: Text(
-                    item.kind == MediaKind.audio && item.duration != null && item.duration! > 0
+                    item.kind == MediaKind.audio &&
+                            item.duration != null &&
+                            item.duration! > 0
                         ? '${item.kind.label} · ${fmtDur(item.duration!)}'
                         : item.kind.label,
                     maxLines: 1,
@@ -938,7 +1092,9 @@ class _BrowseRow extends StatelessWidget {
                     style: Tx.faint,
                   ),
                 ),
-                SizedBox(width: 78, child: Text(relTime(item.modified), style: Tx.faint)),
+                SizedBox(
+                    width: 78,
+                    child: Text(relTime(item.modified), style: Tx.faint)),
               ],
             ),
           ),
@@ -949,7 +1105,11 @@ class _BrowseRow extends StatelessWidget {
 }
 
 class _StripBody extends StatelessWidget {
-  const _StripBody({required this.lib, required this.thumbs, required this.items, required this.onOpen});
+  const _StripBody(
+      {required this.lib,
+      required this.thumbs,
+      required this.items,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -967,13 +1127,23 @@ class _StripBody extends StatelessWidget {
         children: [
           Expanded(
             flex: 22,
-            child: HomeTile(item: hero, lib: lib, thumbs: thumbs, onOpen: onOpen, tall: true),
+            child: HomeTile(
+                item: hero,
+                lib: lib,
+                thumbs: thumbs,
+                onOpen: onOpen,
+                tall: true),
           ),
           for (final item in rest) ...[
             const SizedBox(width: gap),
             Expanded(
               flex: 10,
-              child: HomeTile(item: item, lib: lib, thumbs: thumbs, onOpen: onOpen, tall: true),
+              child: HomeTile(
+                  item: item,
+                  lib: lib,
+                  thumbs: thumbs,
+                  onOpen: onOpen,
+                  tall: true),
             ),
           ],
         ],
@@ -983,7 +1153,11 @@ class _StripBody extends StatelessWidget {
 }
 
 class _GridBody extends StatelessWidget {
-  const _GridBody({required this.lib, required this.thumbs, required this.items, required this.onOpen});
+  const _GridBody(
+      {required this.lib,
+      required this.thumbs,
+      required this.items,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -1003,7 +1177,8 @@ class _GridBody extends StatelessWidget {
             SizedBox(
               width: w,
               height: w * 0.78,
-              child: HomeTile(item: item, lib: lib, thumbs: thumbs, onOpen: onOpen),
+              child: HomeTile(
+                  item: item, lib: lib, thumbs: thumbs, onOpen: onOpen),
             ),
         ],
       );
@@ -1012,7 +1187,11 @@ class _GridBody extends StatelessWidget {
 }
 
 class _ListBody extends StatelessWidget {
-  const _ListBody({required this.lib, required this.thumbs, required this.items, required this.onOpen});
+  const _ListBody(
+      {required this.lib,
+      required this.thumbs,
+      required this.items,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -1043,14 +1222,21 @@ class _ListBody extends StatelessWidget {
                       child: SizedBox(
                         width: 38,
                         height: 30,
-                        child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || item.kind == MediaKind.audio
-                            ? ContentThumb(item: item, thumbs: thumbs, dense: true)
+                        child: item.hasFrameThumb ||
+                                item.isTextLike ||
+                                item.kind == MediaKind.pdf ||
+                                item.kind == MediaKind.audio
+                            ? ContentThumb(
+                                item: item, thumbs: thumbs, dense: true)
                             : KindArtwork(item: item, compact: true),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text2)),
+                      child: Text(item.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.body2.copyWith(color: Pal.text2)),
                     ),
                     Text(relTime(item.modified), style: Tx.faint),
                   ],
@@ -1064,7 +1250,8 @@ class _ListBody extends StatelessWidget {
 }
 
 class _CollectionsRow extends StatelessWidget {
-  const _CollectionsRow({required this.lib, required this.collections, required this.onOpen});
+  const _CollectionsRow(
+      {required this.lib, required this.collections, required this.onOpen});
   final Library lib;
   final List<CollectionView> collections;
   final void Function(MediaItem) onOpen;
@@ -1091,7 +1278,8 @@ class _CollectionsRow extends StatelessWidget {
                     duration: const Duration(milliseconds: 160),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(Radii.card),
-                      border: Border.all(color: hover ? Pal.accentLine : Colors.transparent),
+                      border: Border.all(
+                          color: hover ? Pal.accentLine : Colors.transparent),
                       color: Pal.bg2,
                     ),
                     clipBehavior: Clip.antiAlias,
@@ -1129,13 +1317,25 @@ class _CollectionsRow extends StatelessWidget {
                                     color: Pal.accent,
                                   ),
                                   const Spacer(),
-                                  Text('${view.count}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text)),
+                                  Text('${view.count}',
+                                      style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: Pal.text)),
                                 ],
                               ),
                               const Spacer(),
-                              Text(view.collection.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text, fontWeight: FontWeight.w500)),
+                              Text(view.collection.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Tx.body2.copyWith(
+                                      color: Pal.text,
+                                      fontWeight: FontWeight.w500)),
                               const SizedBox(height: 2),
-                              Text(view.collection.ruleLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint),
+                              Text(view.collection.ruleLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Tx.faint),
                             ],
                           ),
                         ),
@@ -1152,7 +1352,13 @@ class _CollectionsRow extends StatelessWidget {
 }
 
 class HomeTile extends StatefulWidget {
-  const HomeTile({super.key, required this.item, required this.lib, required this.thumbs, required this.onOpen, this.tall = false});
+  const HomeTile(
+      {super.key,
+      required this.item,
+      required this.lib,
+      required this.thumbs,
+      required this.onOpen,
+      this.tall = false});
   final MediaItem item;
   final Library lib;
   final ThumbEngine thumbs;
@@ -1176,107 +1382,131 @@ class _HomeTileState extends State<HomeTile> {
     return RightClickRegion(
       onRightClick: (pos) {
         widget.lib.select(item, list: const []);
-        showFileMenu(context, widget.lib, item, pos, onOpen: () => widget.onOpen(item));
+        showFileMenu(context, widget.lib, item, pos,
+            onOpen: () => widget.onOpen(item));
       },
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-        onTap: () {
-          widget.lib.select(item, list: const []);
-          widget.onOpen(item);
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(Radii.card),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(Radii.card),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf || isAudio
-                    ? ContentThumb(item: item, thumbs: widget.thumbs, dense: true)
-                    : KindArtwork(item: item, dense: true),
-                if (item.kind == MediaKind.video)
-                  Center(
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: const BoxDecoration(color: Color(0x99080A0D), shape: BoxShape.circle),
-                      child: const Icon(Icons.play_arrow_rounded, size: 18, color: Color(0xE6FFFFFF)),
+          onTap: () {
+            widget.lib.select(item, list: const []);
+            widget.onOpen(item);
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            transform: Matrix4.translationValues(0, _hover ? -2 : 0, 0),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(Radii.card),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(Radii.card),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  item.hasFrameThumb ||
+                          item.isTextLike ||
+                          item.kind == MediaKind.pdf ||
+                          isAudio
+                      ? ContentThumb(
+                          item: item, thumbs: widget.thumbs, dense: true)
+                      : KindArtwork(item: item, dense: true),
+                  if (item.kind == MediaKind.video)
+                    Center(
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: const BoxDecoration(
+                            color: Color(0x99080A0D), shape: BoxShape.circle),
+                        child: const Icon(Icons.play_arrow_rounded,
+                            size: 18, color: Color(0xE6FFFFFF)),
+                      ),
                     ),
-                  ),
-                // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
-                // 文件名更值得看），这里再盖一层就是同一首歌写两遍。
-                if (!isAudio)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Color(0x00000000), Color(0xD9000000)],
+                  // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
+                  // 文件名更值得看），这里再盖一层就是同一首歌写两遍。
+                  if (!isAudio)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Color(0x00000000), Color(0xD9000000)],
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(item.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 10, color: Colors.white)),
+                            if (widget.tall)
+                              Text(
+                                '${item.kind.label} · ${fmtDate(item.when)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 8.5, color: Color(0x99FFFFFF)),
+                              ),
+                          ],
                         ),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(item.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.white)),
-                          if (widget.tall)
-                            Text(
-                              '${item.kind.label} · ${fmtDate(item.when)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 8.5, color: Color(0x99FFFFFF)),
-                            ),
-                        ],
-                      ),
                     ),
-                  ),
-                // 右上角这一格是「信息」位：平时报时长，鼠标进来让给「…」。
-                // 两者同时存在会挤成两块小 chip，而时长在悬停时本来也不是
-                // 用户要下手的地方——手是要去点菜单的。
-                if (_hover)
-                  Positioned(
-                    right: 6,
-                    top: 6,
-                    child: GestureDetector(
-                      onTapDown: (d) {
-                        widget.lib.select(item, list: const []);
-                        showFileMenu(context, widget.lib, item, d.globalPosition, onOpen: () => widget.onOpen(item));
-                      },
+                  // 右上角这一格是「信息」位：平时报时长，鼠标进来让给「…」。
+                  // 两者同时存在会挤成两块小 chip，而时长在悬停时本来也不是
+                  // 用户要下手的地方——手是要去点菜单的。
+                  if (_hover)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: GestureDetector(
+                        onTapDown: (d) {
+                          widget.lib.select(item, list: const []);
+                          showFileMenu(
+                              context, widget.lib, item, d.globalPosition,
+                              onOpen: () => widget.onOpen(item));
+                        },
+                        child: Container(
+                          width: 22,
+                          height: 18,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                              color: const Color(0xCC0A0C0F),
+                              borderRadius: BorderRadius.circular(Radii.chip)),
+                          child: const Icon(Icons.more_horiz_rounded,
+                              size: 14, color: Color(0xE6FFFFFF)),
+                        ),
+                      ),
+                    )
+                  else if (!isAudio &&
+                      item.duration != null &&
+                      item.duration! > 0)
+                    Positioned(
+                      right: 6,
+                      top: 6,
                       child: Container(
-                        width: 22,
-                        height: 18,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(color: const Color(0xCC0A0C0F), borderRadius: BorderRadius.circular(Radii.chip)),
-                        child: const Icon(Icons.more_horiz_rounded, size: 14, color: Color(0xE6FFFFFF)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 4, vertical: 1.5),
+                        decoration: BoxDecoration(
+                            color: const Color(0xB30A0C0F),
+                            borderRadius: BorderRadius.circular(Radii.chip)),
+                        child: Text(fmtDur(item.duration!),
+                            style: const TextStyle(
+                                fontSize: 8.5, color: Color(0xE6FFFFFF))),
                       ),
                     ),
-                  )
-                else if (!isAudio && item.duration != null && item.duration! > 0)
-                  Positioned(
-                    right: 6,
-                    top: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                      decoration: BoxDecoration(color: const Color(0xB30A0C0F), borderRadius: BorderRadius.circular(Radii.chip)),
-                      child: Text(fmtDur(item.duration!), style: const TextStyle(fontSize: 8.5, color: Color(0xE6FFFFFF))),
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -1306,11 +1536,14 @@ class _StatusModule extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.monitor_heart_outlined, size: 13, color: Pal.text3),
+              const Icon(Icons.monitor_heart_outlined,
+                  size: 13, color: Pal.text3),
               const SizedBox(width: 7),
-              const Text('内容状态', style: TextStyle(fontSize: 12, color: Pal.text2)),
+              const Text('内容状态',
+                  style: TextStyle(fontSize: 12, color: Pal.text2)),
               const Spacer(),
-              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览', style: Tx.faint),
+              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览',
+                  style: Tx.faint),
             ],
           ),
           const SizedBox(height: 8),
@@ -1353,9 +1586,12 @@ class _EmptyHome extends StatelessWidget {
         children: [
           const Icon(Icons.auto_awesome, size: 26, color: Pal.accent),
           const SizedBox(height: 10),
-          const Text('还没有可以编排的内容', style: TextStyle(fontSize: 15, color: Pal.text, fontWeight: FontWeight.w600)),
+          const Text('还没有可以编排的内容',
+              style: TextStyle(
+                  fontSize: 15, color: Pal.text, fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          Text('添加一个文件夹，或载入示例库，首页会按时间、目录和内容类别自动生成模块。', style: Tx.dim.copyWith(color: Pal.text3)),
+          Text('添加一个文件夹，或载入示例库，首页会按时间、目录和内容类别自动生成模块。',
+              style: Tx.dim.copyWith(color: Pal.text3)),
           const SizedBox(height: 14),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1387,7 +1623,8 @@ class _MiniButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(Radii.control),
           border: Border.all(color: Pal.accentLine),
         ),
-        child: Text(label, style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+        child: Text(label,
+            style: const TextStyle(fontSize: 12, color: Pal.accent2)),
       ),
     );
   }

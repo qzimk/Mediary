@@ -9,19 +9,16 @@ class StatusBar extends StatelessWidget {
     required this.lib,
     required this.thumbs,
     required this.count,
-    required this.loaded,
     required this.loading,
   });
   final Library lib;
   final ThumbEngine thumbs;
   final int count;
-  final int loaded;
   final bool loading;
 
   @override
   Widget build(BuildContext context) {
-    // 计数每秒都在变，等宽数字保证「显示 120 / 已匹配 8000」→「显示 360」时
-    // 文字不会左右挪动，眼睛不必重新找位置。
+    // 计数每秒都在变，等宽数字避免匹配数和本机总数把底栏文字推来推去。
     final numStyle = Tx.faint.copyWith(
         fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()]);
     return Container(
@@ -37,23 +34,22 @@ class StatusBar extends StatelessWidget {
             Container(
               width: 5,
               height: 5,
-              decoration: const BoxDecoration(color: Pal.accent, shape: BoxShape.circle),
+              decoration: const BoxDecoration(
+                  color: Pal.accent, shape: BoxShape.circle),
             ),
             const SizedBox(width: 6),
-            Text(lib.scanNote.isEmpty ? '正在索引…' : lib.scanNote, style: Tx.faint.copyWith(color: Pal.accent2)),
+            Text(lib.scanNote.isEmpty ? '正在索引…' : lib.scanNote,
+                style: Tx.faint.copyWith(color: Pal.accent2)),
             const SizedBox(width: 14),
           ],
           if (lib.isFileStream) ...[
             Text(
-              // 始终写清「显示」只是已展开的那部分，别把匹配总数当已渲染数。
-              // 整理中且还没有任何结果时，数字写 `—` 而不是 `0`：0 是结论，
-              // 「还不知道」是另一回事，用户不该被一个结论骗一次。
-              //
-              // 时间轴没有「已展开多少」这个概念——它的范围由年月选择器决定，
-              // 一次取一个月/一天。这里再写「显示 120」就是在暗示还能往下加载。
+              // 全量本地索引只按视口实体化，不再把前缀条数伪装成「显示」。
+              // 整理中且还没有任何结果时数字写 `—`，避免把未知说成 0。
+              // 时间轴仍按年月限定范围，不显示「视口加载」这个额外口径。
               lib.view == LibraryView.timeline
                   ? '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}'
-                  : '${loading ? '整理中 · ' : ''}显示 $loaded / 已匹配 ${loading && count == 0 ? '—' : '$count'}',
+                  : '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'} · 视口加载',
               style: numStyle,
             ),
             // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
@@ -83,7 +79,8 @@ class StatusBar extends StatelessWidget {
             Text('本机 ${lib.localTotal}', style: numStyle),
             const SizedBox(width: 14),
           ],
-          Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}', style: numStyle),
+          Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}',
+              style: numStyle),
           // 拖滚动条大跨度跳位：卡片此刻退成轻量块，用户看到的是「空」。
           // 说一句「正在取」，把「空」和「没有内容」分开。
           if (ThumbEngine.scrubbing) ...[
@@ -91,7 +88,8 @@ class StatusBar extends StatelessWidget {
             Text('正在取这个位置的内容', style: numStyle.copyWith(color: Pal.text4)),
           ],
           const Spacer(),
-          Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏', style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+          Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏',
+              style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
         ],
       ),
     );

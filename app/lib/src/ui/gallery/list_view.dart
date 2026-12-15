@@ -3,7 +3,6 @@
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
 
-
 /// ------------------------------------------------------------
 /// list view
 /// ------------------------------------------------------------
@@ -37,12 +36,15 @@ class _ListView extends StatelessWidget {
     final density = lib.density.clamp(0, 2);
     final rowH = const [44.0, 56.0, 64.0][density];
     final thumb = rowH - 14;
-    // 列表行没有自己的 State，选中高亮靠这条轻量通道刷新（不再是整壳重建）。
+    // 全量数据 + 固定行高：定位任意下标都是一次乘法，不累计前 N 行，
+    // 也不因文档/媒体混排改变 maxScrollExtent。只构建视口附近的行。
     return ValueListenableBuilder<int>(
       valueListenable: lib.selectionRev,
       builder: (context, _, __) => ListView.builder(
         controller: controller,
-        padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
+        itemExtent: rowH + 2,
+        padding: const EdgeInsets.fromLTRB(
+            Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
         itemCount: items.length,
         itemBuilder: (context, index) {
           final item = items[index];
@@ -59,10 +61,10 @@ class _ListView extends StatelessWidget {
                   if (double) onOpen(item);
                 },
                 child: Container(
-                  height: doc ? Rows.doc : rowH,
+                  height: rowH,
                   margin: const EdgeInsets.only(bottom: 2),
-                  padding: EdgeInsets.symmetric(
-                      horizontal: 10, vertical: doc ? 8 : 7),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                   decoration: BoxDecoration(
                     color: selected
                         ? Pal.accentSoft
@@ -76,7 +78,7 @@ class _ListView extends StatelessWidget {
                   child: Row(
                     children: [
                       if (doc)
-                        const _PaperPreview(width: 62, height: 88)
+                        _PaperPreview(width: thumb * 0.78, height: thumb)
                       else
                         ClipRRect(
                           borderRadius: BorderRadius.circular(Radii.chip),
@@ -102,28 +104,14 @@ class _ListView extends StatelessWidget {
                                 style: Tx.body2.copyWith(
                                     color: Pal.text,
                                     fontSize: doc ? 13 : 12.5,
-                                    fontWeight:
-                                        doc ? FontWeight.w600 : FontWeight.w400)),
+                                    fontWeight: doc
+                                        ? FontWeight.w600
+                                        : FontWeight.w400)),
                             const SizedBox(height: 2),
                             Text(item.dir.isEmpty ? '根目录' : item.dir,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Tx.faint),
-                            if (doc) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                [
-                                  item.ext.isEmpty
-                                      ? '文档'
-                                      : item.ext.toUpperCase(),
-                                  humanSize(item.size),
-                                  fmtDate(item.when),
-                                ].join('  ·  '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Tx.faint.copyWith(color: Pal.text3),
-                              ),
-                            ],
                           ],
                         ),
                       ),
@@ -139,14 +127,10 @@ class _ListView extends StatelessWidget {
                       ),
                       SizedBox(
                           width: 92,
-                          child: doc
-                              ? const SizedBox.shrink()
-                              : Text(humanSize(item.size), style: Tx.dim)),
+                          child: Text(humanSize(item.size), style: Tx.dim)),
                       SizedBox(
                           width: 96,
-                          child: doc
-                              ? const SizedBox.shrink()
-                              : Text(fmtDate(item.when), style: Tx.dim)),
+                          child: Text(fmtDate(item.when), style: Tx.dim)),
                       const SizedBox(width: 8),
                     ],
                   ),
@@ -171,41 +155,39 @@ class _PaperPreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: width,
-      height: height,
-      padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
-      decoration: BoxDecoration(
-        color: Pal.paper,
-        borderRadius: BorderRadius.circular(3),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // 标题行：比正文线粗一点、短一点，读作「标题」
-          Container(
-            width: width * 0.46,
-            height: 4,
-            decoration: BoxDecoration(
-              color: Pal.paperInk,
-              borderRadius: BorderRadius.circular(1),
-            ),
-          ),
-          const SizedBox(height: 10),
-          // 7 行正文线，刚好铺满 88 高的纸（4 + 10 + 7×2.5 + 6×5.5 ≈ 64）。
-          for (var i = 0; i < 7; i++) ...[
-            Container(
-              width: i == 6 ? width * 0.4 : width * 0.72,
-              height: 2.5,
-              decoration: BoxDecoration(
-                color: Pal.paperInk.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(1),
-              ),
-            ),
-            const SizedBox(height: 5.5),
-          ],
-        ],
+    return CustomPaint(
+      painter: _CompactPaperPainter(),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Pal.paper,
+          borderRadius: BorderRadius.circular(3),
+        ),
       ),
     );
   }
+}
+
+class _CompactPaperPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = Pal.paperInk;
+    void line(double left, double top, double widthFactor, double thickness) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(size.width * left, size.height * top,
+              size.width * widthFactor, thickness),
+          const Radius.circular(1),
+        ),
+        paint,
+      );
+    }
+
+    line(0.18, 0.18, 0.46, 2);
+    for (var i = 0; i < 4; i++) {
+      line(0.18, 0.38 + i * 0.14, i == 3 ? 0.38 : 0.62, 1.2);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CompactPaperPainter oldDelegate) => false;
 }
