@@ -29,12 +29,30 @@ set "SO=%~dp0app\build\windows\x64\runner\Release\data\app.so"
 set "STAMP=%~dp0app\build\windows\x64\runner\Release\.build_stamp"
 
 rem --- 0) 已经在跑：别再起第二个。两个实例会抢同一份缩略图缓存互相踩 ---
-powershell -NoProfile -Command "if(Get-Process mediary -ErrorAction SilentlyContinue){exit 0}else{exit 1}"
-if not errorlevel 1 (
-  echo [i] Mediary 已经在运行，本次不再启动第二个实例。
-  echo     要先换成本次构建，请关掉现有窗口后再双击本图标。
-  exit /b 0
+rem 2026-12-11 修正：以前只看「mediary 进程在不在」。进程活着但窗口不可见时
+rem （实测 12-11 09:54 拉起的那次：进程活了几小时，窗口 hwnd 存在但 hidden），
+rem 这里会永远判定「已经在运行」然后静默退出——双击没反应，也永远走不到构建。
+rem 现在按「有没有窗口」区分：
+rem   0 = 已有窗口         → 正常退出
+rem   2 = 等了一下才出窗口 → 正常退出（刚启动、窗口还在初始化）
+rem   3 = 只有没窗口的残留   → 结束它，继续构建/启动
+rem   1 = 没在运行         → 继续
+powershell -NoProfile -Command "$p=@(Get-Process mediary -ErrorAction SilentlyContinue); if($p.Count -eq 0){exit 1}; $w=@($p | Where-Object { $_.MainWindowHandle -ne 0 }); if($w.Count -gt 0){exit 0}; for($i=0;$i -lt 20;$i++){ Start-Sleep -Milliseconds 400; $w=@(Get-Process mediary -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }); if($w.Count -gt 0){exit 2} }; exit 3"
+set "RUNSTATE=%ERRORLEVEL%"
+if "%RUNSTATE%"=="0" goto already_running
+if "%RUNSTATE%"=="2" goto already_running
+if "%RUNSTATE%"=="3" (
+  echo [!] 发现没有窗口的残留 Mediary 进程，先结束它再继续。
+  powershell -NoProfile -Command "Get-Process mediary -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; for($i=0;$i -lt 25;$i++){ if(-not (Get-Process mediary -ErrorAction SilentlyContinue)){break}; Start-Sleep -Milliseconds 200 }"
 )
+goto running_checked
+
+:already_running
+echo [i] Mediary 已经在运行，本次不再启动第二个实例。
+echo     要先换成本次构建，请关掉现有窗口后再双击本图标。
+exit /b 0
+
+:running_checked
 
 rem --- 1) 需要构建吗：退出码 0=要构建，1=已是最新 ---
 powershell -NoProfile -Command "$so=(Get-Item -LiteralPath '%SO%' -ErrorAction SilentlyContinue).LastWriteTime; if(-not $so){exit 0}; $st=(Get-Item -LiteralPath '%STAMP%' -ErrorAction SilentlyContinue).LastWriteTime; if(-not $st){exit 0}; $src=@(); $src+=(Get-ChildItem -LiteralPath '%~dp0app\lib' -Recurse -File | Where-Object { $_.FullName -notmatch '\\ephemeral\\' }).LastWriteTime; $src+=(Get-ChildItem -LiteralPath '%~dp0app\windows' -Recurse -File | Where-Object { $_.FullName -notmatch '\\ephemeral\\' }).LastWriteTime; $src+=(Get-Item -LiteralPath '%~dp0app\pubspec.yaml').LastWriteTime; $newest=($src | Sort-Object -Descending | Select-Object -First 1); if($newest -gt $st){exit 0}else{exit 1}"

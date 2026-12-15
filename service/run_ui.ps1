@@ -1,4 +1,4 @@
-# Mediary · 原生窗口看护
+﻿# Mediary · 原生窗口看护
 #
 # 为什么需要它：这台机器的显卡驱动偶发在纹理上传阶段让进程以 0xC0000005
 # 直接消失——窗口出来几秒就没了，WER 里只有一条 flutter_windows.dll /
@@ -22,6 +22,43 @@ param(
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $WorkDir '_ui_start.log'
 
+# 2026-12-11：窗口偶尔会以「存在但不可见」的状态创建（进程活着、hwnd 在，
+# WS_VISIBLE 没置上）。这种实例用户看不到、也关不掉，而启动器按进程判断
+# 「已经在运行」，于是双击再也不会启动新窗口。这里在启动后把隐藏/最小化的
+# 窗口叫回来，兜住这一类失败。
+# 注意：C# 源码用字符串数组拼，不用 here-string——PS5 的 here-string 终止符
+# 在 LF 行尾下解析失败，而本文件是 LF。
+if (-not ('MediaryWindowApi' -as [type])) {
+  $winApiSource = @(
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class MediaryWindowApi {',
+    '  delegate bool EnumProc(IntPtr h, IntPtr l);',
+    '  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);',
+    '  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
+    '  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);',
+    '  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);',
+    '  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);',
+    '  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);',
+    '  public static int Restore(uint target) {',
+    '    int acted = 0;',
+    '    EnumWindows(delegate(IntPtr h, IntPtr l) {',
+    '      uint p;',
+    '      GetWindowThreadProcessId(h, out p);',
+    '      if (p == target && (!IsWindowVisible(h) || IsIconic(h))) {',
+    '        ShowWindow(h, 9);',
+    '        SetForegroundWindow(h);',
+    '        acted++;',
+    '      }',
+    '      return true;',
+    '    }, IntPtr.Zero);',
+    '    return acted;',
+    '  }',
+    '}'
+  ) -join "`n"
+  Add-Type -TypeDefinition $winApiSource
+}
+
 function Write-Note([string]$text) {
   try {
     $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $text
@@ -39,6 +76,20 @@ for ($try = 1; $try -le $MaxTries; $try++) {
   }
 
   Write-Note ("start #{0} pid={1}" -f $try, $proc.Id)
+
+  # 等窗口真正出现；8 秒还没有就把隐藏的窗口叫回来。
+  for ($w = 0; $w -lt 16; $w++) {
+    Start-Sleep -Milliseconds 500
+    if ($proc.HasExited -or $proc.MainWindowHandle -ne 0) { break }
+  }
+  if (-not $proc.HasExited -and $proc.MainWindowHandle -eq 0) {
+    try {
+      if ([MediaryWindowApi]::Restore([uint32]$proc.Id) -gt 0) { Write-Note 'window was hidden, restored' }
+    } catch {
+      Write-Note ('restore window failed: ' + $_.Exception.Message)
+    }
+  }
+
   $proc.WaitForExit()
   $elapsed = [int]((Get-Date) - $proc.StartTime).TotalSeconds
   $code = $proc.ExitCode
