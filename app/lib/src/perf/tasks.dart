@@ -46,6 +46,13 @@ class TaskScheduler {
   /// 用户有输入之后，后台批量任务先安静这么久——手在动的时候不出重活。
   static const Duration interactionGrace = Duration(milliseconds: 220);
 
+  /// 交互期（手还在动）后台协作任务的让出间隔。
+  ///
+  /// 索引构视图、按日聚合这类活跑在 UI isolate 上，分片之间本来就只让出
+  /// 一个事件循环；用户拖滚动条时如果还按这个节奏跑，分片会插在拖动帧前面。
+  /// 手在动的时候把让出拉长到一帧的量级：活照跑，但不会挤掉拖动那一帧。
+  static const int interactionYieldMs = 12;
+
   /// 两次后台批量任务之间至少隔这么久。相当于给 CPU/内存加了个泄漏阀，
   /// 只会把「一次冲进去 8 张」摊成「每 40ms 一张」，峰值压力直接砍掉。
   static const Duration bulkGap = Duration(milliseconds: 40);
@@ -178,6 +185,13 @@ class TaskScheduler {
   /// 一样把控制权交回给 Flutter 的帧回调，只是不陪系统定时器睡觉。
   static const int normalYieldMs = 0;
 
+  /// 用户此刻手还在动（拖滚动条 / 滚轮 / 按住内容拖）。
+  ///
+  /// 这是比 [hasFocus] 更「当下」的一道闸：焦点回答「用户只看这一张」，
+  /// 交互回答「用户正在等这一帧」。两者同时存在时，先保交互——焦点里的
+  /// 取字节走 focus 档，不受影响；其它档一律不新开。
+  bool get interacting => DateTime.now().isBefore(_interactUntil);
+
   /// 当前是否有焦点。轻量：只读，不触发调度，可以在 `limitOf` 里放心调。
   bool get hasFocus {
     final f = _focus;
@@ -219,6 +233,12 @@ class TaskScheduler {
   /// 不在这里等焦点结束 —— 等就成了暂停，用户关掉预览时会发现自己刚才那一页
   /// 一步没动。
   Future<void> yieldForFocus([int normalMs = normalYieldMs]) async {
+    if (interacting) {
+      // 手在动：拖动那一帧永远排在后台分片前面。醒来一次就继续，不暂停。
+      await Future<void>.delayed(
+          const Duration(milliseconds: interactionYieldMs));
+      return;
+    }
     if (deepFocus) {
       // 用户正在看一张图：构视图把手让开，醒来一次就继续，不暂停。
       await Future<void>.delayed(const Duration(milliseconds: focusYieldMs));
@@ -324,12 +344,13 @@ class TaskScheduler {
     }
     if (tier == TaskTier.visible) {
       // 焦点期不再新开卡片解码：用户在预览里，卡片没人看。
-      if (hasFocus) return 0;
+      // 交互期同理：手在拖动，这一屏的图根本看不清，开解码只会抢帧。
+      if (hasFocus || interacting) return 0;
       if (calm || _pressure > 0) return 1;
       return base;
     }
-    // 后台档：安静期、高压期、焦点期都不跑。
-    if (calm || _pressure > 0 || hasFocus) return 0;
+    // 后台档：安静期、高压期、焦点期、交互期都不跑。
+    if (calm || _pressure > 0 || hasFocus || interacting) return 0;
     return base;
   }
 
@@ -342,12 +363,38 @@ class TaskScheduler {
     String one(TaskTier t) =>
         '${t.name}:${_running[t]}/${_queue[t]!.length}(${_started[t]})';
     return '${TaskTier.values.map(one).join(' ')}'
-        ' focus=${hasFocus ? 1 : 0} calm=${calm ? 1 : 0} pressure=$_pressure';
+        ' focus=${hasFocus ? 1 : 0} hand=${interacting ? 1 : 0}'
+        ' calm=${calm ? 1 : 0} pressure=$_pressure';
   }
 
-  /// 用户刚动过（按下、滚动、切图）。后台批量任务据此让路。
-  void noteInteraction() {
-    _interactUntil = DateTime.now().add(interactionGrace);
+  /// 交互闸门的唤醒定时器。
+  ///
+  /// `limitOf(visible/bulk)` 在交互期返回 0，队列只会被压住、不会自己醒来。
+  /// 这里在交互窗口结束时补一次 [pump]，把压住的活放出来。重复调用只维护
+  /// 一个定时器：手一直在动时它到点扑空一次，下一次 [noteInteraction] 再续。
+  Timer? _interactTimer;
+
+  void _armInteractionWake() {
+    if (_interactTimer != null) return;
+    final wait = _interactUntil.difference(DateTime.now());
+    _interactTimer = Timer(
+      wait > Duration.zero ? wait : const Duration(milliseconds: 1),
+      () {
+        _interactTimer = null;
+        // 到点了手还在动（连续拖拽）：继续等，别把活提前放出来。
+        if (interacting) {
+          _armInteractionWake();
+          return;
+        }
+        _pump();
+      },
+    );
+  }
+
+  /// 用户刚动过（按下、滚动、拖滚动条、滚轮）。后台任务据此让路。
+  void noteInteraction({Duration grace = interactionGrace}) {
+    _interactUntil = DateTime.now().add(grace);
+    _armInteractionWake();
     // 手还在动，说明预览没关：顺手续期，免得一份 8 秒的租约在长视频播放
     // 到第 9 秒时突然到期，后台重活凭空插回 40ms 的节奏里。
     final f = _focus;
