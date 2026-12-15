@@ -33,8 +33,18 @@ _trace.enabled
 # 根目录的取证截图（_t_*.png / _probe_*.png / _m_*.png 等）
 /_*.png
 
+# 根目录的临时脚本、探针文本与录屏（一次性的取证产物，不是源码）
+/_*.ps1
+/_*.js
+/_*.txt
+/*.mp4
+
+# GPU 排查留档（对比脚本 + 截图 + 一次性报告）
+_gpu_ab/
+
 # 编辑器/系统
 .vscode/
 .idea/
+.trae/
 Thumbs.db
 desktop.ini
