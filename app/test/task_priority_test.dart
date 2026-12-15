@@ -1,0 +1,46 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mediary/src/perf/tasks.dart';
+import 'package:mediary/src/thumbs.dart';
+
+void main() {
+  test('交互期 visible / bulk 不得新开，交互结束后自动放行', () async {
+    final scheduler = TaskScheduler.instance;
+    scheduler.noteInteraction(grace: const Duration(milliseconds: 40));
+    expect(scheduler.interacting, isTrue);
+    expect(scheduler.limitOf(TaskTier.visible), 0);
+    expect(scheduler.limitOf(TaskTier.bulk), 0);
+
+    final started = <String>[];
+    final visible = scheduler.visible(() async {
+      started.add('visible');
+      return 1;
+    });
+    final bulk = scheduler.bulk(() async {
+      started.add('bulk');
+      return 2;
+    });
+
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    expect(started, isEmpty,
+        reason: '手还在动的时候，卡片解码与后台重活都不该新开');
+
+    expect(await visible, 1);
+    expect(await bulk, 2);
+    expect(started, containsAll(<String>['visible', 'bulk']));
+    expect(scheduler.interacting, isFalse);
+  });
+
+  testWidgets('松手冷却：连续拖拽的间隙里不立刻挂回真卡', (tester) async {
+    // 先让交互窗口过期，避免上一个用例的余温影响这里。
+    await tester.pump(const Duration(milliseconds: 300));
+    ThumbEngine.beginScrub();
+    expect(ThumbEngine.scrubSignal.value, isTrue);
+
+    ThumbEngine.endScrubSoon();
+    expect(ThumbEngine.scrubSignal.value, isTrue,
+        reason: '松手后先进入冷却，下一次拖动可以直接续上');
+
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(ThumbEngine.scrubSignal.value, isFalse);
+  });
+}
