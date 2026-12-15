@@ -21,259 +21,282 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _Group(
-            title: '文件类型',
-            caption: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
-                '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，默认隐藏这类几乎没有展示意义的类型；'
-                '文件仍在索引里，点扩展名可逐个开关。源码、配置、压缩包、字体等不进入收纳范围。',
-            children: [
-              for (final g in kCollectedKindGroups)
-                _TypeRow(
-                  kind: g.kind,
-                  exts: g.exts,
-                  isShown: lib.isTypeShown,
-                  onToggle: lib.toggleTypeVisibility,
-                ),
-              _Row(
-                icon: Icons.tune,
-                title: '快捷操作',
-                subtitle:
-                    '当前展示 ${kCollectedKindGroups.fold<int>(0, (n, g) => n + g.exts.where(lib.isTypeShown).length)} 种扩展名，隐藏 ${lib.hiddenTypes.length} 种。',
-                trailing: Wrap(
-                  spacing: 6,
-                  children: [
-                    _Button(label: '全部显示', onTap: lib.showAllTypes),
-                    _Button(label: '恢复默认隐藏', onTap: lib.resetTypeVisibility),
-                  ],
-                ),
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
+      // 设置页也按组虚拟化：首屏不创建屏外几十组扩展名和高级设置控件。
+      scrollCacheExtent: const ScrollCacheExtent.pixels(240),
+      children: [
+        _Group(
+          title: '文件类型',
+          caption: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
+              '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，默认隐藏这类几乎没有展示意义的类型；'
+              '文件仍在索引里，点扩展名可逐个开关。源码、配置、压缩包、字体等不进入收纳范围。',
+          children: [
+            for (final g in kCollectedKindGroups)
+              _TypeRow(
+                kind: g.kind,
+                exts: g.exts,
+                isShown: lib.isTypeShown,
+                onToggle: lib.toggleTypeVisibility,
               ),
-            ],
-          ),
-          _MuteGroup(lib: lib),
-          _Group(
-            title: '本机扫描',
-            caption: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
-            children: [
+            _Row(
+              icon: Icons.tune,
+              title: '快捷操作',
+              subtitle:
+                  '当前展示 ${kCollectedKindGroups.fold<int>(0, (n, g) => n + g.exts.where(lib.isTypeShown).length)} 种扩展名，隐藏 ${lib.hiddenTypes.length} 种。',
+              trailing: Wrap(
+                spacing: 6,
+                children: [
+                  _Button(label: '全部显示', onTap: lib.showAllTypes),
+                  _Button(label: '恢复默认隐藏', onTap: lib.resetTypeVisibility),
+                ],
+              ),
+            ),
+          ],
+        ),
+        _MuteGroup(lib: lib),
+        _Group(
+          title: '本机扫描',
+          caption: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
+          children: [
+            _Row(
+              icon: lib.localOnline ? Icons.bolt : Icons.bolt_outlined,
+              title: lib.localOnline ? '本机索引已连接' : '本机索引未连接',
+              subtitle: lib.localOnline
+                  ? '${lib.localNote.isEmpty ? '等待索引…' : lib.localNote}${lib.localTotal > 0 ? ' · 已载入 ${lib.localLoaded} 个' : ''}'
+                      '${lib.localTotal > lib.localLoaded ? '（搜索可覆盖全部）' : ''}'
+                  : '启动 Mediary 时若扫描服务未运行，可点右侧按钮重试；也可以继续用下方的「添加文件夹」。',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (lib.localOnline) ...[
+                    _Button(
+                      label: lib.localScanning ? '扫描中…' : '重新扫描',
+                      onTap: lib.localScanning ? null : () => lib.rescanLocal(),
+                    ),
+                    const SizedBox(width: 8),
+                    if (lib.localTotal > lib.localLoaded)
+                      _Button(label: '载入更多', onTap: () => lib.loadLocalAll()),
+                    if (lib.localTotal > lib.localLoaded)
+                      const SizedBox(width: 8),
+                    _Button(label: '断开', onTap: () => lib.detachLocal()),
+                  ] else
+                    _Button(
+                        label: '连接',
+                        onTap: () => lib.connectLocal(announce: true)),
+                ],
+              ),
+            ),
+          ],
+        ),
+        _PermGroup(lib: lib),
+        _Group(
+          title: '索引与文件夹',
+          caption: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
+          children: [
+            for (final s in lib.sources)
               _Row(
-                icon: lib.localOnline ? Icons.bolt : Icons.bolt_outlined,
-                title: lib.localOnline ? '本机索引已连接' : '本机索引未连接',
-                subtitle: lib.localOnline
-                    ? '${lib.localNote.isEmpty ? '等待索引…' : lib.localNote}${lib.localTotal > 0 ? ' · 已载入 ${lib.localLoaded} 个' : ''}'
-                        '${lib.localTotal > lib.localLoaded ? '（搜索可覆盖全部）' : ''}'
-                    : '启动 Mediary 时若扫描服务未运行，可点右侧按钮重试；也可以继续用下方的「添加文件夹」。',
+                icon: s.isDemo
+                    ? Icons.science_outlined
+                    : s.isMachine
+                        ? Icons.computer
+                        : Icons.folder_outlined,
+                title: s.name,
+                subtitle:
+                    '${lib.items.where((i) => i.sourceId == s.id).length} 个文件 · ${humanSize(lib.items.where((i) => i.sourceId == s.id).fold(0, (sum, i) => sum + i.size))}',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (lib.localOnline) ...[
-                      _Button(
-                        label: lib.localScanning ? '扫描中…' : '重新扫描',
-                        onTap: lib.localScanning ? null : () => lib.rescanLocal(),
-                      ),
+                    Text(
+                        s.isDemo
+                            ? '示例'
+                            : s.isMachine
+                                ? '全盘'
+                                : '本地',
+                        style: Tx.faint),
+                    if (!s.isDemo && !s.isMachine) ...[
                       const SizedBox(width: 8),
-                      if (lib.localTotal > lib.localLoaded)
-                        _Button(label: '载入更多', onTap: () => lib.loadLocalAll()),
-                      if (lib.localTotal > lib.localLoaded) const SizedBox(width: 8),
-                      _Button(label: '断开', onTap: () => lib.detachLocal()),
-                    ] else
-                      _Button(label: '连接', onTap: () => lib.connectLocal(announce: true)),
+                      _Button(
+                          label: '重新扫描', onTap: () => lib.refreshSource(s.id)),
+                    ],
+                    if (s.isMachine) ...[
+                      const SizedBox(width: 8),
+                      _Button(
+                        label: lib.localScanning ? '扫描中…' : '刷新索引',
+                        onTap: lib.localScanning
+                            ? null
+                            : () => lib.refreshLocal(announce: true),
+                      ),
+                    ],
                   ],
                 ),
               ),
-            ],
-          ),
-          _PermGroup(lib: lib),
-          _Group(
-            title: '索引与文件夹',
-            caption: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
-            children: [
-              for (final s in lib.sources)
-                _Row(
-                  icon: s.isDemo
-                      ? Icons.science_outlined
-                      : s.isMachine
-                          ? Icons.computer
-                          : Icons.folder_outlined,
-                  title: s.name,
-                  subtitle: '${lib.items.where((i) => i.sourceId == s.id).length} 个文件 · ${humanSize(lib.items.where((i) => i.sourceId == s.id).fold(0, (sum, i) => sum + i.size))}',
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(s.isDemo ? '示例' : s.isMachine ? '全盘' : '本地', style: Tx.faint),
-                      if (!s.isDemo && !s.isMachine) ...[
-                        const SizedBox(width: 8),
-                        _Button(label: '重新扫描', onTap: () => lib.refreshSource(s.id)),
-                      ],
-                      if (s.isMachine) ...[
-                        const SizedBox(width: 8),
-                        _Button(
-                          label: lib.localScanning ? '扫描中…' : '刷新索引',
-                          onTap: lib.localScanning ? null : () => lib.refreshLocal(announce: true),
-                        ),
-                      ],
-                    ],
-                  ),
+            if (lib.sources.isEmpty)
+              Text('还没有文件夹。添加文件夹后，Mediary 只读取元数据与缩略图所需的内容。',
+                  style: Tx.faint.copyWith(height: 1.6)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _Button(label: '添加文件夹', onTap: () => lib.importFolder()),
+                const SizedBox(width: 8),
+                _Button(label: '载入示例库', onTap: () => lib.loadDemo()),
+                const SizedBox(width: 8),
+                _Button(
+                  label: '清空索引',
+                  danger: true,
+                  onTap: () => _confirmClear(context),
                 ),
-              if (lib.sources.isEmpty)
-                Text('还没有文件夹。添加文件夹后，Mediary 只读取元数据与缩略图所需的内容。', style: Tx.faint.copyWith(height: 1.6)),
-              const SizedBox(height: 8),
-              Row(
+              ],
+            ),
+            const SizedBox(height: 10),
+            _Row(
+              icon: Icons.straighten,
+              title: '总占用',
+              subtitle:
+                  '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
+              trailing:
+                  Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
+            ),
+            _Row(
+              icon: Icons.refresh,
+              title: '增量更新',
+              subtitle: lib.lastChangeSet == null
+                  ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
+                  : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
+              trailing: Text(
+                lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
+                style: Tx.faint,
+              ),
+            ),
+          ],
+        ),
+        _Group(
+          title: '展示',
+          caption: '同一媒体文件在不同布局里只改变尺寸，不改变裁剪内容。',
+          children: [
+            _ChoiceRow<CropMode>(
+              title: '图片裁剪',
+              subtitle: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
+              value: lib.cropMode,
+              options: const {
+                CropMode.original: '原图比例',
+                CropMode.smart: '智能裁剪',
+                CropMode.fill: '填充',
+              },
+              onChanged: lib.setCropMode,
+            ),
+            _Row(
+              icon: Icons.view_column,
+              title: '默认布局',
+              subtitle: '全部文件仍可手动切换：列宽瀑布流、行式瀑布流、网格、时间轴、文件夹、列表。',
+              trailing: Wrap(
+                spacing: 6,
                 children: [
-                  _Button(label: '添加文件夹', onTap: () => lib.importFolder()),
-                  const SizedBox(width: 8),
-                  _Button(label: '载入示例库', onTap: () => lib.loadDemo()),
-                  const SizedBox(width: 8),
-                  _Button(
-                    label: '清空索引',
-                    danger: true,
-                    onTap: () => _confirmClear(context),
-                  ),
+                  for (final v in LibraryView.values)
+                    _TinyChip(
+                      label: switch (v) {
+                        LibraryView.waterfall => '列宽瀑布流',
+                        LibraryView.masonry => '行式瀑布流',
+                        LibraryView.grid => '网格',
+                        LibraryView.timeline => '时间轴',
+                        LibraryView.folder => '文件夹',
+                        LibraryView.list => '列表',
+                      },
+                      active: lib.view == v,
+                      onTap: () => lib.setView(v),
+                    ),
                 ],
               ),
-              const SizedBox(height: 10),
-              _Row(
-                icon: Icons.straighten,
-                title: '总占用',
-                subtitle: '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
-                trailing: Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
+            ),
+          ],
+        ),
+        _Group(
+          title: '自动化',
+          caption: '自动判断会随文件变化更新；你手动修正过的结果会优先保留，随时可以关掉。',
+          children: [
+            _SwitchRow(
+              title: '自动分类',
+              subtitle: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
+              value: lib.autoClassify,
+              onChanged: lib.setAutoClassify,
+            ),
+            _SwitchRow(
+              title: '自动集合',
+              subtitle: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
+              value: lib.autoCollections,
+              onChanged: lib.setAutoCollections,
+            ),
+            _SwitchRow(
+              title: '偏好学习',
+              subtitle: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
+              value: lib.learnPreference,
+              onChanged: lib.setLearnPreference,
+            ),
+          ],
+        ),
+        const MetaWriteGroup(),
+        _Group(
+          title: '首页模块',
+          caption: '模块顺序和显隐会保存；隐藏的模块随时可以恢复。',
+          children: [
+            for (var i = 0; i < lib.moduleOrder.length; i++)
+              _ModuleRow(
+                id: lib.moduleOrder[i],
+                index: i,
+                last: i == lib.moduleOrder.length - 1,
+                hidden: lib.moduleHidden[lib.moduleOrder[i]] == true,
+                onUp: () => lib.moveModule(lib.moduleOrder[i], -1),
+                onDown: () => lib.moveModule(lib.moduleOrder[i], 1),
+                onToggle: () => lib.setModuleHidden(lib.moduleOrder[i],
+                    lib.moduleHidden[lib.moduleOrder[i]] != true),
               ),
-              _Row(
-                icon: Icons.refresh,
-                title: '增量更新',
-                subtitle: lib.lastChangeSet == null
-                    ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
-                    : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
-                trailing: Text(
-                  lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
-                  style: Tx.faint,
-                ),
-              ),
-            ],
-          ),
-          _Group(
-            title: '展示',
-            caption: '同一媒体文件在不同布局里只改变尺寸，不改变裁剪内容。',
-            children: [
-              _ChoiceRow<CropMode>(
-                title: '图片裁剪',
-                subtitle: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
-                value: lib.cropMode,
-                options: const {
-                  CropMode.original: '原图比例',
-                  CropMode.smart: '智能裁剪',
-                  CropMode.fill: '填充',
-                },
-                onChanged: lib.setCropMode,
-              ),
-              _Row(
-                icon: Icons.view_column,
-                title: '默认布局',
-                subtitle: '全部文件仍可手动切换：列宽瀑布流、行式瀑布流、网格、时间轴、文件夹、列表。',
-                trailing: Wrap(
-                  spacing: 6,
-                  children: [
-                    for (final v in LibraryView.values)
-                      _TinyChip(
-                        label: switch (v) {
-                          LibraryView.waterfall => '列宽瀑布流',
-                          LibraryView.masonry => '行式瀑布流',
-                          LibraryView.grid => '网格',
-                          LibraryView.timeline => '时间轴',
-                          LibraryView.folder => '文件夹',
-                          LibraryView.list => '列表',
-                        },
-                        active: lib.view == v,
-                        onTap: () => lib.setView(v),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          _Group(
-            title: '自动化',
-            caption: '自动判断会随文件变化更新；你手动修正过的结果会优先保留，随时可以关掉。',
-            children: [
-              _SwitchRow(
-                title: '自动分类',
-                subtitle: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
-                value: lib.autoClassify,
-                onChanged: lib.setAutoClassify,
-              ),
-              _SwitchRow(
-                title: '自动集合',
-                subtitle: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
-                value: lib.autoCollections,
-                onChanged: lib.setAutoCollections,
-              ),
-              _SwitchRow(
-                title: '偏好学习',
-                subtitle: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
-                value: lib.learnPreference,
-                onChanged: lib.setLearnPreference,
-              ),
-            ],
-          ),
-          const MetaWriteGroup(),
-          _Group(
-            title: '首页模块',
-            caption: '模块顺序和显隐会保存；隐藏的模块随时可以恢复。',
-            children: [
-              for (var i = 0; i < lib.moduleOrder.length; i++)
-                _ModuleRow(
-                  id: lib.moduleOrder[i],
-                  index: i,
-                  last: i == lib.moduleOrder.length - 1,
-                  hidden: lib.moduleHidden[lib.moduleOrder[i]] == true,
-                  onUp: () => lib.moveModule(lib.moduleOrder[i], -1),
-                  onDown: () => lib.moveModule(lib.moduleOrder[i], 1),
-                  onToggle: () => lib.setModuleHidden(lib.moduleOrder[i], lib.moduleHidden[lib.moduleOrder[i]] != true),
-                ),
-            ],
-          ),
-          _Group(
-            title: '缓存与隐私',
-            caption: '缩略图只存在内存，刷新页面即释放；收藏、标签和纠正只存在本机。',
-            children: [
-              _Row(
-                icon: Icons.cached,
-                title: '缩略图缓存',
-                subtitle: '${thumbs.cachedCount} 项 · ${humanSize(thumbs.cachedBytes)} · 上限 96 MB',
-                trailing: _Button(label: '清空缓存', onTap: () {
-                  thumbs.clear();
-                  lib.toast('缩略图缓存已清空');
-                }),
-              ),
-              _Row(
-                icon: Icons.shield_outlined,
-                title: '数据边界',
-                subtitle: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
-                trailing: const Icon(Icons.lock_outline, size: 13, color: Pal.text4),
-              ),
-              _Row(
-                icon: Icons.tune,
-                title: '本地偏好',
-                subtitle: '自动分类 / 自动集合 / 偏好学习 / 模块顺序 / 裁剪方式 / 文件类型显示',
-                trailing: _Button(label: '恢复默认', onTap: () {
-                  lib.setAutoClassify(true);
-                  lib.setAutoCollections(true);
-                  lib.setLearnPreference(true);
-                  lib.setCropMode(CropMode.original);
-                  lib.moduleOrder = List<String>.from(kHomeModules);
-                  lib.moduleHidden = {};
-                  lib.setModuleHidden('today', false);
-                  lib.resetTypeVisibility();
-                  lib.toast('已恢复默认设置');
-                }),
-              ),
-            ],
-          ),
-        ],
-      ),
+          ],
+        ),
+        _Group(
+          title: '缓存与隐私',
+          caption: '缩略图只存在内存，刷新页面即释放；收藏、标签和纠正只存在本机。',
+          children: [
+            _Row(
+              icon: Icons.cached,
+              title: '缩略图缓存',
+              subtitle:
+                  '${thumbs.cachedCount} 项 · ${humanSize(thumbs.cachedBytes)} · 上限 96 MB',
+              trailing: _Button(
+                  label: '清空缓存',
+                  onTap: () {
+                    thumbs.clear();
+                    lib.toast('缩略图缓存已清空');
+                  }),
+            ),
+            _Row(
+              icon: Icons.shield_outlined,
+              title: '数据边界',
+              subtitle: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
+              trailing:
+                  const Icon(Icons.lock_outline, size: 13, color: Pal.text4),
+            ),
+            _Row(
+              icon: Icons.tune,
+              title: '本地偏好',
+              subtitle: '自动分类 / 自动集合 / 偏好学习 / 模块顺序 / 裁剪方式 / 文件类型显示',
+              trailing: _Button(
+                  label: '恢复默认',
+                  onTap: () {
+                    lib.setAutoClassify(true);
+                    lib.setAutoCollections(true);
+                    lib.setLearnPreference(true);
+                    lib.setCropMode(CropMode.original);
+                    lib.moduleOrder = List<String>.from(kHomeModules);
+                    lib.moduleHidden = {};
+                    lib.setModuleHidden('today', false);
+                    lib.resetTypeVisibility();
+                    lib.toast('已恢复默认设置');
+                  }),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -282,11 +305,17 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
-        title: const Text('清空媒体库索引？', style: TextStyle(fontSize: 15, color: Pal.text)),
-        content: Text('只会移除 Mediary 里的索引与缩略图，不会删除或修改任何原始文件。', style: Tx.dim.copyWith(color: Pal.text3)),
+        title: const Text('清空媒体库索引？',
+            style: TextStyle(fontSize: 15, color: Pal.text)),
+        content: Text('只会移除 Mediary 里的索引与缩略图，不会删除或修改任何原始文件。',
+            style: Tx.dim.copyWith(color: Pal.text3)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('清空', style: TextStyle(color: Pal.danger))),
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('清空', style: TextStyle(color: Pal.danger))),
         ],
       ),
     );
@@ -298,7 +327,8 @@ class SettingsPage extends StatelessWidget {
 }
 
 class _Group extends StatelessWidget {
-  const _Group({required this.title, required this.caption, required this.children});
+  const _Group(
+      {required this.title, required this.caption, required this.children});
   final String title;
   final String caption;
   final List<Widget> children;
@@ -317,7 +347,11 @@ class _Group extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Pal.text2)),
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Pal.text2)),
               const Spacer(),
             ],
           ),
@@ -353,7 +387,8 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
+      decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -368,7 +403,9 @@ class _Row extends StatelessWidget {
                 Text(subtitle, style: Tx.faint.copyWith(height: 1.5)),
                 if (feedback != null) ...[
                   const SizedBox(height: 1),
-                  Text(feedback!, style: Tx.faint.copyWith(color: feedbackColor ?? Pal.text3, height: 1.5)),
+                  Text(feedback!,
+                      style: Tx.faint.copyWith(
+                          color: feedbackColor ?? Pal.text3, height: 1.5)),
                 ],
               ],
             ),
@@ -381,7 +418,11 @@ class _Row extends StatelessWidget {
 }
 
 class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({required this.title, required this.subtitle, required this.value, required this.onChanged});
+  const _SwitchRow(
+      {required this.title,
+      required this.subtitle,
+      required this.value,
+      required this.onChanged});
   final String title;
   final String subtitle;
   final bool value;
@@ -399,7 +440,12 @@ class _SwitchRow extends StatelessWidget {
 }
 
 class _ChoiceRow<T> extends StatelessWidget {
-  const _ChoiceRow({required this.title, required this.subtitle, required this.value, required this.options, required this.onChanged});
+  const _ChoiceRow(
+      {required this.title,
+      required this.subtitle,
+      required this.value,
+      required this.options,
+      required this.onChanged});
   final String title;
   final String subtitle;
   final T value;
@@ -416,7 +462,10 @@ class _ChoiceRow<T> extends StatelessWidget {
         spacing: 5,
         children: [
           for (final entry in options.entries)
-            _TinyChip(label: entry.value, active: value == entry.key, onTap: () => onChanged(entry.key)),
+            _TinyChip(
+                label: entry.value,
+                active: value == entry.key,
+                onTap: () => onChanged(entry.key)),
         ],
       ),
     );
@@ -440,7 +489,8 @@ class _Switch extends StatelessWidget {
         decoration: BoxDecoration(
           color: value ? const Color(0x3DE8B473) : const Color(0x12FFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
-          border: Border.all(color: value ? Pal.accentLine : Colors.transparent),
+          border:
+              Border.all(color: value ? Pal.accentLine : Colors.transparent),
         ),
         child: Align(
           alignment: value ? Alignment.centerRight : Alignment.centerLeft,
@@ -527,7 +577,8 @@ class _MuteGroupState extends State<_MuteGroup> {
                         isDense: true,
                         hintText: '批量规则，例：_h*.png  或  */backup/*',
                         hintStyle: Tx.faint.copyWith(color: Pal.text4),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 7),
                         filled: true,
                         fillColor: const Color(0x0FFFFFFF),
                         border: OutlineInputBorder(
@@ -538,9 +589,15 @@ class _MuteGroupState extends State<_MuteGroup> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  _TinyChip(label: '文件名', active: _byName, onTap: () => setState(() => _byName = true)),
+                  _TinyChip(
+                      label: '文件名',
+                      active: _byName,
+                      onTap: () => setState(() => _byName = true)),
                   const SizedBox(width: 5),
-                  _TinyChip(label: '路径', active: !_byName, onTap: () => setState(() => _byName = false)),
+                  _TinyChip(
+                      label: '路径',
+                      active: !_byName,
+                      onTap: () => setState(() => _byName = false)),
                   const SizedBox(width: 8),
                   _Button(label: '添加', onTap: _add),
                   const SizedBox(width: 10),
@@ -553,26 +610,36 @@ class _MuteGroupState extends State<_MuteGroup> {
             ),
             for (final r in lib.muteRules)
               _Row(
-                icon: r.byName ? Icons.label_outline : Icons.folder_off_outlined,
+                icon:
+                    r.byName ? Icons.label_outline : Icons.folder_off_outlined,
                 title: r.label,
-                subtitle: '${r.scopeLabel} · ${r.summary} · 命中 ${byRule[r.id] ?? 0} 项',
+                subtitle:
+                    '${r.scopeLabel} · ${r.summary} · 命中 ${byRule[r.id] ?? 0} 项',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _Button(label: '删除', danger: true, onTap: () => lib.removeMuteRule(r.id)),
+                    _Button(
+                        label: '删除',
+                        danger: true,
+                        onTap: () => lib.removeMuteRule(r.id)),
                     const SizedBox(width: 6),
-                    _Switch(value: r.enabled, onChanged: (_) => lib.toggleMuteRule(r.id)),
+                    _Switch(
+                        value: r.enabled,
+                        onChanged: (_) => lib.toggleMuteRule(r.id)),
                   ],
                 ),
               ),
             if (lib.muteRules.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text('规则已清空，所有文件都按普通文件对待。', style: Tx.faint.copyWith(height: 1.6)),
+                child: Text('规则已清空，所有文件都按普通文件对待。',
+                    style: Tx.faint.copyWith(height: 1.6)),
               ),
             _SwitchRow(
               title: '不关注条目沉到列表末尾',
-              subtitle: lib.muteSink ? '开启：命中的文件排在每组最后，正常内容先出现。' : '关闭：命中的文件回到正常排序，方便核对。',
+              subtitle: lib.muteSink
+                  ? '开启：命中的文件排在每组最后，正常内容先出现。'
+                  : '关闭：命中的文件回到正常排序，方便核对。',
               value: lib.muteSink,
               onChanged: (_) => lib.toggleMuteSink(),
             ),
@@ -584,7 +651,11 @@ class _MuteGroupState extends State<_MuteGroup> {
 }
 
 class _TypeRow extends StatelessWidget {
-  const _TypeRow({required this.kind, required this.exts, required this.isShown, required this.onToggle});
+  const _TypeRow(
+      {required this.kind,
+      required this.exts,
+      required this.isShown,
+      required this.onToggle});
   final MediaKind kind;
   final List<String> exts;
   final bool Function(String) isShown;
@@ -601,9 +672,14 @@ class _TypeRow extends StatelessWidget {
             children: [
               Icon(_icon, size: 14, color: Pal.text3),
               const SizedBox(width: 8),
-              Text(kind.label, style: const TextStyle(fontSize: 12, color: Pal.text2, fontWeight: FontWeight.w600)),
+              Text(kind.label,
+                  style: const TextStyle(
+                      fontSize: 12,
+                      color: Pal.text2,
+                      fontWeight: FontWeight.w600)),
               const Spacer(),
-              Text('${exts.where(isShown).length} / ${exts.length} 个扩展名', style: Tx.faint),
+              Text('${exts.where(isShown).length} / ${exts.length} 个扩展名',
+                  style: Tx.faint),
             ],
           ),
           const SizedBox(height: 7),
@@ -612,7 +688,8 @@ class _TypeRow extends StatelessWidget {
             runSpacing: 6,
             children: [
               for (final e in exts)
-                _TinyChip(label: '.$e', active: isShown(e), onTap: () => onToggle(e)),
+                _TinyChip(
+                    label: '.$e', active: isShown(e), onTap: () => onToggle(e)),
             ],
           ),
         ],
@@ -638,7 +715,8 @@ class _TypeRow extends StatelessWidget {
 }
 
 class _TinyChip extends StatelessWidget {
-  const _TinyChip({required this.label, required this.active, required this.onTap});
+  const _TinyChip(
+      {required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -652,16 +730,22 @@ class _TinyChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: active ? Pal.accentSoft : const Color(0x08FFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
-          border: Border.all(color: active ? Pal.accentLine : Colors.transparent),
+          border:
+              Border.all(color: active ? Pal.accentLine : Colors.transparent),
         ),
-        child: Text(label, style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
+        child: Text(label,
+            style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
       ),
     );
   }
 }
 
 class _Button extends StatelessWidget {
-  const _Button({required this.label, required this.onTap, this.danger = false, this.disabled = false});
+  const _Button(
+      {required this.label,
+      required this.onTap,
+      this.danger = false,
+      this.disabled = false});
   final String label;
   final VoidCallback? onTap;
   final bool danger;
@@ -678,10 +762,12 @@ class _Button extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: danger ? const Color(0x1FE0776B) : const Color(0x0FFFFFFF),
-          borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: danger ? const Color(0x55E0776B) : Colors.transparent),
-        ),
-        child: Text(label, style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(
+                color: danger ? const Color(0x55E0776B) : Colors.transparent),
+          ),
+          child: Text(label,
+              style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
         ),
       ),
     );
@@ -720,19 +806,31 @@ class _ModuleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
+      decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         children: [
           Text('${index + 1}', style: Tx.faint.copyWith(color: Pal.text4)),
           const SizedBox(width: 10),
-          Expanded(child: Text(_names[id] ?? id, style: Tx.body2.copyWith(color: hidden ? Pal.text4 : Pal.text2))),
+          Expanded(
+              child: Text(_names[id] ?? id,
+                  style: Tx.body2
+                      .copyWith(color: hidden ? Pal.text4 : Pal.text2))),
           if (hidden)
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: Text('已隐藏', style: Tx.faint.copyWith(color: Pal.accent2)),
             ),
-          SoftIconButton(icon: Icons.arrow_upward, size: 24, onTap: index == 0 ? null : onUp, tooltip: '上移'),
-          SoftIconButton(icon: Icons.arrow_downward, size: 24, onTap: last ? null : onDown, tooltip: '下移'),
+          SoftIconButton(
+              icon: Icons.arrow_upward,
+              size: 24,
+              onTap: index == 0 ? null : onUp,
+              tooltip: '上移'),
+          SoftIconButton(
+              icon: Icons.arrow_downward,
+              size: 24,
+              onTap: last ? null : onDown,
+              tooltip: '下移'),
           const SizedBox(width: 4),
           _Switch(value: !hidden, onChanged: (_) => onToggle()),
         ],
@@ -856,7 +954,8 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
         _Row(
           icon: Icons.timer_outlined,
           title: '单文件写入超时阈值',
-          subtitle: '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
+          subtitle:
+              '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
           feedback: _feedback(_timeoutError, 'timeout'),
           feedbackColor: _feedbackColor(_timeoutError),
           trailing: _NumberField(
@@ -913,7 +1012,8 @@ class _NumberField extends StatelessWidget {
             onSubmitted: (_) => onSubmitted(),
             decoration: InputDecoration(
               isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
               filled: true,
               fillColor: const Color(0x0FFFFFFF),
               border: OutlineInputBorder(
@@ -1000,7 +1100,8 @@ class _PermGroupState extends State<_PermGroup> {
       widget.lib.toast('已复制授权命令，在终端里跑一次即可');
       return;
     }
-    widget.lib.toast(r.clean ? '全部位置都可读，不需要进一步授权' : 'Windows 上被 ACL 挡住的目录属于系统保护，跳过即可');
+    widget.lib.toast(
+        r.clean ? '全部位置都可读，不需要进一步授权' : 'Windows 上被 ACL 挡住的目录属于系统保护，跳过即可');
   }
 
   Future<void> _restartService() async {

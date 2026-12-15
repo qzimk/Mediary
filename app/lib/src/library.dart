@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart'
-    show SchedulerBinding, SchedulerPhase;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show rootBundle;
 
 import 'attention.dart';
@@ -16,12 +15,11 @@ import 'imps/pipeline.dart';
 import 'models.dart';
 import 'mute_rules.dart';
 import 'perf.dart';
-import 'perf/frames.dart' show traceSpan;
+import 'perf/frames.dart' show traceSpan, traceAwait;
 import 'perf/tasks.dart' show TaskScheduler, FocusHandle;
 import 'plat/dom.dart';
 import 'plat/trace.dart';
 import 'thumbs.dart';
-
 
 part 'core/library/models.dart';
 part 'core/library/demo_files.dart';
@@ -375,7 +373,9 @@ class Library extends ChangeNotifier {
     _offerPage = null;
     _bumpAttn();
     notifyListeners();
-    final label = LibraryView.values.firstWhere((e) => e.name == v, orElse: () => view).label;
+    final label = LibraryView.values
+        .firstWhere((e) => e.name == v, orElse: () => view)
+        .label;
     toast(hide ? '「$label」已隐藏低关注度文件，可随时在关注度菜单里调回来' : '「$label」只降权不隐藏');
   }
 
@@ -440,17 +440,19 @@ class Library extends ChangeNotifier {
 
   int _mutedTotalCache = -1;
   int _mutedTotalValue = 0;
+  bool _muteStatsPending = false;
 
   /// 全库被静默的条数。索引总数不减，这里只是把其中多少项标出来。
+  ///
+  /// **取数时不再扫全库。** 这一遍是 17.5 万次目录规则匹配，实测 0.7–1.0 秒。
+  /// 它原来挂在首页 build 里，冷启动展开侧栏那一帧就是这么被顶到 2 秒的
+  /// （门禁 F4 的 B6：STALL 1045ms，紧随其后的帧 wait=2359ms）。
+  /// 改成取数只读上一次算好的数，统计交给 [_scheduleMuteStats] 分片跑：
+  /// 这个数目只是脚注，晚一两帧出现没人等它，但少掉的那一秒是实打实的。
   int get mutedTotal {
     if (_mutedTotalCache == _muteVersion) return _mutedTotalValue;
-    var n = 0;
-    for (final i in items) {
-      if (isMuted(i)) n++;
-    }
-    _mutedTotalCache = _muteVersion;
-    _mutedTotalValue = n;
-    return n;
+    _scheduleMuteStats();
+    return _mutedTotalValue;
   }
 
   Map<String, int> _mutedByRuleCache = const {};
@@ -459,14 +461,60 @@ class Library extends ChangeNotifier {
   /// 每条规则各命中多少项（设置页按规则列出来，可逐条关掉）。
   Map<String, int> get mutedByRule {
     if (_mutedByRuleVersion == _muteVersion) return _mutedByRuleCache;
-    final map = <String, int>{for (final r in muteRules) r.id: 0};
-    for (final i in items) {
-      final id = muteRuleOf(i);
-      if (id != null) map[id] = (map[id] ?? 0) + 1;
+    _scheduleMuteStats();
+    return _mutedByRuleCache;
+  }
+
+  /// 全库静默统计：分片跑、每片让出，绝不落在帧里。版本变了就作废重排。
+  void _scheduleMuteStats() {
+    if (_muteStatsPending) return;
+    final atVersion = _muteVersion;
+    final rules = List<MuteRule>.of(muteRules);
+    _muteStatsPending = true;
+    // 先把每条规则的骨架交出去：设置页按规则逐行列出，不能因为没算完就少一行。
+    _mutedByRuleCache = {for (final r in rules) r.id: 0};
+    _computeMuteStats(atVersion, rules);
+  }
+
+  Future<void> _computeMuteStats(int atVersion, List<MuteRule> rules) async {
+    // 这一让很关键：别让第一片正好落在触发取数的那一帧里。
+    await _viewBreath();
+    if (atVersion != _muteVersion) {
+      _restartMuteStats();
+      return;
+    }
+    // 统计期间索引可能还在并入，走一份快照，避免分片之间被改到。
+    final snapshot = List<MediaItem>.of(items);
+    final map = <String, int>{for (final r in rules) r.id: 0};
+    var total = 0;
+    for (var index = 0; index < snapshot.length; index++) {
+      final id = muteRuleOf(snapshot[index]);
+      if (id != null) {
+        map[id] = (map[id] ?? 0) + 1;
+        total++;
+      }
+      if ((index & 2047) == 2047) {
+        await _viewBreath();
+        if (atVersion != _muteVersion) {
+          // 规则或索引变了：这次结果作废，立刻按新版本重排。
+          _restartMuteStats();
+          return;
+        }
+      }
     }
     _mutedByRuleCache = map;
-    _mutedByRuleVersion = _muteVersion;
-    return map;
+    _mutedByRuleVersion = atVersion;
+    // 设置页会同帧读分组和总数，一次统计落下两份缓存。
+    _mutedTotalValue = total;
+    _mutedTotalCache = atVersion;
+    _muteStatsPending = false;
+    if (hasListeners) notifyListeners();
+  }
+
+  /// 作废当前统计并按最新版本重排一次：闸门交还，下一轮自己去跑。
+  void _restartMuteStats() {
+    _muteStatsPending = false;
+    _scheduleMuteStats();
   }
 
   void _bumpMute() {
@@ -518,7 +566,8 @@ class Library extends ChangeNotifier {
         return false;
       }
     }
-    final id = 'user-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final id =
+        'user-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
     muteRules = [
       ...muteRules,
       MuteRule(
@@ -544,7 +593,13 @@ class Library extends ChangeNotifier {
   }
 
   /// 真正讲「视图」的页面：询问卡片只在这些页面上出现。
-  bool get isLibraryPage => !const {'recap', 'favorites', 'recent', 'settings', 'collections'}.contains(page);
+  bool get isLibraryPage => !const {
+        'recap',
+        'favorites',
+        'recent',
+        'settings',
+        'collections'
+      }.contains(page);
 
   /// 询问卡只在「提问时的那个页面」显示；切走就收起来，回来还能再答。
   String? _offerPage;
@@ -707,6 +762,7 @@ class Library extends ChangeNotifier {
       DateTime.now().difference(_wheelDemandAt).inMilliseconds < 400;
   int _viewGeneration = 0;
   String _viewKey = '';
+
   /// 上一次任务的「身份」：页面 + 查询 + 视图。同一身份下的重算是刷新，
   /// 不能先把旧结果清空——清空会把整棵滚动视图换成骨架屏，ScrollPosition
   /// 随之销毁，用户就被弹回顶端。身份变了才是真正的换页。
@@ -725,6 +781,14 @@ class Library extends ChangeNotifier {
 
   /// Shell 在 build 里发现窗口尺寸变了就调这里。
   void noteResize() => _resizeAt = DateTime.now();
+
+  /// 手还在改尺寸（拖面板 / 拖窗口）的 120ms 窗口。
+  ///
+  /// 虚拟网格据此把「几何重算」推迟到停手之后：拖面板时宽度一帧一变，
+  /// 每变一次都起一份后台排布，用户看到的是重排追不上手、卡在原地。
+  /// 拖动期间维持旧布局（只是视口宽窄变了），停手一次性排准。
+  bool get resizing =>
+      DateTime.now().difference(_resizeAt).inMilliseconds < 120;
 
   /// 构视图当前走到哪一步。界面据此决定「该显示骨架、还是显示上次的结果」，
   /// 也供取证通道读一行 `stage=…`。
@@ -790,6 +854,10 @@ class Library extends ChangeNotifier {
   double scrollOffsetOf(String key) => scrollOffsets[key] ?? 0;
 
   /// 记录滚动位置。高频调用，只在内容真的变化时写盘（≥400ms 一次）。
+  ///
+  /// 手还在动的时候不写：一次落盘是「整表 JSON 编码 + 同步写 prefs.json」，
+  /// 金额不大，但正好落在拖动帧上就是一次可感知的顿挫。改为交互结束
+  /// 400ms 后补写一次，位置一样不会丢（[flushScroll] 还会兜底）。
   void rememberScroll(String key, double value) {
     if (!value.isFinite) return;
     scrollOffsets[key] = value;
@@ -797,12 +865,30 @@ class Library extends ChangeNotifier {
     _scrollDirtyValue = value;
     final now = DateTime.now();
     if (now.difference(_scrollSavedAt).inMilliseconds < 400) return;
+    if (TaskScheduler.instance.interacting) {
+      _persistScrollSoon();
+      return;
+    }
     _scrollSavedAt = now;
     _persistScroll();
   }
 
+  Timer? _scrollPersistTimer;
+
+  void _persistScrollSoon() {
+    _scrollPersistTimer?.cancel();
+    _scrollPersistTimer = Timer(const Duration(milliseconds: 400), () {
+      _scrollPersistTimer = null;
+      if (_scrollDirtyKey.isEmpty) return;
+      _scrollSavedAt = DateTime.now();
+      _persistScroll();
+    });
+  }
+
   void flushScroll() {
     if (_scrollDirtyKey.isEmpty) return;
+    _scrollPersistTimer?.cancel();
+    _scrollPersistTimer = null;
     _persistScroll();
   }
 
@@ -833,7 +919,8 @@ class Library extends ChangeNotifier {
   /// 展开本身是同步的（数据早就在内存里），用户看不到任何动作；界面据此
   /// 闪一条「正在载入」提示，让「滚轮到底 → 有新内容」这件事有反馈。
   final ValueNotifier<int> viewBatchSignal = ValueNotifier<int>(0);
-  bool get hasMoreItems => !_viewLoading && _viewVisible.length < _viewAll.length;
+  bool get hasMoreItems =>
+      !_viewLoading && _viewVisible.length < _viewAll.length;
 
   /// 当前页面是不是「文件流」——即会一批批展开列表的那些视图。
   ///
@@ -841,6 +928,7 @@ class Library extends ChangeNotifier {
   /// 它们都不吃 [_viewVisible] 的批量上限，底栏也就不该报「显示 120 / 已匹配」。
   bool get isFileStream =>
       !const {'recap', 'collections', 'settings', 'dups'}.contains(page);
+
   /// 进度只在「还在整理」时有意义。整理完了就是 100%——
   /// 索引是分批灌进来的，较早跑完的构视图 `_viewScanned` 会停在当时
   /// 的条数上，硬除以后来的总量会报出「已完成但 4%」这种自相矛盾的读数。
@@ -873,6 +961,7 @@ class Library extends ChangeNotifier {
   }
 
   bool _countsRunning = false;
+
   /// 压力测试用：什么时候排的队、什么时候真正开始跑。
   DateTime? _countsScheduledAt;
   DateTime? _countsStartedAt;
@@ -884,8 +973,10 @@ class Library extends ChangeNotifier {
   List<HomeModule> _homeCache = const [];
   bool _homeRunning = false;
   bool get collectionsLoading =>
-      _collectionsRunning || (_collectionsVersion != _version && items.isNotEmpty);
-  bool get homeLoading => _homeRunning || (_homeVersion != _version && items.isNotEmpty);
+      _collectionsRunning ||
+      (_collectionsVersion != _version && items.isNotEmpty);
+  bool get homeLoading =>
+      _homeRunning || (_homeVersion != _version && items.isNotEmpty);
 
   /// 数据本体变化（文件 / 标签 / 收藏 / 集合 / 派生元数据 / 类型显隐）。
   void _touchData() {
@@ -929,13 +1020,16 @@ class Library extends ChangeNotifier {
         autoCollections = (map['autoCollections'] as bool?) ?? true;
         learnPreference = (map['learnPreference'] as bool?) ?? true;
         final hidden = map['moduleHidden'] as Map<String, dynamic>?;
-        if (hidden != null) moduleHidden = hidden.map((k, v) => MapEntry(k, v == true));
+        if (hidden != null)
+          moduleHidden = hidden.map((k, v) => MapEntry(k, v == true));
         final order = map['moduleOrder'] as List?;
-        if (order != null && order.isNotEmpty) moduleOrder = order.cast<String>();
+        if (order != null && order.isNotEmpty)
+          moduleOrder = order.cast<String>();
         final hiddenTypesRaw = map['hiddenTypes'] as List?;
         if (hiddenTypesRaw != null) {
           // 存过就以用户的选择为准（含空列表 = 全部展示）。
-          hiddenTypes = hiddenTypesRaw.cast<String>().map((e) => e.toLowerCase()).toSet();
+          hiddenTypes =
+              hiddenTypesRaw.cast<String>().map((e) => e.toLowerCase()).toSet();
         }
         final viewKindsRaw = map['viewKinds'] as Map<String, dynamic>?;
         if (viewKindsRaw != null) {
@@ -960,7 +1054,8 @@ class Library extends ChangeNotifier {
         }
         final cutRaw = map['attnCut'] as Map<String, dynamic>?;
         if (cutRaw != null) {
-          viewAttentionCut = cutRaw.map((k, v) => MapEntry(k, (v as num).toInt()));
+          viewAttentionCut =
+              cutRaw.map((k, v) => MapEntry(k, (v as num).toInt()));
         }
         attentionSink = (map['attnSink'] as bool?) ?? true;
         attentionShowHidden = (map['attnShow'] as bool?) ?? false;
@@ -1024,8 +1119,10 @@ class Library extends ChangeNotifier {
         manualCollections = ((map['manual'] as List?) ?? [])
             .map((e) => ManualCollection.fromJson(e as Map<String, dynamic>))
             .toList();
-        smartPinned = ((map['pinned'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, v == true));
-        smartHidden = ((map['hidden'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, v == true));
+        smartPinned = ((map['pinned'] as Map?) ?? {})
+            .map((k, v) => MapEntry(k as String, v == true));
+        smartHidden = ((map['hidden'] as Map?) ?? {})
+            .map((k, v) => MapEntry(k as String, v == true));
       } catch (_) {}
     }
     final clsRaw = lsGet(_classificationKey);
@@ -1040,9 +1137,12 @@ class Library extends ChangeNotifier {
     if (actRaw != null) {
       try {
         final map = jsonDecode(actRaw) as Map<String, dynamic>;
-        viewCounts = ((map['files'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, (v as num).toInt()));
-        categoryViews = ((map['categories'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, (v as num).toInt()));
-        collectionViews = ((map['collections'] as Map?) ?? {}).map((k, v) => MapEntry(k as String, (v as num).toInt()));
+        viewCounts = ((map['files'] as Map?) ?? {})
+            .map((k, v) => MapEntry(k as String, (v as num).toInt()));
+        categoryViews = ((map['categories'] as Map?) ?? {})
+            .map((k, v) => MapEntry(k as String, (v as num).toInt()));
+        collectionViews = ((map['collections'] as Map?) ?? {})
+            .map((k, v) => MapEntry(k as String, (v as num).toInt()));
       } catch (_) {}
     }
     _syncViewCounts();
@@ -1063,7 +1163,8 @@ class Library extends ChangeNotifier {
         'moduleHidden': moduleHidden,
         'moduleOrder': moduleOrder,
         'hiddenTypes': hiddenTypes.toList()..sort(),
-        'viewKinds': viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
+        'viewKinds':
+            viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
         'recentMode': recentMode,
         'density': density,
         'collectionRows': collectionRows,
@@ -1089,12 +1190,19 @@ class Library extends ChangeNotifier {
 
   void _persistClassification() => lsSet(
         _classificationKey,
-        jsonEncode({'dismissed': _dismissed.toList(), 'confirmed': _confirmed.toList()}),
+        jsonEncode({
+          'dismissed': _dismissed.toList(),
+          'confirmed': _confirmed.toList()
+        }),
       );
 
   void _persistActivity() => lsSet(
         _activityKey,
-        jsonEncode({'files': viewCounts, 'categories': categoryViews, 'collections': collectionViews}),
+        jsonEncode({
+          'files': viewCounts,
+          'categories': categoryViews,
+          'collections': collectionViews
+        }),
       );
 
   void _persistFavorites() => lsSet(_favKey, jsonEncode(favorites.toList()));
@@ -1161,7 +1269,8 @@ class Library extends ChangeNotifier {
   }
 
   /// Pull the index and merge it incrementally into the media library.
-  Future<void> refreshLocal({bool announce = false, bool forceReload = false}) async {
+  Future<void> refreshLocal(
+      {bool announce = false, bool forceReload = false}) async {
     if (!localOnline) {
       final ok = await LocalService.probe(force: true);
       if (!ok) {
@@ -1181,24 +1290,29 @@ class Library extends ChangeNotifier {
 
     try {
       final tFetch = perfOn ? DateTime.now() : null;
-      final page = await traceSpan('fetchIndex',
-          () => LocalService.fetchIndex(limit: _localLimit),
+      final page = await traceSpan(
+          'fetchIndex', () => LocalService.fetchIndex(limit: _localLimit),
           thresholdMs: 50);
       if (page == null) {
         localNote = '索引服务无响应';
         return;
       }
-      final fetchMs = tFetch == null ? 0 : DateTime.now().difference(tFetch).inMilliseconds;
+      final fetchMs =
+          tFetch == null ? 0 : DateTime.now().difference(tFetch).inMilliseconds;
       localTotal = page.total;
       localScanning = page.scanning;
       if (generation != _localGeneration) return;
 
       final tMerge = perfOn ? DateTime.now() : null;
       final source = _ensureLocalSource();
-      final merged = traceSpan('mergeLocal', () => _mergeLocal(source, page), thresholdMs: 30);
-      final mergeMs = tMerge == null ? 0 : DateTime.now().difference(tMerge).inMilliseconds;
+      final merged = await traceAwait('mergeLocal', _mergeLocal(source, page),
+          thresholdMs: 30);
+      final mergeMs =
+          tMerge == null ? 0 : DateTime.now().difference(tMerge).inMilliseconds;
       localLoaded = items.where((i) => i.sourceId == source.id).length;
-      localNote = page.scanning ? '后台扫描中 · 已找到 ${page.total} 个' : '已索引 ${page.total} 个文件';
+      localNote = page.scanning
+          ? '后台扫描中 · 已找到 ${page.total} 个'
+          : '已索引 ${page.total} 个文件';
       source.count = localLoaded;
       if (perfOn) {
         perfMark('index', data: {
@@ -1218,7 +1332,9 @@ class Library extends ChangeNotifier {
       if (perfOn) {
         perfMark('index', data: {
           'phase': 'queuedCounts',
-          'sinceInvalidate': tCache == null ? 0 : DateTime.now().difference(tCache).inMilliseconds,
+          'sinceInvalidate': tCache == null
+              ? 0
+              : DateTime.now().difference(tCache).inMilliseconds,
         });
       }
       if (announce) {
@@ -1273,16 +1389,29 @@ class Library extends ChangeNotifier {
 
   /// Same incremental contract as [_ingest]: only new / changed / removed rows
   /// touch the library, unchanged rows keep their thumbnails and metadata.
-  int _mergeLocal(LibrarySource source, LocalIndexPage page) {
-    final existing = {for (final i in items.where((i) => i.sourceId == source.id)) i.rel: i};
-    final incoming = <String, FileFingerprint>{
-      for (final f in page.files)
-        f.path: fingerprintOf(rel: f.path, size: f.size, modified: f.modified),
+  Future<int> _mergeLocal(LibrarySource source, LocalIndexPage page) async {
+    final existing = {
+      for (final i in items.where((i) => i.sourceId == source.id)) i.rel: i
     };
-    final plan = imps.plan(source.id, incoming, previousOverride: {
-      for (final entry in existing.entries)
-        entry.key: fingerprintOf(rel: entry.key, size: entry.value.size, modified: entry.value.modified),
-    });
+    // 全量建指纹是 19 万次对象分配，实测 380–660ms 的纯同步块，正好压在
+    // 「启动后第一次进页」那几帧上。分片让出，把一块变成几十小口。
+    final incoming = <String, FileFingerprint>{};
+    var fed = 0;
+    for (final f in page.files) {
+      incoming[f.path] =
+          fingerprintOf(rel: f.path, size: f.size, modified: f.modified);
+      if ((++fed & 4095) == 4095) await _viewBreath();
+    }
+    final previous = <String, FileFingerprint>{};
+    var pfed = 0;
+    for (final entry in existing.entries) {
+      previous[entry.key] = fingerprintOf(
+          rel: entry.key,
+          size: entry.value.size,
+          modified: entry.value.modified);
+      if ((++pfed & 4095) == 4095) await _viewBreath();
+    }
+    final plan = imps.plan(source.id, incoming, previousOverride: previous);
 
     for (final rel in plan.removed) {
       final old = existing[rel];
@@ -1293,6 +1422,7 @@ class Library extends ChangeNotifier {
     }
 
     var added = 0;
+    var made = 0;
     for (final file in page.files) {
       if (!isCollectedExt(extOf(file.name))) continue;
       final old = existing[file.path];
@@ -1319,7 +1449,9 @@ class Library extends ChangeNotifier {
         absPath: file.path,
         // 索引 v3 起带 EXIF：拍摄时间优先，相机型号进信息面板。
         // 索引 v4 起带像素元数据：真实尺寸、dHash、平均色、明度。
-        shotAt: file.shotMs == null ? null : DateTime.fromMillisecondsSinceEpoch(file.shotMs!),
+        shotAt: file.shotMs == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(file.shotMs!),
         camera: file.camera,
         pixelWidth: file.width,
         pixelHeight: file.height,
@@ -1329,6 +1461,8 @@ class Library extends ChangeNotifier {
         audio: file.audio,
       ));
       added++;
+      // 建模型也是几百毫秒的活：17 万条一次下来照样是一整块冻结。
+      if ((++made & 2047) == 2047) await _viewBreath();
     }
 
     imps.commit(source.id, incoming, duration: Duration.zero);
@@ -1411,13 +1545,16 @@ class Library extends ChangeNotifier {
           );
       if (target == null) sources.add(source);
 
-      final existingItems = items.where((i) => i.sourceId == source.id).toList();
+      final existingItems =
+          items.where((i) => i.sourceId == source.id).toList();
       final byRel = {for (final i in existingItems) i.rel: i};
       final previous = <String, FileFingerprint>{
-        for (final i in existingItems) i.rel: fingerprintOf(rel: i.rel, size: i.size, modified: i.when),
+        for (final i in existingItems)
+          i.rel: fingerprintOf(rel: i.rel, size: i.size, modified: i.when),
       };
       final incoming = <String, FileFingerprint>{
-        for (final f in snapshot.files) f.rel: fingerprintOf(rel: f.rel, size: f.size, modified: f.modified),
+        for (final f in snapshot.files)
+          f.rel: fingerprintOf(rel: f.rel, size: f.size, modified: f.modified),
       };
       final plan = imps.plan(source.id, incoming, previousOverride: previous);
       final picked = snapshot.byRel;
@@ -1569,7 +1706,9 @@ class Library extends ChangeNotifier {
     if (page == devicePage) return '这台电脑';
     if (page.startsWith('source:')) {
       final id = page.substring(7);
-      final s = sources.firstWhere((e) => e.id == id, orElse: () => LibrarySource(id: id, name: '文件来源', addedAt: DateTime.now()));
+      final s = sources.firstWhere((e) => e.id == id,
+          orElse: () =>
+              LibrarySource(id: id, name: '文件来源', addedAt: DateTime.now()));
       return s.name;
     }
     if (page.startsWith('drive:')) {
@@ -1616,13 +1755,17 @@ class Library extends ChangeNotifier {
   bool isTypeShown(String ext) => !hiddenTypes.contains(ext.toLowerCase());
 
   /// 展示口径下的全部文件（索引不动，只是不展示被隐藏的类型）。
-  Iterable<MediaItem> get visibleItems => items.where((i) => isTypeShown(i.ext));
+  Iterable<MediaItem> get visibleItems =>
+      items.where((i) => isTypeShown(i.ext));
 
   /// 文件所在盘符（大写字母，如 `C`）。索引里的路径本身就是绝对路径，
   /// 盘符直接取首段，不额外碰文件系统。
   static String? driveOf(MediaItem i) {
     final d = i.dir;
-    if (d.length >= 2 && d[1] == ':' && d[0].toUpperCase().compareTo('A') >= 0 && d[0].toUpperCase().compareTo('Z') <= 0) {
+    if (d.length >= 2 &&
+        d[1] == ':' &&
+        d[0].toUpperCase().compareTo('A') >= 0 &&
+        d[0].toUpperCase().compareTo('Z') <= 0) {
       return d[0].toUpperCase();
     }
     return null;
@@ -1702,7 +1845,9 @@ class Library extends ChangeNotifier {
   /// 留在「文件夹」这一层的顶层，不硬塞进某个盘。
   List<LibrarySource> foldersOfDrive(String letter) {
     final up = letter.toUpperCase();
-    return folderSources.where((s) => s.id.toUpperCase().startsWith('$up:')).toList();
+    return folderSources
+        .where((s) => s.id.toUpperCase().startsWith('$up:'))
+        .toList();
   }
 
   bool _inPage(MediaItem i) {
@@ -1717,7 +1862,8 @@ class Library extends ChangeNotifier {
     }
     if (page.startsWith('source:')) return i.sourceId == page.substring(7);
     // 按盘符进：整个设备的默认切分方式。
-    if (page.startsWith('drive:')) return driveOf(i) == page.substring(6).toUpperCase();
+    if (page.startsWith('drive:'))
+      return driveOf(i) == page.substring(6).toUpperCase();
     if (page.startsWith('col:')) return true; // resolved in filtered()
     if (page.startsWith('smart:')) {
       final id = page.substring(6);
@@ -1741,7 +1887,9 @@ class Library extends ChangeNotifier {
       case 'favorites':
         return favorites.contains(i.rel);
       case 'recent':
-        return recentMode == 'previewed' ? recent.containsKey(i.rel) : detailSeen.containsKey(i.rel);
+        return recentMode == 'previewed'
+            ? recent.containsKey(i.rel)
+            : detailSeen.containsKey(i.rel);
       default:
         return true;
     }
@@ -1755,7 +1903,8 @@ class Library extends ChangeNotifier {
     if (i.ext.toLowerCase() == q) return true;
     if (i.kind.label.contains(q)) return true;
     final itemTags = tags[i.rel];
-    if (itemTags != null && itemTags.any((t) => t.toLowerCase().contains(q))) return true;
+    if (itemTags != null && itemTags.any((t) => t.toLowerCase().contains(q)))
+      return true;
     return false;
   }
 
@@ -1764,7 +1913,8 @@ class Library extends ChangeNotifier {
     if (!isExtShownHere(i.ext)) return false;
     // 关注度隐藏：等于「这条文件被删掉了」，除非用户勾了显示隐藏。
     if (!attentionShowHidden && isAttentionHidden(i)) return false;
-    if (filterCategory != null && i.kind.category != filterCategory) return false;
+    if (filterCategory != null && i.kind.category != filterCategory)
+      return false;
     if (filterFav && !favorites.contains(i.rel)) return false;
     if (filterSize != null) {
       final s = i.size;
@@ -1804,7 +1954,8 @@ class Library extends ChangeNotifier {
     // groupId 必须进 key：按中心分组时 filtered() 会做 _centreFirst 重排。
     // 集合是否已就绪也进 key：后台集合完成后自动重算 col: 页面。
     final collectionsReady = _collectionsVersion == _version;
-    final key = '$page|$query|$sortId|$groupId|$filterCategory|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
+    final key =
+        '$page|$query|$sortId|$groupId|$filterCategory|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
         '|${view.name}|$_viewKindKey|$recentMode'
         '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion'
         '|$_muteVersion|${muteSink ? 1 : 0}';
@@ -1813,7 +1964,8 @@ class Library extends ChangeNotifier {
   }
 
   /// 当前已完整排序的结果，仅供全选等明确需要全集的操作使用。
-  List<MediaItem> filteredForSelection() => _viewAll.isNotEmpty ? _viewAll : _viewVisible;
+  List<MediaItem> filteredForSelection() =>
+      _viewAll.isNotEmpty ? _viewAll : _viewVisible;
 
   /// 预览会话里「第几个 / 共几个」用。
   ///
@@ -1892,7 +2044,9 @@ class Library extends ChangeNotifier {
   void _applyResult(_ViewResult r) {
     _viewAll = r.all;
     _viewLimit = r.limit;
-    _viewVisible = r.limit >= r.all.length ? r.all : r.all.take(r.limit).toList(growable: false);
+    _viewVisible = r.limit >= r.all.length
+        ? r.all
+        : r.all.take(r.limit).toList(growable: false);
     _mutedInView = r.mutedInView;
     _attnHiddenInView = r.attnHidden;
     _viewScanned = r.scanned;
@@ -1920,8 +2074,12 @@ class Library extends ChangeNotifier {
     });
   }
 
+  /// 只让出事件循环，不为每个后台分片额外请求一帧。
+  /// 后者会在整库排序／沉底时制造数百个无内容变化的呈现任务。
+  Future<void> _viewBreath() => TaskScheduler.instance.yieldForFocus();
+
   Future<void> _yieldView(int generation) async {
-    await TaskScheduler.instance.yieldForFocus();
+    await _viewBreath();
     if (generation != _viewGeneration) throw _CancelledJob();
   }
 
@@ -1950,7 +2108,9 @@ class Library extends ChangeNotifier {
       // 进页 p99 从 163ms 涨到 2.3 秒——让出比它省下的那点占用贵得多。
       for (var index = 0; index < snapshot.length; index++) {
         final item = snapshot[index];
-        final inPage = collectionIds != null ? collectionIds.contains(item.rel) : _inPage(item);
+        final inPage = collectionIds != null
+            ? collectionIds.contains(item.rel)
+            : _inPage(item);
         if (inPage && _matchQuery(item)) {
           if (cutHere > 0 && isAttentionHidden(item)) hiddenByAttn++;
           if (_matchFilters(item)) {
@@ -1980,21 +2140,30 @@ class Library extends ChangeNotifier {
 
       final compare = page == 'recent'
           ? (recentMode == 'previewed'
-              ? (MediaItem a, MediaItem b) => (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0)
-              : (MediaItem a, MediaItem b) => (detailSeen[b.rel] ?? 0).compareTo(detailSeen[a.rel] ?? 0))
+              ? (MediaItem a, MediaItem b) =>
+                  (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0)
+              : (MediaItem a, MediaItem b) =>
+                  (detailSeen[b.rel] ?? 0).compareTo(detailSeen[a.rel] ?? 0))
           : sortId == 'attention'
               ? (MediaItem a, MediaItem b) {
-                  final d = attentionOf(b).score.compareTo(attentionOf(a).score);
+                  final d =
+                      attentionOf(b).score.compareTo(attentionOf(a).score);
                   return d != 0 ? d : b.when.compareTo(a.when);
                 }
-              : kSorts.firstWhere((s) => s.id == sortId, orElse: () => kSorts.first).compare;
+              : kSorts
+                  .firstWhere((s) => s.id == sortId, orElse: () => kSorts.first)
+                  .compare;
       if (_needsOrderedList) {
-        await _sortCooperative(matched, compare, () => generation == _viewGeneration);
+        await _sortCooperative(
+            matched, compare, () => generation == _viewGeneration);
       }
       if (generation != _viewGeneration) return;
-      traceLog('VJOB sort ${stage.elapsedMilliseconds}ms ordered=$_needsOrderedList');
+      traceLog(
+          'VJOB sort ${stage.elapsedMilliseconds}ms ordered=$_needsOrderedList');
       stage.reset();
-      if (groupId == 'center' && _needsOrderedList && (page == 'all' || query.isNotEmpty)) {
+      if (groupId == 'center' &&
+          _needsOrderedList &&
+          (page == 'all' || query.isNotEmpty)) {
         _centreFirst(matched);
         await _yieldView(generation);
       }
@@ -2007,8 +2176,11 @@ class Library extends ChangeNotifier {
       // 其中计算只占 0.3 秒，其余全是每次让出等一帧——搬位置的钱花得没道理。
       // 计数照旧，底栏的数字不变。
       final ordered = _needsOrderedList;
-      final shouldSink =
-          ordered && attentionScopedPage && cut <= 0 && attentionSink && sortId != 'attention';
+      final shouldSink = ordered &&
+          attentionScopedPage &&
+          cut <= 0 &&
+          attentionSink &&
+          sortId != 'attention';
       var lowCount = 0;
       if (shouldSink) {
         final low = <MediaItem>[];
@@ -2033,7 +2205,8 @@ class Library extends ChangeNotifier {
       } else if (ordered) {
         var n = 0;
         for (final i in matched) {
-          if (isAttentionHidden(i) || attentionOf(i).score < kAttentionLow) lowCount++;
+          if (isAttentionHidden(i) || attentionOf(i).score < kAttentionLow)
+            lowCount++;
           if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
         }
       }
@@ -2271,7 +2444,7 @@ class Library extends ChangeNotifier {
     Future<void> breathe() async {
       operations = 0;
       // 排序是这一页最贵的一段：18.9 万条归并。焦点期同样让开。
-      await TaskScheduler.instance.yieldForFocus();
+      await _viewBreath();
       if (!valid()) throw _CancelledJob();
     }
 
@@ -2334,7 +2507,8 @@ class Library extends ChangeNotifier {
     // 分组结果按「数据版本 + 列表身份」缓存。列表身份稳定很关键：
     // VirtualGrid 以 sections 的 identity 判断是否重建行计划，sections
     // 稳定，网格布局就稳定——缩略图陆续到达不再引发整面重排（相册主流做法）。
-    final key = '$_version|$page|$groupId|${filterGroup?.id}|${list.length}|${identityHashCode(list)}';
+    final key =
+        '$_version|$page|$groupId|${filterGroup?.id}|${list.length}|${identityHashCode(list)}';
     if (_sectionsCache != null && _sectionsKey == key) return _sectionsCache!;
     final out = _computeSections(list);
     _sectionsCache = out;
@@ -2358,22 +2532,38 @@ class Library extends ChangeNotifier {
       case 'folder':
         final map = <String, List<MediaItem>>{};
         for (final item in list) {
-          map.putIfAbsent(item.dir.isEmpty ? '根目录' : item.dir, () => []).add(item);
+          final key = item.dir.isEmpty ? '根目录' : item.dir;
+          final bucket = map[key];
+          if (bucket == null) {
+            map[key] = [item];
+          } else {
+            bucket.add(item);
+          }
         }
         final keys = map.keys.toList()..sort((a, b) => a.compareTo(b));
         return [for (final k in keys) GallerySection('folder', k, map[k]!)];
       case 'month':
-        final map = <String, List<MediaItem>>{};
+        final contiguous = _contiguousDateSections(list, month: true);
+        if (contiguous != null) return contiguous;
+        // 不在 18 万条热路径上为每项拼 `yyyy-MM` 字符串。整数键保留同样的
+        // 倒序与组内原顺序，临时分配和哈希成本都小得多。
+        final map = <int, List<MediaItem>>{};
         for (final item in list) {
           final d = item.when;
-          map.putIfAbsent('${d.year}-${two(d.month)}', () => []).add(item);
+          final key = d.year * 100 + d.month;
+          final bucket = map[key];
+          if (bucket == null) {
+            map[key] = [item];
+          } else {
+            bucket.add(item);
+          }
         }
         final keys = map.keys.toList()..sort((a, b) => b.compareTo(a));
         return [
           for (final k in keys)
             GallerySection(
               'month',
-              '${int.parse(k.split('-')[0])} 年 ${int.parse(k.split('-')[1])} 月',
+              '${k ~/ 100} 年 ${k % 100} 月',
               map[k]!,
             ),
         ];
@@ -2388,10 +2578,20 @@ class Library extends ChangeNotifier {
         }
         return out;
       default: // day
-        final map = <String, List<MediaItem>>{};
+        final contiguous = _contiguousDateSections(list, month: false);
+        if (contiguous != null) return contiguous;
+        // 与 month 同理：yyyyMMdd 整数可直接按日期倒序，不需要 dayKey
+        // 字符串、split 或逐条哈希字符串。
+        final map = <int, List<MediaItem>>{};
         for (final item in list) {
-          final key = dayKey(item.when);
-          map.putIfAbsent(key, () => []).add(item);
+          final d = item.when;
+          final key = d.year * 10000 + d.month * 100 + d.day;
+          final bucket = map[key];
+          if (bucket == null) {
+            map[key] = [item];
+          } else {
+            bucket.add(item);
+          }
         }
         final keys = map.keys.toList()..sort((a, b) => b.compareTo(a));
         return keys.map((k) {
@@ -2401,13 +2601,69 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// 日期有序时的零哈希分组。只有能证明 when == modified 且确实有序才使用；
+  /// 任一 EXIF 拍摄时间覆盖或顺序不符都退回通用分组，结果语义不变。
+  List<GallerySection>? _contiguousDateSections(List<MediaItem> list,
+      {required bool month}) {
+    if (list.length < 2 ||
+        (sortId != 'modified-desc' && sortId != 'modified-asc')) {
+      return null;
+    }
+    final ascending = sortId == 'modified-asc';
+    final out = <GallerySection>[];
+    var start = 0;
+    var previousKey = -1;
+
+    int keyOf(MediaItem item) {
+      final d = item.modified;
+      return month
+          ? d.year * 100 + d.month
+          : d.year * 10000 + d.month * 100 + d.day;
+    }
+
+    void flush(int end) {
+      final group = list.sublist(start, end + 1);
+      out.add(GallerySection(
+        month ? 'month' : 'day',
+        month
+            ? '${list[start].modified.year} 年 ${list[start].modified.month} 月'
+            : dayLabel(list[start].modified),
+        group,
+      ));
+    }
+
+    for (var i = 0; i < list.length; i++) {
+      final item = list[i];
+      if (item.shotAt != null) return null;
+      final key = keyOf(item);
+      if (previousKey < 0) {
+        previousKey = key;
+        continue;
+      }
+      if (key == previousKey) continue;
+      if (ascending ? key < previousKey : key > previousKey) return null;
+      flush(i - 1);
+      start = i;
+      previousKey = key;
+    }
+    flush(list.length - 1);
+    // 通用实现始终按日期新→旧排段；升序只影响段内条目顺序。
+    return ascending ? out.reversed.toList() : out;
+  }
+
   /// Split one centre's items into per-type sections, in the centre's declared
   /// group order. Within a section the active sort is preserved.
   List<GallerySection> _groupSections(
       List<MediaItem> list, List<MediaGroup> groups) {
     final buckets = <MediaGroup, List<MediaItem>>{};
     for (final item in list) {
-      buckets.putIfAbsent(groupOf(item), () => []).add(item);
+      final key = groupOf(item);
+      final bucket = buckets[key];
+      if (bucket == null) {
+        buckets[key] = [item];
+      } else {
+        bucket.add(item);
+      }
     }
     return [
       for (final g in groups)
@@ -2440,11 +2696,11 @@ class Library extends ChangeNotifier {
   }
 
   /// 全库计数：18 万条要遍历一遍，所以这里按「时间片」让出而不是按条数。
-    ///
-    /// 旧版每 256 条 `Future.delayed(1ms)`：18 万条就是 720 次让出，而
-    /// 浏览器把定时器下限压到 ~4ms，仅等待就吃掉近 3 秒。改成每 8ms 干完
-    /// 一批活再 `Duration.zero` 让出，让出次数与真实耗时挂钩，不再和条数绑定。
-    Future<void> _runCounts() async {
+  ///
+  /// 旧版每 256 条 `Future.delayed(1ms)`：18 万条就是 720 次让出，而
+  /// 浏览器把定时器下限压到 ~4ms，仅等待就吃掉近 3 秒。改成每 8ms 干完
+  /// 一批活再 `Duration.zero` 让出，让出次数与真实耗时挂钩，不再和条数绑定。
+  Future<void> _runCounts() async {
     _countsStartedAt = perfOn ? DateTime.now() : null;
     final version = _version;
     // 用枚举当 key 累加，最后再翻译成字符串键。
@@ -2512,18 +2768,25 @@ class Library extends ChangeNotifier {
     if (perfOn) {
       perfMark('counts', data: {
         'items': snapshot.length,
-        'ms': _countsStartedAt == null ? 0 : DateTime.now().difference(_countsStartedAt!).inMilliseconds,
-        'yields': yields,
-        'queued': _countsScheduledAt == null ? 0 : _countsStartedAt == null
+        'ms': _countsStartedAt == null
             ? 0
-            : _countsStartedAt!.difference(_countsScheduledAt!).inMilliseconds,
+            : DateTime.now().difference(_countsStartedAt!).inMilliseconds,
+        'yields': yields,
+        'queued': _countsScheduledAt == null
+            ? 0
+            : _countsStartedAt == null
+                ? 0
+                : _countsStartedAt!
+                    .difference(_countsScheduledAt!)
+                    .inMilliseconds,
       });
     }
     notifyListeners();
   }
 
   /// 「最近」的角标跟随当前口径：查看详情 / 预览是两条独立时间线。
-  int get recentBadgeCount => counts()[recentMode == 'previewed' ? 'recent' : 'recentViewed'] ?? 0;
+  int get recentBadgeCount =>
+      counts()[recentMode == 'previewed' ? 'recent' : 'recentViewed'] ?? 0;
   int get recentViewedCount => counts()['recentViewed'] ?? 0;
   int get recentPreviewedCount => counts()['recent'] ?? 0;
 
@@ -2537,13 +2800,17 @@ class Library extends ChangeNotifier {
 
   List<MediaItem> smartItems(SmartSet set) {
     final now = DateTime.now();
-    return visibleItems.where((i) => set.test(i, now)).toList()..sort((a, b) => b.when.compareTo(a.when));
+    return visibleItems.where((i) => set.test(i, now)).toList()
+      ..sort((a, b) => b.when.compareTo(a.when));
   }
 
   List<MediaItem> onThisDay() {
     final now = DateTime.now();
     final list = visibleItems
-        .where((i) => i.when.year != now.year && i.when.month == now.month && i.when.day == now.day)
+        .where((i) =>
+            i.when.year != now.year &&
+            i.when.month == now.month &&
+            i.when.day == now.day)
         .toList()
       ..sort((a, b) => b.when.compareTo(a.when));
     return list;
@@ -2551,7 +2818,9 @@ class Library extends ChangeNotifier {
 
   List<MediaItem> recentAdds(int limit) {
     final now = DateTime.now();
-    final list = visibleItems.where((i) => now.difference(i.when).inDays < 21).toList()
+    final list = visibleItems
+        .where((i) => now.difference(i.when).inDays < 21)
+        .toList()
       ..sort((a, b) => b.when.compareTo(a.when));
     return list.take(limit).toList();
   }
@@ -2615,7 +2884,8 @@ class Library extends ChangeNotifier {
     // 连点侧栏同一个入口：第二下是手抖，不是「又要重扫一遍」。
     // 真换了目标就立刻放行——用户连点两个不同页面是明确意图。
     if (id != page) {
-      if (id == _pageFlipId && now.difference(_pageFlipAt).inMilliseconds < 400) return;
+      if (id == _pageFlipId && now.difference(_pageFlipAt).inMilliseconds < 400)
+        return;
       _pageFlipId = id;
       _pageFlipAt = now;
     }
@@ -2629,7 +2899,8 @@ class Library extends ChangeNotifier {
     page = id;
     // 从图片页带着列宽瀑布流走进听觉页：那个视图对音频没有意义（等宽横条
     // 会被摆成一排方块），就地换成行式。反过来不管——图片页需要它。
-    if (audioContext && view == LibraryView.waterfall) view = LibraryView.masonry;
+    if (audioContext && view == LibraryView.waterfall)
+      view = LibraryView.masonry;
     selected.clear();
     anchorId = null;
     _bumpSelection();
@@ -2763,7 +3034,9 @@ class Library extends ChangeNotifier {
         modified: file.modified,
         createdAt: file.modified,
         absPath: file.path,
-        shotAt: file.shotMs == null ? null : DateTime.fromMillisecondsSinceEpoch(file.shotMs!),
+        shotAt: file.shotMs == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(file.shotMs!),
         camera: file.camera,
         pixelWidth: file.width,
         pixelHeight: file.height,
@@ -2790,7 +3063,8 @@ class Library extends ChangeNotifier {
   /// 这个判断只为一件事服务：**听觉没有「竖向瀑布流」**。列宽瀑布流的逻辑是
   /// 宽度固定、高度随竖图拉长，那是给照片用的；音频卡是等高的横条，套进去
   /// 只会得到一排高矮相同的方块，白占一屏。所以音频语境里直接不给这个选项。
-  bool get audioContext => page == 'center:audio' || page == 'audio' || filterCategory == 'audio';
+  bool get audioContext =>
+      page == 'center:audio' || page == 'audio' || filterCategory == 'audio';
 
   /// 当前语境下能选的视图。音频少了列宽瀑布流，其余都在。
   List<LibraryView> get availableViews => audioContext
@@ -2892,7 +3166,8 @@ class Library extends ChangeNotifier {
         filterCategory = filterCategory == value ? null : value;
         // 「类型 = 音频」也是一种听觉语境：此刻列表里只剩歌，列宽瀑布流同样
         // 没有意义，跟着换回行式，免得用户看到一排方块还不知道为什么。
-        if (filterCategory == 'audio' && view == LibraryView.waterfall) view = LibraryView.masonry;
+        if (filterCategory == 'audio' && view == LibraryView.waterfall)
+          view = LibraryView.masonry;
       case 'size':
         filterSize = filterSize == value ? null : value;
       case 'time':
@@ -2914,7 +3189,10 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  void select(MediaItem item, {bool toggle = false, bool range = false, required List<MediaItem> list}) {
+  void select(MediaItem item,
+      {bool toggle = false,
+      bool range = false,
+      required List<MediaItem> list}) {
     // 从网格上点选是「换了个目标」，后退栈没有意义了；只有面板内部跳转
     // （inspectorJumpTo / inspectorBackPop）会把这一支留住。
     if (!_keepInspectorHistory) inspectorBack.clear();
@@ -3031,7 +3309,8 @@ class Library extends ChangeNotifier {
   void markViewed(MediaItem item) {
     recent[item.rel] = DateTime.now().millisecondsSinceEpoch;
     if (recent.length > 300) {
-      final sorted = recent.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+      final sorted = recent.entries.toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
       for (var i = 0; i < sorted.length - 300; i++) {
         recent.remove(sorted[i].key);
       }
@@ -3056,14 +3335,16 @@ class Library extends ChangeNotifier {
   /// 「查看详情」：选中并看到信息面板就算看过，不要求打开大图预览。
   /// 与 markViewed 分开记，两个行为各自有自己的时间线。
   void markDetailViewed(MediaItem item) {
-    if (detailSeen[item.rel] != null && DateTime.now().millisecondsSinceEpoch - detailSeen[item.rel]! < 1500) {
+    if (detailSeen[item.rel] != null &&
+        DateTime.now().millisecondsSinceEpoch - detailSeen[item.rel]! < 1500) {
       return;
     }
     final first = detailSeen[item.rel] == null;
     detailSeen[item.rel] = DateTime.now().millisecondsSinceEpoch;
     _attnCache.remove(item.rel);
     if (detailSeen.length > 300) {
-      final sorted = detailSeen.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+      final sorted = detailSeen.entries.toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
       for (var i = 0; i < sorted.length - 300; i++) {
         detailSeen.remove(sorted[i].key);
       }
@@ -3159,7 +3440,8 @@ class Library extends ChangeNotifier {
   }
 
   /* ---------------- classification ---------------- */
-  String classificationKey(MediaItem i, Classification c) => '${i.rel}|${c.dimension}|${c.value}';
+  String classificationKey(MediaItem i, Classification c) =>
+      '${i.rel}|${c.dimension}|${c.value}';
 
   List<Classification> classificationsOf(MediaItem i) {
     if (!autoClassify) return const [];
@@ -3169,7 +3451,9 @@ class Library extends ChangeNotifier {
       list = classify(i);
       _classCache[key] = list;
     }
-    return list.where((c) => !_dismissed.contains(classificationKey(i, c))).toList();
+    return list
+        .where((c) => !_dismissed.contains(classificationKey(i, c)))
+        .toList();
   }
 
   bool isClassificationConfirmed(MediaItem i, Classification c) =>
@@ -3194,11 +3478,15 @@ class Library extends ChangeNotifier {
   List<Classification> get preferenceSignals {
     final out = <Classification>[];
     if (!learnPreference) return out;
-    final cats = categoryViews.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final cats = categoryViews.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     for (final e in cats.take(3)) {
       out.add(Classification(
         dimension: 'kind',
-        value: MediaKind.values.firstWhere((k) => k.category == e.key, orElse: () => MediaKind.other).label,
+        value: MediaKind.values
+            .firstWhere((k) => k.category == e.key,
+                orElse: () => MediaKind.other)
+            .label,
         confidence: 0.9,
         source: 'behavior',
         reason: '打开 ${e.value} 次',
@@ -3259,7 +3547,9 @@ class Library extends ChangeNotifier {
     // 展示口径：默认隐藏的类型不进集合，与网格保持一致。
     final items = this.items.where((e) => isTypeShown(e.ext)).toList();
 
-    Future<void> add(String id, String name, String? desc, String rule, List<MediaItem> list, {int accent = 0}) async {
+    Future<void> add(
+        String id, String name, String? desc, String rule, List<MediaItem> list,
+        {int accent = 0}) async {
       if (list.length < 2) return;
       final sig = (list.map((e) => e.rel).toList()..sort()).join('|');
       if (!seen.add(sig)) return;
@@ -3332,7 +3622,8 @@ class Library extends ChangeNotifier {
         if ((++cursor & 63) == 0) await breathe();
       }
       for (final entry in cats.entries) {
-        await add('cat:${entry.key}', entry.key, '按内容识别出的类别', '内容归类', entry.value);
+        await add(
+            'cat:${entry.key}', entry.key, '按内容识别出的类别', '内容归类', entry.value);
       }
 
       // 色调
@@ -3346,7 +3637,8 @@ class Library extends ChangeNotifier {
         if ((++cursor & 255) == 0) await breathe();
       }
       for (final entry in tones.entries) {
-        await add('tone:${entry.key}', entry.key, '按主色调归类的图像', '色调', entry.value);
+        await add(
+            'tone:${entry.key}', entry.key, '按主色调归类的图像', '色调', entry.value);
       }
 
       // 构图
@@ -3359,7 +3651,8 @@ class Library extends ChangeNotifier {
         if ((++cursor & 255) == 0) await breathe();
       }
       for (final entry in orients.entries) {
-        await add('orient:${entry.key}', entry.key, '按画面方向归类的图像', '构图', entry.value);
+        await add(
+            'orient:${entry.key}', entry.key, '按画面方向归类的图像', '构图', entry.value);
       }
 
       // 关注度：把自动判为低关注（缓存、素材、构建产物）的文件收成一档。
@@ -3368,11 +3661,13 @@ class Library extends ChangeNotifier {
       cursor = 0;
       for (final i in items) {
         final manual = attentionOverrides[i.rel];
-        final low = manual == 'mute' || (manual != 'keep' && attentionOf(i).score < kAttentionLow);
+        final low = manual == 'mute' ||
+            (manual != 'keep' && attentionOf(i).score < kAttentionLow);
         if (low) lowAttn.add(i);
         if ((++cursor & 127) == 0) await breathe();
       }
-      await add('attn:low', '低关注 · 待整理', '缓存、图标素材与构建产物', '关注度', lowAttn, accent: 3);
+      await add('attn:low', '低关注 · 待整理', '缓存、图标素材与构建产物', '关注度', lowAttn,
+          accent: 3);
 
       // 相似：没有现成缓存时，用同一套分批算法算一份，避免退回同步全表聚类。
       if (_similarVersion != version) {
@@ -3380,17 +3675,21 @@ class Library extends ChangeNotifier {
         _similarVersion = version;
       }
       for (final c in _similarCache) {
-        await add('similar:${c.key}', '相似 · ${c.reason.split(' · ').first}', c.reason, '相似度', c.items);
+        await add('similar:${c.key}', '相似 · ${c.reason.split(' · ').first}',
+            c.reason, '相似度', c.items);
       }
 
       // 最近新增
-      final fresh = items.where((i) => now.difference(i.when).inDays < 7).toList();
+      final fresh =
+          items.where((i) => now.difference(i.when).inDays < 7).toList();
       await breathe();
       await add('fresh7', '本周新增', '最近 7 天进入媒体库的内容', '时间 · 最近 7 天', fresh);
 
       // 常看
       final hot = items.where((i) => (viewCounts[i.rel] ?? 0) >= 2).toList();
-      await _sortCooperative(hot, (a, b) => (viewCounts[b.rel] ?? 0).compareTo(viewCounts[a.rel] ?? 0),
+      await _sortCooperative(
+          hot,
+          (a, b) => (viewCounts[b.rel] ?? 0).compareTo(viewCounts[a.rel] ?? 0),
           () => generation == _collectionsGeneration && version == _version);
       await add('often', '常看内容', '按打开次数排序', '行为 · 打开 ≥ 2 次', hot);
 
@@ -3466,7 +3765,8 @@ class Library extends ChangeNotifier {
 
     final visible = out.where((v) => !v.collection.hidden).toList();
     visible.sort((a, b) {
-      if (a.collection.pinned != b.collection.pinned) return a.collection.pinned ? -1 : 1;
+      if (a.collection.pinned != b.collection.pinned)
+        return a.collection.pinned ? -1 : 1;
       if (a.count != b.count) return b.count.compareTo(a.count);
       return a.collection.name.compareTo(b.collection.name);
     });
@@ -3495,7 +3795,8 @@ class Library extends ChangeNotifier {
   }
 
   CollectionView? collectionById(String id) {
-    final list = _collectionsAll ?? _collectionsVisible ?? const <CollectionView>[];
+    final list =
+        _collectionsAll ?? _collectionsVisible ?? const <CollectionView>[];
     for (final v in list) {
       if (v.collection.id == id) return v;
     }
@@ -3552,7 +3853,8 @@ class Library extends ChangeNotifier {
         // 数据变了，重来。
       } finally {
         _similarRunning = false;
-        if (_similarVersion != _version && _similarScheduleVersion != _version) {
+        if (_similarVersion != _version &&
+            _similarScheduleVersion != _version) {
           _scheduleSimilar();
         }
       }
@@ -3567,7 +3869,8 @@ class Library extends ChangeNotifier {
     for (var index = 0; index < pool.length; index++) {
       final i = pool[index];
       if (i.kind == MediaKind.image && i.width != null && i.height != null) {
-        final key = '${aspectBucketOf(i.aspect)}|${toneOf(i) ?? 'x'}|${projectOf(i) ?? ''}';
+        final key =
+            '${aspectBucketOf(i.aspect)}|${toneOf(i) ?? 'x'}|${projectOf(i) ?? ''}';
         buckets.putIfAbsent(key, () => []).add(i);
       }
       if ((index & 255) == 255) await breathe();
@@ -3635,9 +3938,11 @@ class Library extends ChangeNotifier {
     _persistActivity();
   }
 
-  ManualCollection createManualCollection(String name, {String? desc, List<MediaItem> seed = const []}) {
+  ManualCollection createManualCollection(String name,
+      {String? desc, List<MediaItem> seed = const []}) {
     final id = 'm${DateTime.now().millisecondsSinceEpoch}';
-    final m = ManualCollection(id: id, name: name, desc: desc, rels: seed.map((e) => e.rel).toList());
+    final m = ManualCollection(
+        id: id, name: name, desc: desc, rels: seed.map((e) => e.rel).toList());
     manualCollections.add(m);
     _touchData();
     _persistCollections();
@@ -3746,9 +4051,12 @@ class Library extends ChangeNotifier {
     // 今日
     final today = homePool.where((i) {
       if (dayKey(i.when) == dayKey(now)) return true;
-      return i.when.year != now.year && i.when.month == now.month && i.when.day == now.day;
+      return i.when.year != now.year &&
+          i.when.month == now.month &&
+          i.when.day == now.day;
     }).toList();
-    await _sortCooperative(today, (a, b) => b.when.compareTo(a.when), () => version == _version);
+    await _sortCooperative(
+        today, (a, b) => b.when.compareTo(a.when), () => version == _version);
     final todayItems = take(today, 10);
     if (todayItems.isNotEmpty) {
       modules['today'] = HomeModule(
@@ -3764,8 +4072,10 @@ class Library extends ChangeNotifier {
     await breathe();
 
     // 最近新增
-    final fresh = homePool.where((i) => now.difference(i.when).inDays < 21).toList();
-    await _sortCooperative(fresh, (a, b) => b.when.compareTo(a.when), () => version == _version);
+    final fresh =
+        homePool.where((i) => now.difference(i.when).inDays < 21).toList();
+    await _sortCooperative(
+        fresh, (a, b) => b.when.compareTo(a.when), () => version == _version);
     final recentItems = take(fresh, 8);
     if (recentItems.isNotEmpty) {
       modules['recent'] = HomeModule(
@@ -3794,21 +4104,28 @@ class Library extends ChangeNotifier {
 
     // 与上次相关
     if (learnPreference && recent.isNotEmpty) {
-      final lastRel = recent.entries.reduce((a, b) => a.value > b.value ? a : b).key;
+      final lastRel =
+          recent.entries.reduce((a, b) => a.value > b.value ? a : b).key;
       MediaItem? last;
       for (final i in items) {
         if (i.rel == lastRel) last = i;
       }
       if (last != null) {
-        final cluster = similarClustersCached().where((c) => c.items.any((e) => e.rel == last!.rel)).toList();
+        final cluster = similarClustersCached()
+            .where((c) => c.items.any((e) => e.rel == last!.rel))
+            .toList();
         final pool = <MediaItem>[];
         for (final c in cluster) {
           pool.addAll(c.items);
         }
         if (pool.isEmpty) {
-          pool.addAll(homePool.where((i) => i.dir == last!.dir && i.rel != last.rel));
+          pool.addAll(
+              homePool.where((i) => i.dir == last!.dir && i.rel != last.rel));
         }
-        final picked = take(pool.where((i) => i.rel != last!.rel).toList()..sort((a, b) => b.when.compareTo(a.when)), 6);
+        final picked = take(
+            pool.where((i) => i.rel != last!.rel).toList()
+              ..sort((a, b) => b.when.compareTo(a.when)),
+            6);
         if (picked.isNotEmpty) {
           modules['similar'] = HomeModule(
             id: 'similar',
@@ -3816,7 +4133,8 @@ class Library extends ChangeNotifier {
             caption: '构图、色调或目录接近的其他内容',
             layout: 'similar',
             items: picked,
-            reason: '依据：最近一次浏览 + 相似聚类（${cluster.isEmpty ? '同目录' : cluster.first.reason}）',
+            reason:
+                '依据：最近一次浏览 + 相似聚类（${cluster.isEmpty ? '同目录' : cluster.first.reason}）',
           );
         }
       }
@@ -3824,7 +4142,10 @@ class Library extends ChangeNotifier {
 
     // 继续浏览
     final cont = homePool.where((i) => recent.containsKey(i.rel)).toList();
-    await _sortCooperative(cont, (a, b) => (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0), () => version == _version);
+    await _sortCooperative(
+        cont,
+        (a, b) => (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0),
+        () => version == _version);
     final contItems = take(cont, 6);
     if (contItems.isNotEmpty) {
       modules['continue'] = HomeModule(
@@ -3841,10 +4162,12 @@ class Library extends ChangeNotifier {
     // 未整理
     final unsorted = homePool.where((i) {
       final hasUserTag = (tags[i.rel] ?? const []).isNotEmpty;
-      final hasClass = classificationsOf(i).any((c) => c.dimension == 'category' && c.confidence >= 0.6);
+      final hasClass = classificationsOf(i)
+          .any((c) => c.dimension == 'category' && c.confidence >= 0.6);
       return !hasUserTag && !hasClass;
     }).toList();
-    await _sortCooperative(unsorted, (a, b) => b.when.compareTo(a.when), () => version == _version);
+    await _sortCooperative(unsorted, (a, b) => b.when.compareTo(a.when),
+        () => version == _version);
     final unsortedItems = take(unsorted, 6);
     if (unsortedItems.isNotEmpty) {
       modules['unsorted'] = HomeModule(
@@ -3857,7 +4180,8 @@ class Library extends ChangeNotifier {
       );
     }
 
-    final order = moduleOrder.isEmpty ? List<String>.from(kHomeModules) : moduleOrder;
+    final order =
+        moduleOrder.isEmpty ? List<String>.from(kHomeModules) : moduleOrder;
     final out = <HomeModule>[];
     for (final id in order) {
       if (moduleHidden[id] == true) continue;
@@ -3876,19 +4200,29 @@ class Library extends ChangeNotifier {
   int get indexedCount => items.length;
 
   int get thumbnailReadyCount => items
-      .where((i) => !i.thumbFailed && (i.hasFrameThumb || i.isTextLike || i.kind == MediaKind.pdf || i.kind == MediaKind.audio))
+      .where((i) =>
+          !i.thumbFailed &&
+          (i.hasFrameThumb ||
+              i.isTextLike ||
+              i.kind == MediaKind.pdf ||
+              i.kind == MediaKind.audio))
       .length;
 
-  int get unavailableCount => items.where((i) => i.thumbFailed || !i.previewable).length;
+  int get unavailableCount =>
+      items.where((i) => i.thumbFailed || !i.previewable).length;
 
-  double get thumbnailCoverage => items.isEmpty ? 0 : thumbnailReadyCount / items.length;
+  double get thumbnailCoverage =>
+      items.isEmpty ? 0 : thumbnailReadyCount / items.length;
 
-  int get classificationCoveredCount => items.where((i) => classificationsOf(i).isNotEmpty).length;
+  int get classificationCoveredCount =>
+      items.where((i) => classificationsOf(i).isNotEmpty).length;
 
-  double get classificationCoverage => items.isEmpty ? 0 : classificationCoveredCount / items.length;
+  double get classificationCoverage =>
+      items.isEmpty ? 0 : classificationCoveredCount / items.length;
 
   double get classificationCorrectionRate {
-    final total = items.fold<int>(0, (sum, i) => sum + classificationsOf(i).length);
+    final total =
+        items.fold<int>(0, (sum, i) => sum + classificationsOf(i).length);
     if (total == 0) return 0;
     return (_dismissed.length + _confirmed.length) / total;
   }
@@ -3934,4 +4268,3 @@ class _ViewResult {
   /// 不必再对着 17 万条冷数据走一遍（AOT 实测那一趟 2.3 秒）。
   final Map<DateTime, List<MediaItem>>? days;
 }
-

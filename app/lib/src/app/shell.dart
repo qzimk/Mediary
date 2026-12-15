@@ -39,24 +39,35 @@ class _ShellState extends State<Shell> {
   /// 信息面板现在是一个**常驻可收起的右侧栏**（占位挤压内容），不再是浮层：
   /// 展开时点文件就把详情送进来，收起后点文件只改选中态，不会自己弹出来。
   bool _showInspector = false;
+
   /// 面板宽度：用户可拖。默认 312，夹在 [min, max] 之间，并且不超过窗口
   /// 可用宽度的一半——把图库挤到只剩两列的三栏布局不算「宽」，算坏。
   double _inspectorW = kInspectorDefaultW;
   static const double kInspectorDefaultW = 312;
   static const double kInspectorMinW = 264; // 264 = 内容区 240 + 两侧留边 12
   static const double kInspectorMaxW = 560;
+
+  /// 拖动中的「虚拟边」：null = 没在拖。
+  ///
+  /// 拖动期间面板宽度**不动**——面板和图库都不重排，只让这根高亮条跟着指针走，
+  /// 松手才一次性落位。逐帧改宽度会把整棵 Shell 重建一遍、面板内容重排一遍：
+  /// 线追不上手，面板里的缩略图还会被一帧帧放大。
+  final ValueNotifier<double?> _inspectorGhost = ValueNotifier<double?>(null);
+
   /// 侧栏双形态：展开（236）/ 折叠（56，只剩图标）。
   ///
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
   /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
+
   /// 预览的开关与翻页只改这个 notifier。
   ///
   /// 以前是 `setState(_previewOpen = ...)`：关一次蒙板要把整个 shell（侧栏、
   /// 工具栏、整面图库）重建一遍，翻一张图也要。现在预览层自己订阅这一个值，
   /// 开关/翻页时图库那棵树完全不动——关闭不再"卡一下"，左右翻页也不再连带
   /// 重建几千个卡片 widget。
-  final ValueNotifier<PreviewSession?> _preview = ValueNotifier<PreviewSession?>(null);
+  final ValueNotifier<PreviewSession?> _preview =
+      ValueNotifier<PreviewSession?>(null);
   bool get _previewOpen => _preview.value != null;
 
   /// 当前那份焦点租约。预览开着就一直握着——它在的时候，卡片缩略图与后台
@@ -98,7 +109,8 @@ class _ShellState extends State<Shell> {
         traceLog('DBG open $tag: none in ${list.length} items');
       }
 
-      Shell.debugOpenFirstVideo = () => openFirst((i) => i.kind == MediaKind.video, 'video');
+      Shell.debugOpenFirstVideo =
+          () => openFirst((i) => i.kind == MediaKind.video, 'video');
       // 全量回归要能从外面把每一类预览都打开一次：图片 / 音频 / PDF / HTML。
       Shell.debugOpenFirstKind = (kind) {
         switch (kind) {
@@ -111,7 +123,12 @@ class _ShellState extends State<Shell> {
           case 'html':
             openFirst((i) => i.kind == MediaKind.html, 'html');
           case 'doc':
-            openFirst((i) => i.kind == MediaKind.text || i.kind == MediaKind.markdown || i.kind == MediaKind.code, 'doc');
+            openFirst(
+                (i) =>
+                    i.kind == MediaKind.text ||
+                    i.kind == MediaKind.markdown ||
+                    i.kind == MediaKind.code,
+                'doc');
           default:
             traceLog('DBG open kind=$kind unknown');
         }
@@ -164,6 +181,7 @@ class _ShellState extends State<Shell> {
     _toastTimer?.cancel();
     _offerTimer?.cancel();
     _preview.dispose();
+    _inspectorGhost.dispose();
     super.dispose();
   }
 
@@ -184,7 +202,8 @@ class _ShellState extends State<Shell> {
     }
     if (!_searchFocus.hasFocus && _searchCtrl.text != widget.lib.query) {
       _searchCtrl.text = widget.lib.query;
-      _searchCtrl.selection = TextSelection.collapsed(offset: _searchCtrl.text.length);
+      _searchCtrl.selection =
+          TextSelection.collapsed(offset: _searchCtrl.text.length);
     }
     final session = _preview.value;
     if (session != null && session.list.isNotEmpty) {
@@ -332,7 +351,9 @@ class _ShellState extends State<Shell> {
         return true;
       }
     }
-    if (key == LogicalKeyboardKey.keyA && (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
+    if (key == LogicalKeyboardKey.keyA &&
+        (HardwareKeyboard.instance.isControlPressed ||
+            HardwareKeyboard.instance.isMetaPressed)) {
       widget.lib.selectAll(widget.lib.filteredForSelection());
       return true;
     }
@@ -345,7 +366,19 @@ class _ShellState extends State<Shell> {
   /// 剩余宽度都会把图库压到两列，那已经不是「调宽」而是「换布局」了。
   double _inspectorLimit(BuildContext context) {
     final half = MediaQuery.sizeOf(context).width * 0.5;
-    return half < kInspectorMinW ? kInspectorMinW : (half > kInspectorMaxW ? kInspectorMaxW : half);
+    return half < kInspectorMinW
+        ? kInspectorMinW
+        : (half > kInspectorMaxW ? kInspectorMaxW : half);
+  }
+
+  /// 面板宽度落位：松手和双击复位都走这里，一次改完。
+  ///
+  /// 这里**不**报 `noteResize`：那个 120ms 窗口是给「宽度每帧都变」兜底的，
+  /// 现在宽度只在松手变一次，再推迟就成了面板先动、图库晚 160ms 才跟上。
+  /// 拖动期间什么都不变，也就不需要谁让路。
+  void _commitInspectorW(double w) {
+    setState(() => _inspectorW = w);
+    lsSet('mediary.ui.inspector.w', w.round().toString());
   }
 
   @override
@@ -377,187 +410,208 @@ class _ShellState extends State<Shell> {
     // 窄窗口放不下三栏：面板宁可不开，也不去压掉图库的可读宽度。
     final showInspector = _showInspector && isWide;
 
-    final out = perfSpan('shell', () => Focus(
-      focusNode: _rootFocus,
-      autofocus: true,
-      child: Listener(
-        // 鼠标侧键（后退）也走同一个回退：Windows 上这是最自然的一下。
-        onPointerDown: (e) {
-          if (e.buttons == kBackMouseButton) _goBack();
-        },
-        child: Scaffold(
-        backgroundColor: Pal.bg,
-        body: Stack(
-          children: [
-            Positioned.fill(
-              child: Row(
-                children: [
-                  AnimatedContainer(
-                    duration: Motion.layout,
-                    curve: Motion.standard,
-                    width: _sidebarCollapsed ? 56 : 236,
-                    child: Sidebar(
-                      lib: lib,
-                      collapsed: _sidebarCollapsed,
-                      onToggleCollapsed: () => setState(() {
-                        _sidebarCollapsed = !_sidebarCollapsed;
-                        lsSet('mediary.ui.v1', _sidebarCollapsed ? 'collapsed' : 'expanded');
-                      }),
-                      onAddFolder: () => lib.importFolder(),
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      children: [
-                        Toolbar(
-                          lib: lib,
-                          searchCtrl: _searchCtrl,
-                          searchFocus: _searchFocus,
-                          showInspector: showInspector,
-                          onToggleInspector: () => setState(() {
-                            _showInspector = !_showInspector;
-                            lsSet('mediary.ui.inspector', _showInspector ? 'open' : 'closed');
-                          }),
-                          onSearchChanged: lib.setQuery,
-                          onBack: _goBack,
-                        ),
-                        if (lib.page == 'recent') _RecentModes(lib: lib),
-                        // 「重复图片」页本身就是一个结果列表，不受类型显隐、
-                        // 大小、时间这些筛选影响；把筛选条画在上面只会让人
-                        // 以为它能收窄重复组，所以整条隐藏。
-                        if (lib.page != 'recap' &&
-                            lib.page != 'collections' &&
-                            lib.page != 'settings' &&
-                            lib.page != 'dups' &&
-                            lib.page != 'batchEdit')
-                          FilterChips(lib: lib),
-                        Expanded(
-                          child: lib.page == 'batchEdit'
-                              ? BatchEditPage(lib: lib, thumbs: widget.thumbs)
-                              : GalleryView(
+    final out = perfSpan(
+        'shell',
+        () => Focus(
+              focusNode: _rootFocus,
+              autofocus: true,
+              child: Listener(
+                // 鼠标侧键（后退）也走同一个回退：Windows 上这是最自然的一下。
+                onPointerDown: (e) {
+                  if (e.buttons == kBackMouseButton) _goBack();
+                },
+                child: Scaffold(
+                  backgroundColor: Pal.bg,
+                  body: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: Row(
+                          children: [
+                            AnimatedContainer(
+                              duration: Motion.layout,
+                              curve: Motion.standard,
+                              width: _sidebarCollapsed ? 56 : 236,
+                              child: Sidebar(
+                                lib: lib,
+                                collapsed: _sidebarCollapsed,
+                                onToggleCollapsed: () => setState(() {
+                                  _sidebarCollapsed = !_sidebarCollapsed;
+                                  lsSet(
+                                      'mediary.ui.v1',
+                                      _sidebarCollapsed
+                                          ? 'collapsed'
+                                          : 'expanded');
+                                }),
+                                onAddFolder: () => lib.importFolder(),
+                              ),
+                            ),
+                            Expanded(
+                              child: Column(
+                                children: [
+                                  Toolbar(
+                                    lib: lib,
+                                    searchCtrl: _searchCtrl,
+                                    searchFocus: _searchFocus,
+                                    showInspector: showInspector,
+                                    onToggleInspector: () => setState(() {
+                                      _showInspector = !_showInspector;
+                                      lsSet('mediary.ui.inspector',
+                                          _showInspector ? 'open' : 'closed');
+                                    }),
+                                    onSearchChanged: lib.setQuery,
+                                    onBack: _goBack,
+                                  ),
+                                  if (lib.page == 'recent')
+                                    _RecentModes(lib: lib),
+                                  // 「重复图片」页本身就是一个结果列表，不受类型显隐、
+                                  // 大小、时间这些筛选影响；把筛选条画在上面只会让人
+                                  // 以为它能收窄重复组，所以整条隐藏。
+                                  if (lib.page != 'recap' &&
+                                      lib.page != 'collections' &&
+                                      lib.page != 'settings' &&
+                                      lib.page != 'dups' &&
+                                      lib.page != 'batchEdit')
+                                    FilterChips(lib: lib),
+                                  Expanded(
+                                    child: lib.page == 'batchEdit'
+                                        ? BatchEditPage(
+                                            lib: lib, thumbs: widget.thumbs)
+                                        : GalleryView(
+                                            lib: lib,
+                                            thumbs: widget.thumbs,
+                                            items: items,
+                                            onOpen: _openPreview,
+                                          ),
+                                  ),
+
+                                  /// 选择条：选中才出现，贴着状态栏上沿（sticky），
+                                  /// 不浮在内容上——浮层会盖住最后一行卡片，而这里是
+                                  /// 「你正在对一批东西做事」的常驻提示，本来就该占位。
+                                  _SelectionBar(
+                                    lib: lib,
+                                    onOpen: _openPreview,
+                                  ),
+                                  StatusBar(
+                                    lib: lib,
+                                    thumbs: widget.thumbs,
+                                    count: lib.filteredTotal,
+                                    loading: lib.viewLoading,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            // 信息面板：常驻的右侧一栏。展开时把图库挤窄（不再浮在上面
+                            // 遮内容），收起时这一栏整体不建、图库立刻长回来。
+                            //
+                            // 左缘那 8px 是拖拽把手：拖动时只画一根虚拟边（见
+                            // [_inspectorGhost]），面板与图库都不动；松手才落位。
+                            // 所以重排成本只在松手那一刻发生一次。
+                            if (showInspector)
+                              ResizablePane(
+                                width: _inspectorW.clamp(
+                                    kInspectorMinW, _inspectorLimit(context)),
+                                minW: kInspectorMinW,
+                                maxW: _inspectorLimit(context),
+                                onGhost: (w) => _inspectorGhost.value = w,
+                                onCommit: _commitInspectorW,
+                                onRestore: () =>
+                                    _commitInspectorW(kInspectorDefaultW),
+                                child: InspectorPanel(
                                   lib: lib,
                                   thumbs: widget.thumbs,
-                                  items: items,
                                   onOpen: _openPreview,
+                                  onClose: () => setState(() {
+                                    _showInspector = false;
+                                    lsSet('mediary.ui.inspector', 'closed');
+                                  }),
                                 ),
+                              ),
+                          ],
                         ),
-                        /// 选择条：选中才出现，贴着状态栏上沿（sticky），
-                        /// 不浮在内容上——浮层会盖住最后一行卡片，而这里是
-                        /// 「你正在对一批东西做事」的常驻提示，本来就该占位。
-                        _SelectionBar(
-                          lib: lib,
-                          onOpen: _openPreview,
-                        ),
-                        StatusBar(
-                          lib: lib,
-                          thumbs: widget.thumbs,
-                          count: lib.filteredTotal,
-                          loaded: items.length,
-                          loading: lib.viewLoading,
-                        ),
-                      ],
-                    ),
-                  ),
-                  // 信息面板：常驻的右侧一栏。展开时把图库挤窄（不再浮在上面
-                  // 遮内容），收起时这一栏整体不建、图库立刻长回来。
-                  //
-                  // 左缘那 8px 是拖拽把手：面板宽度由用户定，图库跟着重排。
-                  // 开合仍然不做动画（形态切换一次到位），但**拖拽**天然是逐帧
-                  // 的宽度变化——这里不再回避重排，而是把重排成本压在「只有
-                  // 拖动时发生」：松手即停，且宽度只改一次状态。
-                  if (showInspector)
-                    _ResizablePane(
-                      width: _inspectorW
-                          .clamp(kInspectorMinW, _inspectorLimit(context)),
-                      onWidth: (w) => setState(() => _inspectorW = w),
-                      onRestore: () => setState(
-                          () => _inspectorW = kInspectorDefaultW),
-                      onSettled: (w) =>
-                          lsSet('mediary.ui.inspector.w', w.round().toString()),
-                      child: InspectorPanel(
-                        lib: lib,
-                        thumbs: widget.thumbs,
-                        onOpen: _openPreview,
-                        onClose: () => setState(() {
-                          _showInspector = false;
-                          lsSet('mediary.ui.inspector', 'closed');
-                        }),
                       ),
-                    ),
-                ],
-              ),
-            ),
-            // Toast 以前是「有就画、没有就消失」，进出都没有过程，读起来像画面跳了一下。
-            // 现在常驻一个 AnimatedSwitcher：进 180ms 淡入 + 上浮 6px，出 110ms 收走。
-            // 之所以不上更大的位移，是因为 Toast 在屏幕底部，大幅上滑会挡住状态栏。
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 26,
-              child: IgnorePointer(
-                child: Center(
-                  child: AnimatedSwitcher(
-                    duration: Motion.overlay,
-                    switchInCurve: Motion.decelerate,
-                    switchOutCurve: Motion.accelerate,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: SlideTransition(
-                        position: Tween(begin: const Offset(0, 0.3), end: Offset.zero).animate(anim),
-                        child: child,
+                      // 拖面板时的虚拟边：只画线，不改宽度、不重排任何东西。
+                      // 落点算在把手那条线的中心上，松手后面板左缘正好接上这根条。
+                      Positioned.fill(
+                        child: PaneGhostOverlay(ghost: _inspectorGhost),
                       ),
-                    ),
-                    child: _toast == null
-                        ? const SizedBox.shrink(key: ValueKey('toast-none'))
-                        : ToastView(key: ValueKey(_toast), message: _toast!),
+                      // Toast 以前是「有就画、没有就消失」，进出都没有过程，读起来像画面跳了一下。
+                      // 现在常驻一个 AnimatedSwitcher：进 180ms 淡入 + 上浮 6px，出 110ms 收走。
+                      // 之所以不上更大的位移，是因为 Toast 在屏幕底部，大幅上滑会挡住状态栏。
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 26,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: AnimatedSwitcher(
+                              duration: Motion.overlay,
+                              switchInCurve: Motion.decelerate,
+                              switchOutCurve: Motion.accelerate,
+                              transitionBuilder: (child, anim) =>
+                                  FadeTransition(
+                                opacity: anim,
+                                child: SlideTransition(
+                                  position: Tween(
+                                          begin: const Offset(0, 0.3),
+                                          end: Offset.zero)
+                                      .animate(anim),
+                                  child: child,
+                                ),
+                              ),
+                              child: _toast == null
+                                  ? const SizedBox.shrink(
+                                      key: ValueKey('toast-none'))
+                                  : ToastView(
+                                      key: ValueKey(_toast), message: _toast!),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (lib.attentionOfferVisible && !_previewOpen)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: _toast != null ? 74 : 22,
+                          child: Center(
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 180),
+                              child: AttentionOfferCard(
+                                  key: const ValueKey('attn-offer'), lib: lib),
+                            ),
+                          ),
+                        ),
+                      // 预览层常驻一个空槽：开关、翻页只重建这一层的内容，图库不动。
+                      // 入场只做 120ms 的淡入（Opacity 层只改 alpha，不重新栅格化子树）；
+                      // 之前的 0.985→1 缩放会让整个预览子树每帧重新 raster，纯亏帧。
+                      Positioned.fill(
+                        child: ValueListenableBuilder<PreviewSession?>(
+                          valueListenable: _preview,
+                          builder: (context, session, _) {
+                            if (session == null || session.list.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return _FadeIn(
+                              child: PreviewOverlay(
+                                lib: lib,
+                                thumbs: widget.thumbs,
+                                list: session.list,
+                                index: session.index,
+                                partial: _previewPartial,
+                                onClose: _closePreview,
+                                onIndex: (index) {
+                                  _preview.value = session.at(index);
+                                  lib.markViewed(session.list[index]);
+                                },
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            ),
-            if (lib.attentionOfferVisible && !_previewOpen)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: _toast != null ? 74 : 22,
-                child: Center(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    child: AttentionOfferCard(key: const ValueKey('attn-offer'), lib: lib),
-                  ),
-                ),
-              ),
-            // 预览层常驻一个空槽：开关、翻页只重建这一层的内容，图库不动。
-            // 入场只做 120ms 的淡入（Opacity 层只改 alpha，不重新栅格化子树）；
-            // 之前的 0.985→1 缩放会让整个预览子树每帧重新 raster，纯亏帧。
-            Positioned.fill(
-              child: ValueListenableBuilder<PreviewSession?>(
-                valueListenable: _preview,
-                builder: (context, session, _) {
-                  if (session == null || session.list.isEmpty) {
-                    return const SizedBox.shrink();
-                  }
-                  return _FadeIn(
-                    child: PreviewOverlay(
-                      lib: lib,
-                      thumbs: widget.thumbs,
-                      list: session.list,
-                      index: session.index,
-                      partial: _previewPartial,
-                      onClose: _closePreview,
-                      onIndex: (index) {
-                        _preview.value = session.at(index);
-                        lib.markViewed(session.list[index]);
-                      },
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-        ),
-      ),
-    ));
+            ));
     if (swBuild != null) {
       swBuild.stop();
       BuildProbe.add(swBuild.elapsedMicroseconds, tag: 'shell');
@@ -623,8 +677,9 @@ class _SelectionBar extends StatelessWidget {
                       _SelAction(
                         label: '预览',
                         onTap: () {
-                          final picked = all.where(
-                              (i) => lib.selected.contains(i.id)).toList();
+                          final picked = all
+                              .where((i) => lib.selected.contains(i.id))
+                              .toList();
                           if (picked.isNotEmpty) onOpen(picked.first);
                         },
                       ),
@@ -702,80 +757,6 @@ class _FadeIn extends StatelessWidget {
       curve: Curves.easeOut,
       builder: (context, t, inner) => Opacity(opacity: t, child: inner),
       child: child,
-    );
-  }
-}
-
-/// 右栏的拖拽边。
-///
-/// 命中区 8px（贴在面板左缘），视觉只是一条 1px 竖线：鼠标进来才变宽、
-/// 变主题色。把手不占面板内部宽度，所以拖动时面板内容宽度与命中区互不
-/// 干扰——这一点很关键，否则指针会「追不上」自己拖出来的边。
-///
-/// 双击回到默认宽度：拖坏了不用慢慢找。
-class _ResizablePane extends StatefulWidget {
-  const _ResizablePane({
-    required this.width,
-    required this.onWidth,
-    required this.onRestore,
-    required this.onSettled,
-    required this.child,
-  });
-
-  final double width;
-  final ValueChanged<double> onWidth;
-  final VoidCallback onRestore;
-  final ValueChanged<double> onSettled;
-  final Widget child;
-
-  @override
-  State<_ResizablePane> createState() => _ResizablePaneState();
-}
-
-class _ResizablePaneState extends State<_ResizablePane> {
-  bool _hot = false;
-  bool _dragging = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        MouseRegion(
-          cursor: SystemMouseCursors.resizeColumn,
-          onEnter: (_) => setState(() => _hot = true),
-          onExit: (_) => setState(() => _hot = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            // 往左拖 = 变宽。dx 是「指针位移」，所以宽度取反。
-            onHorizontalDragStart: (_) =>
-                setState(() => _dragging = true),
-            onHorizontalDragUpdate: (d) {
-              final next = widget.width - d.delta.dx;
-              widget.onWidth(next);
-            },
-            onHorizontalDragEnd: (_) {
-              setState(() => _dragging = false);
-              widget.onSettled(widget.width);
-            },
-            onDoubleTap: widget.onRestore,
-            child: SizedBox(
-              width: 8,
-              child: Center(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 90),
-                  width: (_hot || _dragging) ? 2 : 1,
-                  color: (_hot || _dragging)
-                      ? accent.withValues(alpha: 0.55)
-                      : Theme.of(context).dividerColor,
-                ),
-              ),
-            ),
-          ),
-        ),
-        SizedBox(width: widget.width, child: widget.child),
-      ],
     );
   }
 }

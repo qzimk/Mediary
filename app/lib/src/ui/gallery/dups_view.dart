@@ -28,12 +28,23 @@ class DupsPage extends StatefulWidget {
 }
 
 class _DupsPageState extends State<DupsPage> {
+  DupReport? _sortedReport;
+  List<DupGroup> _sortedGroups = const [];
+
+  List<DupGroup> _groupsFor(DupReport report) {
+    if (identical(_sortedReport, report)) return _sortedGroups;
+    _sortedReport = report;
+    return _sortedGroups = [...report.groups]
+      ..sort((a, b) => b.redundantBytes.compareTo(a.redundantBytes));
+  }
+
   @override
   void initState() {
     super.initState();
     // 首次进入才拉；报告本身在 Library 里，切页回来不会重复请求。
     if (widget.lib.dups == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => widget.lib.loadDups());
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => widget.lib.loadDups());
     }
   }
 
@@ -44,9 +55,10 @@ class _DupsPageState extends State<DupsPage> {
     if (report == null) return _loading();
     if (report.groups.isEmpty) return _empty(report);
 
-    final groups = [...report.groups]..sort((a, b) => b.redundantBytes.compareTo(a.redundantBytes));
+    final groups = _groupsFor(report);
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(Insets.x2l, Insets.lg, Insets.x2l, Insets.x3l),
+      padding: const EdgeInsets.fromLTRB(
+          Insets.x2l, Insets.lg, Insets.x2l, Insets.x3l),
       itemCount: groups.length + 1,
       itemBuilder: (context, index) {
         if (index == 0) return _header(report);
@@ -74,13 +86,18 @@ class _DupsPageState extends State<DupsPage> {
               const Expanded(
                 child: Text(
                   '重复图片',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text),
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: Pal.text),
                 ),
               ),
               ToolButton(
                 icon: Icons.refresh,
                 label: '重新比对',
-                onTap: widget.lib.dupsLoading ? null : () => widget.lib.loadDups(force: true),
+                onTap: widget.lib.dupsLoading
+                    ? null
+                    : () => widget.lib.loadDups(force: true),
               ),
             ],
           ),
@@ -96,7 +113,10 @@ class _DupsPageState extends State<DupsPage> {
               const SizedBox(width: Insets.x2l),
               _Stat(value: '${report.fileCount}', unit: '个文件'),
               const SizedBox(width: Insets.x2l),
-              _Stat(value: _fmtBytes(report.redundantBytes), unit: '可回收', accent: true),
+              _Stat(
+                  value: _fmtBytes(report.redundantBytes),
+                  unit: '可回收',
+                  accent: true),
               const SizedBox(width: Insets.x2l),
               _Stat(value: '${report.scanned}', unit: '张已解码'),
             ],
@@ -114,7 +134,8 @@ class _DupsPageState extends State<DupsPage> {
           const SizedBox(
             width: 18,
             height: 18,
-            child: CircularProgressIndicator(strokeWidth: 1.6, color: Pal.text3),
+            child:
+                CircularProgressIndicator(strokeWidth: 1.6, color: Pal.text3),
           ),
           const SizedBox(height: Insets.md),
           Text(
@@ -133,7 +154,8 @@ class _DupsPageState extends State<DupsPage> {
         children: [
           const Icon(Icons.filter_none, size: 26, color: Pal.text4),
           const SizedBox(height: Insets.md),
-          const Text('没有发现重复副本', style: TextStyle(fontSize: 13, color: Pal.text2)),
+          const Text('没有发现重复副本',
+              style: TextStyle(fontSize: 13, color: Pal.text2)),
           const SizedBox(height: Insets.xs),
           Text(
             '已比对 ${report.scanned} 张可解码的图片',
@@ -191,19 +213,22 @@ class _GroupRow extends StatelessWidget {
   Widget build(BuildContext context) {
     // 服务端已按体积升序给好，最大的那份是原件。
     final original = group.files.last;
-    final shown = group.files.length > 4 ? group.files.sublist(0, 4) : group.files;
+    final shown =
+        group.files.length > 4 ? group.files.sublist(0, 4) : group.files;
     final hidden = group.files.length - shown.length;
 
     return Container(
       padding: const EdgeInsets.all(Insets.md),
-      decoration: BoxDecoration(color: Pal.bg2, borderRadius: BorderRadius.circular(Radii.card)),
+      decoration: BoxDecoration(
+          color: Pal.bg2, borderRadius: BorderRadius.circular(Radii.card)),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (final f in shown)
             Padding(
               padding: const EdgeInsets.only(right: Insets.sm),
-              child: _DupThumb(file: f, lib: lib, thumbs: thumbs, onOpen: onOpen),
+              child:
+                  _DupThumb(file: f, lib: lib, thumbs: thumbs, onOpen: onOpen),
             ),
           if (hidden > 0)
             SizedBox(
@@ -212,7 +237,8 @@ class _GroupRow extends StatelessWidget {
               child: Center(
                 child: Text(
                   '+$hidden',
-                  style: const TextStyle(fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
+                  style: const TextStyle(
+                      fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
                 ),
               ),
             ),
@@ -231,12 +257,14 @@ class _GroupRow extends StatelessWidget {
                 Text(
                   '${group.files.length} 份 · 原件 ${_fmtBytes(original.size)}'
                   '${original.width != null ? ' · ${original.width}×${original.height}' : ''}',
-                  style: const TextStyle(fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
+                  style: const TextStyle(
+                      fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '可回收 ${_fmtBytes(group.redundantBytes)}',
-                  style: const TextStyle(fontSize: 12, color: Pal.accent, fontFeatures: _tnum),
+                  style: const TextStyle(
+                      fontSize: 12, color: Pal.accent, fontFeatures: _tnum),
                 ),
               ],
             ),
@@ -327,7 +355,8 @@ class _DupThumbState extends State<_DupThumb> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              MiniThumb(item: _item, thumbs: widget.thumbs, radius: Radii.cardInner),
+              MiniThumb(
+                  item: _item, thumbs: widget.thumbs, radius: Radii.cardInner),
               if (_hover)
                 Container(
                   alignment: Alignment.bottomCenter,
@@ -341,7 +370,8 @@ class _DupThumbState extends State<_DupThumb> {
                   ),
                   child: Text(
                     _fmtBytes(widget.file.size),
-                    style: const TextStyle(fontSize: 10, color: Pal.text2, fontFeatures: _tnum),
+                    style: const TextStyle(
+                        fontSize: 10, color: Pal.text2, fontFeatures: _tnum),
                   ),
                 ),
             ],
@@ -356,6 +386,7 @@ String _fmtBytes(int bytes) {
   if (bytes <= 0) return '0 B';
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  if (bytes < 1024 * 1024 * 1024)
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }

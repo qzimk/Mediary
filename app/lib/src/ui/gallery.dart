@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../centers.dart';
@@ -19,9 +21,10 @@ import 'common.dart';
 import 'content_thumb.dart';
 import 'context_menu.dart';
 import 'home.dart';
+import 'gallery/geometry_engine.dart';
+import 'gallery/time_ticks.dart';
 import 'scroll_memory.dart';
 import 'settings.dart';
-
 
 part 'gallery/gallery_view.dart';
 part 'gallery/view_spec.dart';
@@ -35,4 +38,3 @@ part 'gallery/timeline_picker.dart';
 part 'gallery/month_grid.dart';
 part 'gallery/folder_view.dart';
 part 'gallery/dups_view.dart';
-

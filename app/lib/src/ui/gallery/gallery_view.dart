@@ -48,43 +48,13 @@ class GalleryView extends StatelessWidget {
         ? Column(children: [GroupFilterBar(lib: lib), Expanded(child: body)])
         : body;
 
-    // 滚动到接近底部就展开下一批。数据仍在本机索引里，这不是联网分页，
-    // 但能把「一次构建上万张卡片 + 同时解码缩略图」摊到用户真正滚到的位置。
+    // 只管理缩略图调度。本地全量索引不再因滚动而扩大数据列表；
+    // 可见卡片由 VirtualGrid 按坐标实体化，内容总高度从计划完成起固定。
     Widget reveal(Widget body) => NotificationListener<ScrollNotification>(
           onNotification: (n) {
-            // 滚动期间暂停冷解码，停下后只补还在屏上的卡片，避免为路过的
-            // 每一张卡白算缩略图——这是“快速滑动”最大的一块无用功。
             if (n is ScrollStartNotification) {
               thumbs.beginScroll();
-            } else if (n is ScrollUpdateNotification) {
-              // 自动展开只认「真实的滚动位移」：滚轮、中键自动滚动、按住内容
-              // 拖动。滚动条的 jumpTo 也会派发带 scrollDelta 的 ScrollUpdate，
-              // 单看字段区分不开，所以用 scrollbarSeek 同步标志排除它——
-              // 拖滚动条（无论跨度大小）永远不展开，整段拖动里列表长度冻结，
-              // 用户拉到的每个位置都有提前备好的元素。
-              // （loadMoreItems 自带 250ms 节流，滚动中连续触发也只落一批。）
-              final d = n.scrollDelta;
-              if (!ThumbEngine.scrollbarSeek &&
-                  d != null &&
-                  d > 0 &&
-                  n.metrics.axis == Axis.vertical &&
-                  n.metrics.extentAfter < 900) {
-                lib.loadMoreItems();
-              }
-            } else if (n is OverscrollNotification) {
-              // 已经停在最底端时，滚轮/中键再往下滚不会产生位移（也就没有
-              // ScrollUpdate），只有「越界尝试」的 overscroll。这同样是
-              // 真实的滚动动作，要触发展开；滚动条的 jumpTo 是静默钳位，
-              // 不产生 overscroll，所以「拖滚动条永不展开」依旧成立。
-              if (!ThumbEngine.scrollbarSeek &&
-                  n.overscroll > 0 &&
-                  n.metrics.axis == Axis.vertical &&
-                  n.metrics.extentAfter < 900) {
-                lib.loadMoreItems();
-              }
             } else if (n is ScrollEndNotification) {
-              // 拖动滚动条时每一次跳转都会配一对 start/end；拖动期间不能
-              // 唤醒卡片重取缩略图，松手时由 endScrub 统一唤醒一次。
               if (ThumbEngine.scrubbing) {
                 ThumbEngine.noteScrubLoadMore();
                 return false;
@@ -128,17 +98,19 @@ class GalleryView extends StatelessWidget {
       ));
     }
 
-    // 滚动位置由 ScrollMemory 统一管理：换页 / 换视图各自记住，
-    // 后台重算期间不再把整棵滚动视图换成骨架屏（那会销毁 ScrollPosition，
-    // 用户就被弹回顶端）。竖条也换成自绘的那一条。
+    // 滚动位置仍按「页面 × 视图」记忆，但滚动不再触发渐进补批。
     Widget scrolled(Widget Function(BuildContext, ScrollController) builder) =>
-        wrap(reveal(ScrollMemory(lib: lib, builder: builder)));
+        wrap(reveal(
+            ScrollMemory(lib: lib, progressive: false, builder: builder)));
 
+    // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
+    // 视口附近的内容，预览与多选也能直接使用完整的本地结果集。
+    final allItems = lib.filteredForSelection();
     if (lib.view == LibraryView.list) {
       return scrolled((context, c) => _ListView(
           lib: lib,
           thumbs: thumbs,
-          items: items,
+          items: allItems,
           onOpen: onOpen,
           controller: c));
     }
@@ -146,17 +118,36 @@ class GalleryView extends StatelessWidget {
       return scrolled((context, c) => FolderView(
           lib: lib,
           thumbs: thumbs,
-          items: items,
+          items: allItems,
           onOpen: onOpen,
           controller: c));
     }
 
-    final sections = lib.sections(items);
+    final directGrouping = lib.page.startsWith('center:')
+        ? null
+        : switch (lib.groupId) {
+            'none' => galleryGroupingNone,
+            'day' => galleryGroupingDay,
+            'month' => galleryGroupingMonth,
+            _ => null,
+          };
+    final List<GallerySection>? sections;
+    if (directGrouping == null) {
+      final sectionsWatch = Stopwatch()..start();
+      sections = lib.sections(allItems);
+      if (traceEnabled && sectionsWatch.elapsedMilliseconds >= 8) {
+        traceLog('SECTIONS items=${allItems.length} '
+            'ms=${sectionsWatch.elapsedMilliseconds} group=${lib.groupId}');
+      }
+    } else {
+      sections = null;
+    }
     return scrolled((context, c) => VirtualGrid(
           lib: lib,
           thumbs: thumbs,
           sections: sections,
-          items: items,
+          grouping: directGrouping,
+          items: allItems,
           onOpen: onOpen,
           mode: lib.view == LibraryView.grid
               ? GridMode.square
@@ -186,7 +177,8 @@ class GallerySkeleton extends StatelessWidget {
     final progress = lib.viewProgress;
     final rows = header ? 10 : 5;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.lg),
+      padding:
+          const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -377,7 +369,8 @@ class GroupFilterBar extends StatelessWidget {
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.md, Insets.xl, Insets.xs),
+      padding:
+          const EdgeInsets.fromLTRB(Insets.xl, Insets.md, Insets.xl, Insets.xs),
       child: Wrap(
         spacing: 7,
         runSpacing: 7,
@@ -483,7 +476,8 @@ class _PageIn extends StatefulWidget {
 class _PageInState extends State<_PageIn> {
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return widget.child;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+      return widget.child;
     return TweenAnimationBuilder<double>(
       key: ValueKey(widget.pageKey),
       tween: Tween(begin: 0, end: 1),
@@ -491,10 +485,10 @@ class _PageInState extends State<_PageIn> {
       curve: Motion.decelerate,
       builder: (context, t, child) => Opacity(
         opacity: t,
-        child: Transform.translate(offset: Offset(0, (1 - t) * 6), child: child),
+        child:
+            Transform.translate(offset: Offset(0, (1 - t) * 6), child: child),
       ),
       child: widget.child,
     );
   }
 }
-

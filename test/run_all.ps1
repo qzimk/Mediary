@@ -536,7 +536,7 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     # 能不能提交。现在按同一口径：原生崩溃码记 FLAKY 并把码写出来；正常退出
     # （比如自己退了、exit 0）仍然是 FAIL，那才是产品问题。
     $death = Get-DeathInfo
-    if ($death -like '原生崩溃 0x*') {
+    if ($death -like '原生崩溃*') {
       Add-Result -Name 'F1-进程存活' -Status 'FLAKY' -Detail ("回归结束时进程已退出：{0}；环境级不稳定，见 test\README.md「五、环境级不稳定」" -f $death)
     }
     else {

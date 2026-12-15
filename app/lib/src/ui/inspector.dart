@@ -47,7 +47,9 @@ class InspectorPanel extends StatelessWidget {
     final count = lib.selected.length;
     return Container(
       decoration: BoxDecoration(
-        border: const Border(left: BorderSide(color: Pal.line)),
+        // 左缘不描边：分隔线由外面那层 [ResizablePane] 的把手画，位置在
+        // 命中区正中、悬停时就是它变亮。两条线并排时高亮落在左边那条上，
+        // 读起来像"面板的边在左边、但能拖的是另一条"。
         gradient: const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Pal.bg1, Pal.bg]),
         boxShadow: floating
             ? const [BoxShadow(color: Color(0x73000000), blurRadius: 26, spreadRadius: 1, offset: Offset(-10, 0))]

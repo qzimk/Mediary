@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/painting.dart' show HSLColor;
+import 'package:image/image.dart' as img;
 
 import 'models.dart';
 import 'classify.dart';
@@ -65,6 +66,12 @@ Timer? _derivedTimer;
 void markDerivedChanged() {
   _derivedTimer?.cancel();
   _derivedTimer = Timer(const Duration(milliseconds: 400), () {
+    // 手还在动：分类结论晚一点落地。它一落地就是整页分组与计数重建，
+    // 插在拖动帧里必然掉帧——宁可晚 400ms，也不跟用户抢这一帧。
+    if (TaskScheduler.instance.interacting) {
+      markDerivedChanged();
+      return;
+    }
     onDerivedChange?.call();
   });
 }
@@ -150,6 +157,11 @@ class ThumbEngine {
   static void _wake() {
     _wakeTimer = null;
     if (_scrubbing) return; // 拖动条期间保持静默，松手由 endScrub 唤醒
+    if (TaskScheduler.instance.interacting) {
+      // 手还在动（松手后的一小段也算）：现在唤醒等于让一屏卡片同时开解码。
+      _wakeTimer = Timer(const Duration(milliseconds: 120), _wake);
+      return;
+    }
     _pausedUntil = null;
     setShimmerQuiet(false);
     scrollSignal.value++;
@@ -167,6 +179,9 @@ class ThumbEngine {
   static final ValueNotifier<bool> scrubSignal = ValueNotifier<bool>(false);
 
   static void beginScrub() {
+    // 上一次拖动刚松手、冷却还没走完就又抓住了：直接续上，不复位。
+    _scrubRelease?.cancel();
+    _scrubRelease = null;
     if (_scrubbing) return;
     _scrubbing = true;
     _scrubDecodeStarts = 0;
@@ -177,8 +192,44 @@ class ThumbEngine {
     scrubSignal.value = true;
   }
 
-  static void endScrub() {
+  /// 松手后的冷却：连续多次拖拽时，上一次的「真卡 + 唤醒解码」不会马上
+  /// 扑到下一次拖动上。
+  ///
+  /// 用户「拖一下、松、再拖一下」的间隔常常小于 200ms。松手立刻把整屏真卡
+  /// 挂回来、再唤醒几十张解码，下一次拖动第一帧就要和这笔账抢帧——这正是
+  /// 「第一下跟手、第二下开始卡」的来源。冷却期内保持轻量卡与滚动暂停，
+  /// 手再动就直接续上；真停下来了才统一恢复。
+  ///
+  /// 160ms 比拖动的交互宽限（150ms）晚 10ms：冷却到点时「手还在动」的窗口
+  /// 刚好关闭，不会出现「冷却够了但 interacting 还在、再等 90ms」的二次延迟。
+  /// 再短（<120ms）会让「松手→回手→再抓」的常见间隔落进冷启动，重新建真卡。
+  static Timer? _scrubRelease;
+  static const Duration _scrubCooldown = Duration(milliseconds: 160);
+
+  static void endScrubSoon() {
     if (!_scrubbing) return;
+    _scrubRelease?.cancel();
+    _scrubRelease = Timer(_scrubCooldown, _finishScrub);
+  }
+
+  /// [force] 为真时立即收尾（滞留揭示、组件销毁）：这两种场景等不起冷却。
+  static void endScrub({bool force = false}) {
+    _scrubRelease?.cancel();
+    _scrubRelease = null;
+    if (force) {
+      _finishScrub(force: true);
+      return;
+    }
+    _finishScrub();
+  }
+
+  static void _finishScrub({bool force = false}) {
+    if (!_scrubbing) return;
+    if (!force && TaskScheduler.instance.interacting) {
+      // 冷却到点时手还在动：再等一小段，别把真卡和解码塞进拖动帧。
+      _scrubRelease = Timer(const Duration(milliseconds: 90), _finishScrub);
+      return;
+    }
     _scrubbing = false;
     // 滞留揭示 / 松手时，跳转期间积下的「滚动暂停」必须一起清掉：
     // jumpTo 的 ScrollStart 每帧都把窗口推到 800ms 之后，留着它，
@@ -230,7 +281,8 @@ class ThumbEngine {
     final pending = _pending[key];
     if (pending != null) return pending;
     // 滚动中不做冷解码：返回占位，等在屏的卡片于滚动停止后重新请求。
-    if (scrollPaused) {
+    // 交互期同理：用户手还在拖动，这一屏的图看不清，也不该开解码抢帧。
+    if (scrollPaused || TaskScheduler.instance.interacting) {
       if (_scrubbing) _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind),
@@ -380,17 +432,19 @@ class ThumbEngine {
     return Future<void>.delayed(Duration.zero);
   }
 
-  /// 缩略图解码宽度：640，但不放大。
+  /// 缩略图解码宽度：480，但不放大。
   ///
-  /// `targetWidth: 640` 对 96×96 的图标、小表情包等于强行放大 6 倍再压回去，
+  /// `targetWidth: 480` 对 96×96 的图标、小表情包等于强行放大 5 倍再压回去，
   /// 白烧内存和时间。索引里有原始宽高，用短边封顶（EXIF 5–8 会宽高互换，
-  /// 短边两头都安全）。
+  /// 短边两头都安全）。480 是直出/重编码两条路径共同的尺寸上限：解码后位图
+  /// 按 480×480×4 ≈ 0.9MB/张封顶，不再出现 1266×683（约 3.3MB/张）的
+  /// 纹理上传。
   int _thumbW(MediaItem item) {
     final w = item.width, h = item.height;
-    if (w == null || h == null || w <= 0 || h <= 0) return 640;
-    var target = math.min(640, math.min(w, h)).toDouble();
-    // 极端长条（长截图、条漫、聊天记录拼图）：按「宽 640」解出来会得到一张
-    // 640×12000 的画布——实测一张 750×14176 的样张，重编码要 1.57 秒、输出
+    if (w == null || h == null || w <= 0 || h <= 0) return 480;
+    var target = math.min(480, math.min(w, h)).toDouble();
+    // 极端长条（长截图、条漫、聊天记录拼图）：按「宽 480」解出来会得到一张
+    // 480×12000 的画布——实测一张 750×14176 的样张，重编码要 1.57 秒、输出
     // 7.3MB PNG，单张就吃掉缓存预算的七分之一。这种图在卡片里永远只露一条，
     // 所以改按面积封顶：长宽比超过 4 时，把总像素压到 0.7MP 以内。
     final longEdge = math.max(w, h).toDouble();
@@ -400,7 +454,7 @@ class ThumbEngine {
       final scale = math.sqrt(maxPixels / (w * h));
       target = math.min(target, math.max(16.0, w * scale));
     }
-    return target.round().clamp(16, 640);
+    return target.round().clamp(16, 480);
   }
 
   Future<ThumbResult> _imageThumb(MediaItem item) async {
@@ -423,7 +477,7 @@ class ThumbEngine {
     if (probe != null) {
       item.width = probe.width;
       item.height = probe.height;
-      // 小图直接拿原文件当缩略图：不再解码 → 重编码成 640px PNG。
+      // 小图直接拿原文件当缩略图：不再解码 → 重编码成 480px 位图。
       // 字节小 + 像素不大，是“能直接当缩略图”的两个前提，缺一个都可能
       // 让一张 300 KB 的长边 6000px 照片变成一块内存炸弹。
       if (_canUseOriginal(item, bytes, probe)) {
@@ -446,10 +500,14 @@ class ThumbEngine {
     final thumbHeight = image.height;
 
     String? dominant;
+    bool hasAlpha = false;
+    int minAlpha = 255;
     final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
     if (raw != null) {
       final pixels = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
       dominant = _dominantPixels(pixels);
+      minAlpha = _minAlpha(pixels);
+      hasAlpha = minAlpha < 250;
       // Subject analysis on a downscaled view: find where the detail
       // concentrates so cropped thumbnails keep the subject instead of the
       // exact centre.
@@ -468,21 +526,40 @@ class ThumbEngine {
 
     await _breathe();
 
-    final out = await image.toByteData(format: ui.ImageByteFormat.png);
+    // 编码：带 alpha 的图只能保留 PNG（JPEG 没有透明通道）；其余不透明大图
+    // 统一转 JPEG（质量 85，yuv420）。缩到 480px 后位图体积远小于原 PNG，
+    // 纹理上传带宽和内存缓存占用一起降。拿不到 RGBA 采样时保守退回 PNG。
+    Uint8List? outBytes;
+    String fmt;
+    if (raw != null && !hasAlpha) {
+      final src = img.Image.fromBytes(
+        width: thumbWidth,
+        height: thumbHeight,
+        bytes: raw.buffer,
+        bytesOffset: raw.offsetInBytes,
+        numChannels: 4,
+      );
+      outBytes = img.encodeJpg(src, quality: 85, chroma: img.JpegChroma.yuv420);
+      fmt = 'jpeg';
+    } else {
+      final out = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (out == null) throw StateError('encode failed');
+      outBytes = out.buffer.asUint8List(out.offsetInBytes, out.lengthInBytes);
+      fmt = 'png';
+    }
     final tEncode = sw?.elapsedMilliseconds ?? 0;
     if (sw != null) {
       traceLog(
-        'THUMB ${item.ext} read=$tRead decode=${tDecode - tRead}'
+        'THUMB ${item.ext} $fmt read=$tRead decode=${tDecode - tRead}'
         ' analyze=${tAnalyze - tDecode} encode=${tEncode - tAnalyze}'
-        ' out=${out?.lengthInBytes ?? 0}B px=${item.width}x${item.height}',
+        ' alpha=$minAlpha out=${outBytes.length}B px=${item.width}x${item.height}',
       );
     }
     image.dispose();
     codec.dispose();
-    if (out == null) throw StateError('encode failed');
 
     return ThumbResult(
-      bytes: out.buffer.asUint8List(out.offsetInBytes, out.lengthInBytes),
+      bytes: outBytes,
       aspect: aspect,
       color: dominant,
       width: item.width ?? thumbWidth,
@@ -566,9 +643,10 @@ class ThumbEngine {
   /// 极端的原图整幅交给 `Image.memory` 去缩，Impeller 会在建纹理那一步
   /// 算出退化尺寸然后 abort —— 这不是「掉帧」，是退出。
   ///
-  /// 现在的门槛同时看三件事：字节 ≤ 1.2MB、长边 ≤ 1600、总像素 ≤ 2.2MP。
-  /// 超出的一律走「解码一次 → 缩到 640 宽 → 存小 PNG」的老路径（在
-  /// worker isolate 上做，不碰 UI 线程）。代价是首屏出图慢一点点，
+  /// 现在的门槛同时看三件事：字节 ≤ 1.6MB、宽高都 ≤ 480px、总像素 ≤ 2.4MP
+  /// （edge 收到 480 之后像素闸只是冗余护栏）。超出的一律走「解码一次 →
+  /// 缩到 480 宽 → 不透明大图转 JPEG、带 alpha 保留 PNG」的路径，在
+  /// worker isolate 上做，不碰 UI 线程。代价是首屏出图慢一点点，
   /// 换来的是不再闪退、以及每帧要上传的纹理字节数掉一大截。
   /// 实测：门槛收紧到「1.2MB / 1600px / 2.2MP」之后，滚动帧 p50 从 4.6ms
   /// 涨到 9–16ms —— 因为大量照片被推去走「解码 + 重编码」，worker isolate
@@ -576,8 +654,13 @@ class ThumbEngine {
   /// 所以门槛只拦真正危险的那一类：**极端长图**（长边/短边 > 4，例如
   /// 750×5145 的长截图）和超大像素，其余照旧直用原图字节——那条路不解码、
   /// 不重编码，CPU 侧最省。
+  ///
+  /// 2026-12-09 二次收紧：旧基线里 direct 仍原样输出 1266×683 的 PNG（解码
+  /// 后约 3.3MB/张），是纹理上传风暴的来源。直出只保留「本来就 ≤480px」的
+  /// 小图；超过 480 的不再整幅交给 `Image.memory` 去缩，必须先解码缩放，
+  /// 再按上面的规则重编码。
   static const int kDirectThumbMaxBytes = 1600 * 1024;
-  static const int kDirectThumbMaxEdge = 1600;
+  static const int kDirectThumbMaxEdge = 480;
   static const int kDirectThumbMaxPixels = 2400000;
   static const Set<String> _directExts = {'jpg', 'jpeg', 'jfif', 'png', 'webp', 'bmp', 'gif'};
 
@@ -594,6 +677,8 @@ class ThumbEngine {
     if (bytes.length > kDirectThumbMaxBytes) return false;
     final w = probe.width, h = probe.height;
     if (w <= 0 || h <= 0) return false;
+    // 直出纹理必须收进 480px 见方：超过的原图整幅交给 Image.memory 缩，
+    // 解码后位图按 1266×683×4 ≈ 3.3MB/张上传，是纹理上传风暴的来源。
     if (w > kDirectThumbMaxEdge || h > kDirectThumbMaxEdge) return false;
     if (w * h > kDirectThumbMaxPixels) return false;
     // 长图（长边 / 短边 > 4）：卡片里永远只露一条，整幅进纹理既浪费又有
@@ -668,7 +753,7 @@ class ThumbEngine {
     return (out, tw, th);
   }
 
-  /// Average colour of an RGBA buffer, sampled on a coarse stride so a 640px
+  /// Average colour of an RGBA buffer, sampled on a coarse stride so a 480px
   /// thumb costs the same as the old 96px probe.
   String? _dominantPixels(Uint8List pixels) {
     try {
@@ -686,6 +771,21 @@ class ThumbEngine {
       return _hex(rr, gg, bb);
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 采样 RGBA 缓冲的最小 alpha：255=全不透明，<250 视为用到透明通道。
+  /// 带 alpha 的缩略图必须保留 PNG——JPEG 没有透明通道，转过去透明底会变黑块。
+  int _minAlpha(Uint8List pixels) {
+    try {
+      var min = 255;
+      final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
+      for (var i = 3; i < pixels.length; i += step) {
+        if (pixels[i] < min) min = pixels[i];
+      }
+      return min;
+    } catch (_) {
+      return 255;
     }
   }
 

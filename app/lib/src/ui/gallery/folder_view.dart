@@ -23,19 +23,10 @@ class FolderView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final groups = <String, List<MediaItem>>{};
-    for (final item in items) {
-      groups
-          .putIfAbsent(item.dir.isEmpty ? '根目录' : item.dir, () => [])
-          .add(item);
-    }
-    final keys = groups.keys.toList()..sort((a, b) => a.compareTo(b));
     return VirtualGrid(
       lib: lib,
       thumbs: thumbs,
-      sections: [
-        for (final key in keys) GallerySection('folder', key, groups[key]!),
-      ],
+      grouping: galleryGroupingFolder,
       items: items,
       onOpen: onOpen,
       mode: GridMode.rows,
@@ -65,7 +56,7 @@ class EmptyLibrary extends StatelessWidget {
               width: 96,
               height: 96,
               decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(Radii.pill),
+                borderRadius: BorderRadius.circular(Radii.pill),
                 border:
                     Border.all(color: Pal.accentLine.withValues(alpha: 0.35)),
                 gradient: const LinearGradient(

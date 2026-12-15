@@ -11,13 +11,42 @@ import 'package:flutter/foundation.dart';
 
 /// 一条刻度：位置（0..1）+ 标签。
 class ScrollTimeTick {
-  const ScrollTimeTick(this.frac, this.label);
+  const ScrollTimeTick(this.frac, this.label, {this.major = false});
 
   /// 在内容总高度里的比例位置，0 = 顶部，1 = 底部。
   final double frac;
 
   /// 时间标签，例如「2024年5月」。
   final String label;
+
+  /// 是否同时作为轨道旁的年份锚点绘制。
+  final bool major;
+}
+
+/// 与 [galleryTimeTicks] 同一份计划的内容总高度。
+///
+/// 滚动条把像素偏移换算成内容比例后，从完整月份刻度里查标签；不是按
+/// 滑块位置猜一个日期，也不是另算一套时间轴。
+double galleryTimeContentExtent = 0;
+
+/// 查找某个内容偏移对应的月份。刻度按 frac 升序，采用二分查找。
+String galleryTimeLabelAt(double offset) {
+  final ticks = galleryTimeTicks.value;
+  if (ticks.isEmpty) return '';
+  final fraction = galleryTimeContentExtent <= 0
+      ? 0.0
+      : (offset / galleryTimeContentExtent).clamp(0.0, 1.0);
+  var low = 0;
+  var high = ticks.length;
+  while (low < high) {
+    final mid = low + ((high - low) >> 1);
+    if (ticks[mid].frac <= fraction) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return ticks[(low - 1).clamp(0, ticks.length - 1)].label;
 }
 
 /// 当前画廊的时间刻度。
