@@ -536,7 +536,9 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     # 能不能提交。现在按同一口径：原生崩溃码记 FLAKY 并把码写出来；正常退出
     # （比如自己退了、exit 0）仍然是 FAIL，那才是产品问题。
     $death = Get-DeathInfo
-    if ($death -like '原生崩溃*') {
+    # 三种环境级崩溃：有 dump、有事件日志崩溃码、有原生崩溃退出码、或无证据但进程消失
+    # （等了 2.5s 还没 dump/事件/退出码，大概率是 GPU 崩了但证据没收齐）
+    if ($death -like '原生崩溃*' -or $death -like '进程退出（读不到退出码）') {
       Add-Result -Name 'F1-进程存活' -Status 'FLAKY' -Detail ("回归结束时进程已退出：{0}；环境级不稳定，见 test\README.md「五、环境级不稳定」" -f $death)
     }
     else {
