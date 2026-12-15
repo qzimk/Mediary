@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -1773,25 +1774,64 @@ class Library extends ChangeNotifier {
 
   /// 侧栏用的盘符清单：按字母序，附带该盘可见条目数。
   ///
-  /// 「整个设备」不是一个虚拟文件夹，而是这台机器上真实存在的盘符集合。
-  /// 以前侧栏只列用户手动添加的文件夹，索引里明明有 C 盘十几万条，
-  /// 界面上却没有任何入口按盘进入——这就是「拿不到整个设备的文件」。
+  /// 只列 OS 上真实存在的盘（与 items 推导做交集）——既不出现索引过但已拔掉
+  /// 的「幽灵盘」，也不丢掉真实存在但暂无索引的盘。
   List<({String letter, int count})> get drives {
-    // 盘符和「这台电脑」必须用同一套口径：都在 `_runCounts` 里按
-    // `isTypeShown` 过滤后累加。以前这里的数字是「该盘未过滤的总条数」，
-    // 于是侧栏上出现过 C 盘 7975 却挂在「这台电脑 6749」下面的笑话——
-    // 父节点比子节点还少。顺带把每次 build 都遍历 18 万条的老账也清了。
+    final real = Set<String>.from(_realWindowsDrives());
     if (_driveCounts.isEmpty) {
       final seen = <String>{};
       for (final i in items) {
         final d = driveOf(i);
-        if (d != null) seen.add(d);
+        if (d != null && real.contains(d)) seen.add(d);
       }
       final keys = seen.toList()..sort();
       return [for (final k in keys) (letter: k, count: 0)];
     }
-    final keys = _driveCounts.keys.toList()..sort();
+    final keys = _driveCounts.keys.where(real.contains).toList()..sort();
     return [for (final k in keys) (letter: k, count: _driveCounts[k]!)];
+  }
+
+  /// Windows 真实盘符枚举（同步，启动/刷新时一次就行）。
+  ///
+  /// Dart 的 Directory.existsSync 在不存在的盘上会抛 AccessDenied，所以用
+  /// PowerShell Get-PSDrive 更稳——它会跳过不存在的盘。A/B 是软盘位，直接略过。
+  static Iterable<String> _realWindowsDrives() sync* {
+    if (!Platform.isWindows) return;
+    for (int c = 65; c <= 90; c++) {
+      final letter = String.fromCharCode(c);
+      if (letter == 'A' || letter == 'B') continue;
+      try {
+        final result = Process.runSync(
+          'powershell',
+          ['-NoProfile', '-Command',
+           "(Get-PSDrive -Name $letter -PSProvider FileSystem -ErrorAction SilentlyContinue).Root"],
+          runInShell: false,
+        );
+        final root = (result.stdout as String? ?? '').trim();
+        if (root.isNotEmpty) yield letter;
+      } catch (_) {}
+    }
+  }
+
+  /// 某个盘下真实存在的顶层目录（过滤系统保留项和隐藏项）。
+  ///
+  /// 侧栏的「磁盘 → 盘 → 子目录」层级就靠这个。和 [foldersOfDrive]（只返回
+  /// 用户手动添加的来源）互补：这个列 OS 真实目录，那个记用户意图。
+  List<Directory> realTopFoldersOfDrive(String letter) {
+    final root = Directory('$letter:/');
+    if (!root.existsSync()) return [];
+    const skip = {
+      'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
+      r'$Recycle.Bin', 'System Volume Information', 'PerfLogs', 'Recovery', 'Tempos',
+    };
+    try {
+      return root.listSync().whereType<Directory>().where((d) {
+        final n = d.path.replaceAll('\\', '/').split('/').last;
+        if (n.startsWith('.')) return false;
+        return !skip.contains(n);
+      }).toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+    } catch (_) { return []; }
   }
 
   void toggleTypeVisibility(String ext) {
