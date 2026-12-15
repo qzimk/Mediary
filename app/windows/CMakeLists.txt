@@ -87,6 +87,12 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# PDFium：PDF 预览的本机渲染后端（不依赖浏览器）。
+# dll 必须落在 exe 同级，Dart 侧用 DynamicLibrary.open('<exeDir>/pdfium.dll') 加载。
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
 # ExifTool：文件元数据写入引擎（随包分发，不要求用户自己装）。
 # 必须整目录安装：exiftool.exe 只是 launcher，真正的实现与 Perl 运行时在
 # exiftool_files\ 里（exiftool.pl + perl.exe + perl532.dll），只拷 exe 会在
@@ -98,6 +104,7 @@ install(FILES "${EXIFTOOL_DIR}/exiftool.exe"
 install(DIRECTORY "${EXIFTOOL_DIR}/exiftool_files"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
