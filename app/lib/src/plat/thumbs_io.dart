@@ -172,8 +172,13 @@ class _FfmpegSampler implements VideoSampler {
     final sw = Stopwatch()..start();
     Process? p;
     try {
+      // 抽帧只是为了一张缩略图，不该按「全部核心」并行解码：ffmpeg 默认会用满
+      // 所有线程，进页时和 UI 线程抢 CPU，实测封面那一次 `THUMB video mp4 666ms`
+      // 紧跟着就是一帧 `wait=487ms`（F4 进页构建 495ms > 400ms 的唯一来源）。
+      // 限成 2 线程后单张封面略慢几十毫秒，但整机不再被抽帧顶住。
+      // `-filter_threads` 是全局选项，`-threads` 是输入选项，两者都必须在 `-i` 之前。
       // `Process.start` 的 stdout 是原始字节流（无编码参数），正好直接收 JPEG/RGBA。
-      p = await Process.start(_ffmpeg, args);
+      p = await Process.start(_ffmpeg, ['-threads', '2', '-filter_threads', '2', ...args]);
       final chunks = <int>[];
       final done = p.stdout.listen(chunks.addAll).asFuture<void>();
       await done.timeout(const Duration(seconds: 25));

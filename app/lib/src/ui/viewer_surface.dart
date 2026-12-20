@@ -278,7 +278,7 @@ class _VChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: active ? const Color(0x33E8B473) : const Color(0x14FFFFFF),
+          color: active ? const Color(0x33FFFFFF) : const Color(0x14FFFFFF),
           borderRadius: BorderRadius.circular(Radii.control),
           border: Border.all(color: active ? Pal.accentLine : const Color(0x1AFFFFFF)),
         ),

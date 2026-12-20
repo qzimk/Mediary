@@ -912,9 +912,9 @@ class _BatchEditPageState extends State<BatchEditPage> {
                   height: 22,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
+                    // 一颗 22 高的操作钮：浅面 + 无描边。描边留给输入框聚焦与校验。
                     color: Pal.accentSoft,
                     borderRadius: BorderRadius.circular(Radii.control),
-                    border: Border.all(color: Pal.accentLine),
                   ),
                   child: Text('采用',
                       style: Tx.faint.copyWith(color: Pal.text2)),

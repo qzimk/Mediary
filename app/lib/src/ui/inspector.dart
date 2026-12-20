@@ -115,7 +115,7 @@ class InspectorPanel extends StatelessWidget {
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text('已选 $count 个 · 合计 ${humanSize(lib.items.where((i) => lib.selected.contains(i.id)).fold<int>(0, (s, i) => s + i.size))}',
+                      child: Text('已选 $count 个 · 合计 ${humanSize(lib.selectedBytes)}',
                           maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.dim.copyWith(color: Pal.accent2)),
                     ),
                     const SizedBox(width: 6),
@@ -189,7 +189,14 @@ class _InspectorBody extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     if (item.hasFrameThumb)
-                      MiniThumb(item: item, thumbs: thumbs)
+                      MiniThumb(
+                        item: item,
+                        thumbs: thumbs,
+                        // 检视面板比主网格宽一倍多，用自己的面出成品：
+                        // 既按自己的宽度拿更多细节，也不再把主网格的 368px
+                        // 成品放大解码（见 ThumbEngine.thumbSurfaceInspector）。
+                        surface: ThumbEngine.thumbSurfaceInspector,
+                      )
                     else if (item.isTextLike || item.kind == MediaKind.pdf)
                       ContentThumb(item: item, thumbs: thumbs, dense: true)
                     else
@@ -313,7 +320,7 @@ class _InspectorBody extends StatelessWidget {
               margin: const EdgeInsets.only(top: 6),
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
               decoration: BoxDecoration(
-                color: const Color(0x1FE8B473),
+                color: const Color(0x14FFFFFF),
                 borderRadius: BorderRadius.circular(Radii.control),
                 border: Border.all(color: Pal.accentLine),
               ),
@@ -685,9 +692,9 @@ class _AttnChip extends StatelessWidget {
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 7),
         decoration: BoxDecoration(
+          // 未选中不画边：一排关注度按钮各自戴一条 1px，整块面板会读成表格。
           color: active ? Pal.accentSoft : Colors.transparent,
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: active ? Pal.accentLine : Pal.line),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

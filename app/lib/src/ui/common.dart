@@ -1,15 +1,145 @@
+﻿import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import '../design/shimmer.dart';
+import '../design/placeholder.dart';
 import '../design/tokens.dart';
 import '../models.dart';
-import '../perf/frames.dart' show BuildProbe;
+import '../perf/frames.dart' show BuildBeat, BuildProbe, IsolateLedger, TickerTrace;
+import '../perf/tex.dart';
+import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'thumb_pace.dart';
+
+/// 光栅栅栏：位图必须等**光栅线程真的画完**之后再释放。
+///
+/// 崩溃现场（两次 dump 一致）：`vmovdqu ymm0, [rdx]`，`rdx` 指向 MEM_FREE 区，
+/// 线程是引擎的 worker（栈底 `BaseThreadInitThunk`），也就是光栅侧正在按行
+/// 拷贝像素，而源位图已经被归还给系统。同帧读数：单帧 `raster=727ms`，
+/// 启动首帧 `raster=1245ms`。
+///
+/// 这条读数说明「等一帧 / 等 32ms」这种口径不成立：光栅线程是独立队列，
+/// 能落后 UI 一两秒。只要它还在队列里，任何按 UI 帧或按毫秒计的延迟都会
+/// **提前**释放。所以栅栏只能按「光栅完成的帧数」推进——`FrameTiming`
+/// 回调是唯一能证明「这一帧的光栅确实结束了」的信号。
+///
+/// 等待 2 帧而不是 1 帧：请求释放时，正在构建的这一帧可能已经引用着它，
+/// 松手后至少还要经过「这一帧 + 下一帧」两次完整光栅。
+class RasterFence {
+  RasterFence._();
+
+  static int _rasters = 0;
+  static bool _watching = false;
+  static final List<_Retire> _queued = <_Retire>[];
+  static Timer? _watchdog;
+
+  static const int _framesToWait = 2;
+
+  /// 队列上限。正常情况 2 帧内就清空，堆到这里只可能是「窗口隐藏、帧停了」——
+  /// 那时光栅也不会再碰这些位图，继续压着只是白占内存。
+  static const int _maxQueued = 192;
+
+  /// 看门狗：8 秒没有任何光栅帧完成，就认为光栅侧不会再读这些位图。
+  static const Duration _watchdogAfter = Duration(seconds: 8);
+
+  /// 队里还有几张没放。
+  static int get pending => _queued.length;
+
+  /// 排队释放：等之后再完成 2 帧光栅，才调 [release]。
+  static void retire(void Function() release) {
+    _queued.add(_Retire(release, _rasters + _framesToWait));
+    if (!_watching) {
+      _watching = true;
+      SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    }
+    if (_queued.length > _maxQueued) {
+      final n = _queued.length - _maxQueued;
+      _drain(n);
+      traceLog('FENCE overflow dropped=$n rasters=$_rasters');
+      return;
+    }
+    _watchdog ??= Timer(_watchdogAfter, () {
+      _watchdog = null;
+      if (_queued.isEmpty) return;
+      final n = _queued.length;
+      _drain(n);
+      traceLog('FENCE watchdog released=$n rasters=$_rasters');
+    });
+  }
+
+  static void _onTimings(List<FrameTiming> timings) {
+    if (timings.isEmpty) return;
+    _rasters += timings.length;
+    while (_queued.isNotEmpty && _queued.first.due <= _rasters) {
+      _queued.removeAt(0).release();
+    }
+    if (_queued.isEmpty && _watchdog != null) {
+      _watchdog!.cancel();
+      _watchdog = null;
+    }
+  }
+
+  static void _drain(int count) {
+    for (var i = 0; i < count && _queued.isNotEmpty; i++) {
+      _queued.removeAt(0).release();
+    }
+    if (_queued.isEmpty && _watchdog != null) {
+      _watchdog!.cancel();
+      _watchdog = null;
+    }
+  }
+}
+
+class _Retire {
+  _Retire(this.release, this.due);
+  final void Function() release;
+  final int due;
+}
+
+/// 自持位图（预览全图 / PDF 页图）的释放入口：过栅栏，绝不就地 `dispose()`。
+void disposeImageAfterFrame(ui.Image? image) {
+  if (image == null) return;
+  RasterFence.retire(image.dispose);
+}
+
+/// 淡入名额闸门。
+///
+/// 为什么要闸：一张图淡入 150ms，而停止滚动后一屏是每 2 秒到货 20–30 张 ——
+/// 换算下来「有淡入在跑」的时间是 180%–270%，也就是**永远有一张在淡**。
+/// 结果是一屏明明没有可见变化，应用仍按 60fps 出帧，每帧 5–6ms 的重绘
+/// 白烧（实测占 78% 的帧）。淡入本身没信息量，没必要每张都给。
+///
+/// N=2 / 间隔 600ms 的取值理由：
+/// * 间隔 600ms → 最多约 1.7 张/秒获准淡入，覆盖率 ≈ 150/600 ≈ 25%，
+///   其余直接到位（图立刻出现，只是少了那 150ms 的渐显）；
+/// * 并发 2 是上限，避免两张 150ms 曲线完全重叠、把同一帧的重绘面积翻倍。
+class _FadeGate {
+  _FadeGate._();
+
+  static const int maxConcurrent = 2;
+  static const int minGapMs = 600;
+
+  static int _live = 0;
+  static int _nextAt = 0;
+
+  static bool acquire() {
+    if (_live >= maxConcurrent) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now < _nextAt) return false;
+    _live++;
+    _nextAt = now + minGapMs;
+    return true;
+  }
+
+  static void release() {
+    if (_live > 0) _live--;
+  }
+}
 
 class Surface extends StatelessWidget {
   const Surface({
@@ -205,6 +335,7 @@ class MiniThumb extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.onLoaded,
     this.radius = 0,
+    this.surface = ThumbEngine.thumbSurfaceGrid,
   });
 
   final MediaItem item;
@@ -213,11 +344,15 @@ class MiniThumb extends StatefulWidget {
   final void Function(ThumbResult result)? onLoaded;
   final double radius;
 
+  /// 这块缩略图属于哪个面：网格卡片 / 胶片条 / 预览背景。
+  /// 成品宽度与缓存键都按面分开，互不冒充（见 ThumbEngine.noteCardWidth）。
+  final String surface;
+
   @override
   State<MiniThumb> createState() => _MiniThumbState();
 }
 
-class _MiniThumbState extends State<MiniThumb> {
+class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMixin {
   Uint8List? _bytes;
   bool _failed = false;
   /// 源图宽度（像素）。图标、表情这类小图会小到 16px，若照卡片宽度解码，
@@ -226,17 +361,84 @@ class _MiniThumbState extends State<MiniThumb> {
   /// 该条目是否已经拿到过结论（有没有图、成没成功都算）。
   bool _settled = false;
 
+  /// 淡入是否正在跑（只用于计数器，避免重复加减）。
+  bool _fading = false;
+
+  /// 是否占着一个淡入名额（见 [_FadeGate]）。
+  bool _gateHeld = false;
+
+  /// 上次拿到的画面的高宽比。纹理上传取证要在布局里按实际解码宽度算像素量，
+  /// 而布局只拿得到宽度，高度得靠这个比例（见 `perf/tex.dart`）。
+  double _aspect = 1;
+
+  /// 这一份字节是否已经记过账。清了字节（换文件）就重置，避免重建时重复记。
+  bool _noted = false;
+
+  /// 本卡片当前这张位图的 keepAlive 手柄。
+  ///
+  /// 为什么要拿：`ui.Image` 由框架的 ImageCache / ImageStream 管释放，卡片
+  /// 滑出、监听者清零的那一刻它就 `dispose()`——而这一帧的光栅可能还压在
+  /// 队列里（实测单帧 `raster=727ms`、启动首帧 1245ms）。拿住手柄，位图就
+  /// 不会在光栅读完之前被回收；放手同样过 [RasterFence]。
+  ImageStreamCompleterHandle? _hold;
+  int? _holdCw;
+
+  /// 出图淡入的不透明度，直接喂给 `RawImage.opacity`。
+  ///
+  /// 以前这里是 `frameBuilder` 里的 `AnimatedOpacity`：图片每淡入一次就开一张
+  /// 离屏合成层（GLES 上是 saveLayer + 纹理），一屏几十张图先后到货时，光栅
+  /// 每帧都要多做一遍「离屏渲染 + 混回」。`RawImage.opacity` 只是把这个纹理
+  /// 的画笔颜色 alpha 调低，一次普通混合，不建层、不分配离屏纹理。
+  /// 150ms / easeOut：上方占位是单色面（[Placeholder]），交叉淡入必须压在
+  /// ≤150ms 以内，否则它自己就成了「静止画面还在出帧」的来源。
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 150),
+    value: 0,
+  );
+
   @override
   void initState() {
     super.initState();
+    // 新建一整个 MiniThumb 实例（不是重建）也记一笔：`thumb=876x` 到底是
+    // 「一屏真的铺了 876 格」还是「30 格被反复重建」，靠这一行分开。
+    if (BuildProbe.on) {
+      BuildBeat.add('thumbnew', 0, id: widget.item.cacheKey);
+    }
     ThumbEngine.scrollSignal.addListener(_onScrollIdle);
     _load();
   }
 
   @override
   void dispose() {
+    _endFade();
+    _fade.dispose();
+    _releaseHold();
     ThumbEngine.scrollSignal.removeListener(_onScrollIdle);
     super.dispose();
+  }
+
+  /// 拿住（或换掉）这张位图的 keepAlive 手柄。在 build 里调，幂等。
+  ///
+  /// provider 的写法必须和下面 `Image.memory(..., cacheWidth: cw)` 完全一致，
+  /// 否则两边各解一张、各上一份纹理，白花显存还多一个可被提前释放的副本。
+  void _holdDecoded(int cw) {
+    if (_hold != null && _holdCw == cw) return;
+    _releaseHold();
+    final bytes = _bytes;
+    if (bytes == null) return;
+    final provider = ResizeImage.resizeIfNeeded(cw, null, MemoryImage(bytes));
+    final completer = provider.resolve(ImageConfiguration.empty).completer;
+    if (completer == null) return;
+    _hold = completer.keepAlive();
+    _holdCw = cw;
+  }
+
+  void _releaseHold() {
+    final hold = _hold;
+    _hold = null;
+    _holdCw = null;
+    if (hold != null) RasterFence.retire(hold.dispose);
   }
 
   /// 换了一个文件就重取。
@@ -248,10 +450,12 @@ class _MiniThumbState extends State<MiniThumb> {
   void didUpdateWidget(covariant MiniThumb oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.id == widget.item.id) return;
+    _releaseHold();
     _bytes = null;
     _failed = false;
     _srcW = null;
     _settled = false;
+    _fade.value = 0;
     _load();
   }
 
@@ -264,7 +468,7 @@ class _MiniThumbState extends State<MiniThumb> {
   Future<void> _load() async {
     final item = widget.item;
     try {
-      final result = await widget.thumbs.request(item);
+      final result = await widget.thumbs.request(item, surface: widget.surface);
       // 结果回来时已经换成别的文件了：丢弃，避免把旧图刷到新条目上。
       if (!mounted || item.id != widget.item.id) return;
       if (result.deferred) {
@@ -281,19 +485,57 @@ class _MiniThumbState extends State<MiniThumb> {
       // 会让纹理上传挤在一两帧里，光栅单帧 40–80ms。这里按帧放行。
       ThumbPace.schedule(() {
         if (!mounted || item.id != widget.item.id) return;
+        _releaseHold();
         setState(() {
           _bytes = result.bytes;
           _failed = result.failed;
           // 源图实际像素：图比卡片窄时不要放大解码（见 _build 里的 cacheWidth）。
           _srcW = result.width;
+          _aspect = result.aspect;
+          _noted = false;
           // 不论有没有图，这一次生成已经"有结论"了。没有字节又没有失败时
           // （比如纯占位类文件），也必须停掉转圈，否则就是永远的等待态。
           _settled = true;
         });
         widget.onLoaded?.call(result);
+        _startFade();
       });
     } catch (e, st) {
     }
+  }
+
+  /// 图到了：起跑 150ms 淡入。滚动 / 拖滚动条期间直接满不透明度——
+  /// 位移中的淡入本来也看不清，还会让一屏几十张图同时占用动画回调。
+  /// 系统开了「减少动态效果」时同样直接到位：不为了一个渐显再要 150ms 的帧。
+  void _startFade() {
+    if (!mounted) return;
+    if (_fading) return;
+    if (WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
+      _fade.value = 1;
+      return;
+    }
+    if (widget.thumbs.scrollPaused || !_FadeGate.acquire()) {
+      // 没拿到名额（或正在滚动）：直接到位，不做淡入。
+      _fade.value = 1;
+      return;
+    }
+    _gateHeld = true;
+    _fading = true;
+    IsolateLedger.fadeLive++;
+    TickerTrace.begin('fade');
+    _fade.forward(from: 0).whenCompleteOrCancel(_endFade);
+  }
+
+  /// 淡入结束（或被取消 / 组件销毁）时归还名额。
+  void _endFade() {
+    if (_gateHeld) {
+      _gateHeld = false;
+      _FadeGate.release();
+    }
+    if (!_fading) return;
+    _fading = false;
+    IsolateLedger.fadeLive--;
+    TickerTrace.end('fade');
   }
 
   @override
@@ -302,33 +544,24 @@ class _MiniThumbState extends State<MiniThumb> {
     final out = _build(context);
     if (sw != null) {
       sw.stop();
-      BuildProbe.add(sw.elapsedMicroseconds, tag: 'thumb');
+      BuildProbe.add(sw.elapsedMicroseconds, tag: 'thumb', id: widget.item.cacheKey);
     }
     return out;
   }
 
   Widget _build(BuildContext context) {
+    // 这一帧是否由 [Placeholder] 表达占位（未到货、没失败、没定性、可预览）。
+    final _waiting = _bytes == null && !_failed && !_settled && widget.item.previewable;
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 中性底：真实相册在缩略图未到时是"灰面"，不是按文件名分配的彩色块。
-        // 彩色占位会让整屏在加载期看起来像一块调色板 —— 这是"AI 味"最重的来源：
-        // 颜色不携带任何信息，只是为了好看。这里只用索引里的平均明度选深浅，
-        // 仍然是中性灰阶，但承载了「这张图偏暗还是偏亮」这一个真实信息。
+        // 中性底：真实相册在缩略图未到时是「灰面」，不是按文件算出来的一块颜色。
         //
         // 只在没有画面时才画：图一旦到位，`BoxFit.cover` 会整块盖住它，
-        // 这时候每帧再铺一层全卡渐变就是纯浪费的着色器填充（一屏上百张卡
-        // 加起来是实打实的光栅时间）。淡入那 160ms 露出的底就是卡片底色。
-        if (_bytes == null)
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: placeholderGradient(widget.item),
-              ),
-            ),
-          ),
+        // 这时候每帧再铺一层就是纯浪费的着色器填充（一屏上百张卡加起来是
+        // 实打实的光栅时间）。淡入那 150ms 露出的底就是同一档中性面。
+        if (_bytes == null && !_waiting)
+          ColoredBox(color: placeholderTone(widget.item)),
         if (_bytes != null)
           ClipRRect(
             borderRadius: BorderRadius.circular(widget.radius),
@@ -342,16 +575,54 @@ class _MiniThumbState extends State<MiniThumb> {
               if (w < 8 || !c.maxHeight.isFinite || c.maxHeight < 8) {
                 return const SizedBox.expand();
               }
+              // 这一块属于哪个面就报哪个面：每个面各有一份成品宽度，互不影响
+              // （见 ThumbEngine.noteCardWidth）。memo 在引擎里，这里每次
+              // build 只是几次比较，没有副作用。
+              widget.thumbs.noteCardWidth(w.toDouble(), dpr,
+                  surface: widget.surface);
               // 解码宽度 = 卡片物理宽度，但绝不超过源图本身的宽度：
               // 图标 / 表情 / 小截图放大解码只会多占显存和上传带宽，
               // 放大到卡片尺寸本来就是 GPU 缩放该干的事。
               var cacheWidth = (w * dpr).round().clamp(48, 960);
               final sw = _srcW;
               if (sw != null && sw > 0 && sw < cacheWidth) cacheWidth = sw;
+              // 解码宽度不得超过这一面的**成品宽度**。
+              //
+              // 成品字节本身就是按该面的目标宽生成的（`ThumbEngine._thumbW`），
+              // 槽位比它宽时再往上解，得到的只是「把 368px 的 JPEG 放大到 735px」，
+              // 画质一点不涨，像素量翻两倍多。实测侧栏检视面板（4:3、约 420 逻辑宽）
+              // 每次选中变化都解出 735×1305 ≈ 0.96Mpx 一张，预览里来回切一张图就是
+              // 一次 4MB 的纹理上传；夹住之后是 368×654 ≈ 0.24Mpx。
+              // `_srcW` 夹不住这种情形：它是原图宽度（4000 之类），不是成品宽度。
+              final capW = widget.thumbs.targetWidthOf(widget.surface);
+              if (cacheWidth > capW) cacheWidth = capW;
+              // 位图生命周期：拿住这一张的 keepAlive，卡片滑走时才经栅栏放手。
+              // 放在这里而不是字节落地处，是因为解码宽度只有布局才知道——
+              // 换宽度就是换 provider，等于换一张位图。
+              _holdDecoded(cacheWidth);
+              // 取证：这张图第一次被画出来就是一次纹理上传，像素量按实际
+              // 解码宽度算（见 `perf/tex.dart`）。放在布局里而不是字节落地处，
+              // 是因为只有这里才知道真的会解多宽——预览背景那种「槽位比成品
+              // 宽一倍」的情形，差的就是这一倍。
+              if (!_noted) {
+                _noted = true;
+                final h = _aspect.isFinite && _aspect > 0
+                    ? (cacheWidth * _aspect).round()
+                    : cacheWidth;
+                TexTrace.note(
+                  id: widget.item.cacheKey,
+                  surface: widget.surface,
+                  w: cacheWidth,
+                  h: h,
+                );
+              }
               return Image.memory(
                 _bytes!,
                 fit: widget.fit,
                 cacheWidth: cacheWidth,
+                // 淡入走画笔 alpha（`RawImage.opacity`），不建合成层。
+                // 时长 / 曲线与原 `AnimatedOpacity` 一致，见 [_fade]。
+                opacity: _fade,
                 // Cover algorithm's focal point: keeps the subject in frame
                 // when BoxFit.cover crops the image, instead of centring it.
                 alignment: widget.fit == BoxFit.cover &&
@@ -360,25 +631,6 @@ class _MiniThumbState extends State<MiniThumb> {
                     ? Alignment(widget.item.focalX!, widget.item.focalY!)
                     : Alignment.center,
                 gaplessPlayback: true,
-                // 解码完成那一刻直接"啪"地出现，会让人以为画面闪了一下；
-                // 160ms 的淡入把这一下抹平。同步命中缓存时不做动画，否则滚动
-                // 回收复用会让已经出图的卡再淡一遍。
-                frameBuilder: (context, child, frame, syncLoaded) {
-                  if (syncLoaded) return child;
-                  // 滚动 / 拖滚动条期间不做淡入：`AnimatedOpacity` 每张图都会
-                  // 生成一个 `Opacity` 图层（GLES 上是 saveLayer + 离屏纹理），
-                  // 快速滚动时一屏能有几十张新图同时淡入，光栅单帧直接翻倍。
-                  // 位移中的淡入本来也看不清，直接出现即可。
-                  if (widget.thumbs.scrollPaused) {
-                    return child;
-                  }
-                  return AnimatedOpacity(
-                    opacity: frame == null ? 0 : 1,
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOut,
-                    child: child,
-                  );
-                },
                 // 卡片缩略图是按「卡片实际宽度 × dpr」解码的，贴图尺寸和显示
                 // 尺寸基本 1:1，只有裁切、没有缩放。这种情形下 medium（双线性
                 // ＋ mipmap）与 low（双线性）肉眼无差别，但每像素采样更贵；
@@ -387,10 +639,10 @@ class _MiniThumbState extends State<MiniThumb> {
               );
             }),
           )
-        else if (!_failed && !_settled && widget.item.previewable)
-          // 占位由「色块 + 扫光」表达，不再画小转圈：一屏上百个圈会变成噪点，
-          // 而且圈的尺寸小到看不清是在转，只留下"很多点在动"的干扰。
-          const Shimmer(),
+        else if (_waiting)
+          // 占位由「单色中性面」表达：不画小转圈，也不再扫光。尺寸和真实图
+          // 同一槽位，所以图到货不跳。
+          MediaPlaceholder(item: widget.item),
       ],
     );
   }
@@ -615,8 +867,13 @@ class ToastView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 这里原来固定画一颗「对勾」。但走同一个通道的既有「已复制」「已保存」，
+    // 也有「导入失败：…」「索引服务没接住这次请求」——一律打勾等于对失败
+    // 也说成功。给提示再配一套图标/配色分级，只是把一句话包成三层装饰；
+    // 结论由文案本身说清楚，提示只负责「不挡住任何东西」。
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+      padding: const EdgeInsets.symmetric(
+          horizontal: Insets.md, vertical: Insets.sm),
       decoration: BoxDecoration(
         color: const Color(0xF2212124),
         borderRadius: BorderRadius.circular(Radii.sheet),
@@ -624,20 +881,11 @@ class ToastView extends StatelessWidget {
         border: Border.all(color: Pal.lineStrong, width: Strokes.hairline),
         boxShadow: const [BoxShadow(color: Color(0x88000000), blurRadius: 24, offset: Offset(0, 8))],
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.check_circle_outline, size: 14, color: Pal.accent),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              message,
-              style: Tx.dim.copyWith(color: Pal.text, fontSize: 12),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+      child: Text(
+        message,
+        style: Tx.dim.copyWith(color: Pal.text, fontSize: 12),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }
@@ -666,16 +914,152 @@ class _HoverBuilderState extends State<HoverBuilder> {
   }
 }
 
-/// 缩略图未到时的底色。
+/* ---------------- 单行输入框的统一壳 ----------------
+   以前每个输入框各写一遍：自己定高度、自己填 `contentPadding`、自己
+   上下对齐。中文字形的 ascent/descent 和拉丁不同，用「手填上下 padding」
+   去凑中线必然偏——搜索框就是这么偏上 3px，然后在调用点用
+   `Transform.translate(0, -3)` 补回来的。
+
+   这里改成先定壳的几何（高度/字号/左右内边距只有这一处来源），再让文字
+   **按容器几何中线排**：`isCollapsed` 去掉 Material 的默认上下内边距，
+   两侧 Row 用居中交叉轴对齐，文字的行盒中心就是壳的中心。不写死 offset。 */
+
+/// 单行输入壳的高度。
+const double kFieldHeight = 32;
+
+/// 单行输入的左右内边距（壳与文字共用同一个数）。
+const double kFieldPadX = 10;
+
+/// 单行输入的字号。
+const double kFieldFontSize = 12;
+
+/// 单行输入的行高倍数。
 ///
-/// 索引阶段已经把每张图解码到 9×8 并记下平均明度，所以这里不必等到画面出来
-/// 才知道「这张是暗的还是亮的」：暗图给更深的底，亮图给略浅的底。整屏加载期
-/// 因此保持同一种气质，不会出现「灰面忽然变成一张暗照」的跳变。
-/// 只用明度、不用平均色——按色相取色正是上一版最重的「AI 味」来源。
-List<Color> placeholderGradient(MediaItem item) {
-  final luma = item.luma;
-  if (luma == null) return const [Color(0xFF1A1F27), Color(0xFF15191F)];
-  if (luma >= 62) return const [Color(0xFF242A34), Color(0xFF1C222B)];
-  if (luma <= 34) return const [Color(0xFF151A21), Color(0xFF11151A)];
-  return const [Color(0xFF1A1F27), Color(0xFF15191F)];
+/// 行距默认按字体度量分配（[TextLeadingDistribution.proportional]），中文字形
+/// 的墨迹会被压到行盒偏下 2–3px——放大到 32 高的壳里就是「字偏下」。这里把
+/// 行盒定死在 1.2，并让多出来的行距**上下均分**，墨迹的光学中心才和壳的几何
+/// 中线重合。这仍然是对齐，不是手填 padding。
+const double kFieldLineHeight = 1.2;
+
+/// 壳内图标的名义尺寸。
+const double kFieldIconSize = 14;
+
+/// 单行输入的外壳：高度、内边距、圆角、聚焦细环都从这里出。
+///
+/// `child` 自己排（通常是 Row：图标 + 输入 + 清除键），壳只负责几何与底色。
+class FieldBox extends StatelessWidget {
+  const FieldBox({
+    super.key,
+    required this.child,
+    this.width,
+    this.height = kFieldHeight,
+    this.focused = false,
+    this.color = Pal.bg3,
+  });
+
+  final Widget child;
+  final double? width;
+  final double height;
+  final bool focused;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: kFieldPadX),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(Radii.field),
+        border: focused
+            ? Border.all(color: Pal.accentLine, width: Strokes.hairline)
+            : null,
+      ),
+      child: child,
+    );
+  }
+}
+
+/// 输入文字的墨迹校正量（px，负=上移）。
+///
+/// 中文字形的墨迹在行盒里重心偏下：量出来的墨迹包围盒中心比壳的几何中线低
+/// 4.5px（12px 字、32 高壳）。几何居中只保证「行盒居中」，不保证「墨迹居中」，
+/// 所以这里按**实测量**做一次光学校正：只挪文字本身（连光标/选区一起），壳与
+/// 图标都不动。取 -4.0 是因为 placeholder（墨迹 11 行）与已输入中文（12 行）
+/// 差 1 行，取中间值让两种内容都落在 ±0.5px 以内。
+/// 字或字号一改，重跑 `test\measure_ink.ps1` 拿新值，别凭手感改这个数。
+const double kFieldInkShift = -4.0;
+
+/// 单行输入本体：没有自己的上下 padding，行盒由对齐落在壳的中线上。
+class FieldInput extends StatelessWidget {
+  const FieldInput({
+    super.key,
+    required this.controller,
+    this.focusNode,
+    this.hint,
+    this.style,
+    this.hintStyle,
+    this.onChanged,
+    this.onSubmitted,
+    this.cursorColor,
+    this.keyboardType,
+  });
+
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String? hint;
+  final TextStyle? style;
+  final TextStyle? hintStyle;
+  final void Function(String)? onChanged;
+  final void Function(String)? onSubmitted;
+  final Color? cursorColor;
+  final TextInputType? keyboardType;
+
+  @override
+  Widget build(BuildContext context) {
+    TextStyle metrics(TextStyle? base) => (base ?? Tx.dim).copyWith(
+          fontSize: kFieldFontSize,
+          height: kFieldLineHeight,
+          leadingDistribution: TextLeadingDistribution.even,
+        );
+    return SizedBox(
+      // 把输入框的高度钉成「一行」：Material 的 InputDecorator 在拿到更高
+      // 的容器时会按自己的规则往上堆内边距（实测字被压到壳的下半截），
+      // 给它一个正好等于行盒的高度，再由外层 Row 居中，字才谈得上「居中」。
+      height: kFieldFontSize * kFieldLineHeight,
+      child: Transform.translate(
+        // 光学校正：见 [kFieldInkShift]（按墨迹包围盒实测，不靠手感）。
+        offset: const Offset(0, kFieldInkShift),
+        child: TextField(
+          controller: controller,
+          focusNode: focusNode,
+          onChanged: onChanged,
+          onSubmitted: onSubmitted,
+          keyboardType: keyboardType,
+          cursorColor: cursorColor ?? Pal.accent,
+          // 内容高度由行盒决定，剩下的高度交给对齐（见 [FieldBox] 的说明）。
+          textAlignVertical: TextAlignVertical.center,
+          // 行盒钉死：不钉的话实际行高由字体度量（中文字体常见 1.34em）说了算，
+          // 壳里剩下的余量就全堆在字的一侧。forceStrutHeight + even 让行盒严格
+          // 等于 1.2em、多出来的行距上下均分，剩下的偏差再交给墨迹校正。
+          strutStyle: const StrutStyle(
+            fontSize: kFieldFontSize,
+            height: kFieldLineHeight,
+            forceStrutHeight: true,
+            leadingDistribution: TextLeadingDistribution.even,
+          ),
+          style: metrics(style).copyWith(color: style?.color ?? Pal.text),
+          decoration: InputDecoration(
+            // 关键：去掉 Material 默认的 8/8 上下内边距，否则文字会被它顶偏。
+            isCollapsed: true,
+            border: InputBorder.none,
+            hintText: hint,
+            hintStyle: metrics(hintStyle)
+                .copyWith(color: hintStyle?.color ?? Pal.text4),
+          ),
+        ),
+      ),
+    );
+  }
 }

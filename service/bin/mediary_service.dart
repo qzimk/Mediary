@@ -31,7 +31,9 @@ const String kTag = 'mediary-local-scan';
 /// v8：EXIF 读取扩到 PNG 的 `eXIf` 块，并把体积门槛从 2048 降到 512。旧缓存里
 ///     这两类文件的拍摄时间是空的，且「大小+修改时间」没变就不会被重读——
 ///     不升版本，它们会永远停在空值上。代价是升级后的一次全量重扫。
-const int kIndexVersion = 8;
+/// v9：索引按盘记账（`drives`），并把「盘」变成唯一的索引单位——启动不再
+///     自动全量扫，每个盘第一次索引必须由用户显式发起。
+const int kIndexVersion = 9;
 const int kDefaultPort = 8790;
 const int kPortSpan = 10;
 const int kMaxEntries = 200000;
@@ -642,8 +644,21 @@ class ScanState {
   int dirs = 0;
   int skippedDirs = 0;
   String current = '';
+
+  /// 正在索引哪个盘（大写盘符）。`scanning=false` 时保留最后一个盘。
+  String drive = '';
+
+  /// 本轮是「用户显式要的重扫」还是「文件变更后的脏目录增量」。
+  /// 界面上这两件事的说法不同，别混成一句话。
+  String kind = '';
+
+  bool paused = false;
+  bool cancelled = false;
   DateTime? startedAt;
   DateTime? finishedAt;
+
+  /// 这一轮已经写完的盘（多盘全量扫描时用来画进度）。
+  final List<String> doneDrives = [];
 
   Map<String, Object?> toJson() => {
         'scanning': scanning,
@@ -651,6 +666,11 @@ class ScanState {
         'dirs': dirs,
         'skippedDirs': skippedDirs,
         'current': current,
+        'drive': drive,
+        'kind': kind,
+        'paused': paused,
+        'cancelled': cancelled,
+        'doneDrives': doneDrives,
         'startedAt': startedAt?.toIso8601String(),
         'finishedAt': finishedAt?.toIso8601String(),
       };
@@ -662,7 +682,56 @@ class IndexStore {
   List<Entry>? _sortedCache;
   DateTime? generatedAt;
 
+  /// 每个盘最后一次索引完成的时间。**索引的单位是盘**：没有这个键的盘
+  /// 就是「还没索引过」，界面会把它显示成待索引，而不是悄悄给一份空列表。
+  final Map<String, DateTime> driveScanAt = {};
+
+  /// 索引内容版本。应用侧靠它判断「服务端数据变了」，只在真正改动条目时 +1。
+  int rev = 0;
+
   int get total => entries.length;
+
+  /// 每盘条目数。一次遍历算完按 rev 缓存：`/api/drives` 每 12 秒被问一次，
+  /// 每个盘各扫一遍二十万条是纯浪费。
+  Map<String, int> _driveCounts = const {};
+  int _driveCountsRev = -1;
+
+  Map<String, int> get driveCounts {
+    if (_driveCountsRev == rev) return _driveCounts;
+    final map = <String, int>{};
+    for (final e in entries.values) {
+      final d = driveKeyOf(e.path);
+      map[d] = (map[d] ?? 0) + 1;
+    }
+    _driveCounts = map;
+    _driveCountsRev = rev;
+    return map;
+  }
+
+  /// 某个盘在索引里的条目数。
+  int countOfDrive(String letter) => driveCounts[letter] ?? 0;
+
+  /// 父目录 → 直接位于这一层的条目路径。按 rev 缓存一份。
+  ///
+  /// 脏目录增量要回答两个问题：「这个目录下已经有条目了吗」「这一层哪些条目
+  /// 没了」。早先这两个问题都是「每问一次就把二十万条全扫一遍」，一个目录几
+  /// 百个子项乘下来就是上亿次前缀比较——实测把服务进程按在一个核上，`/api/watch`
+  /// 十几秒不响应，用户那边的请求全部排队。改成一次建表 + 哈希查找。
+  Map<String, List<String>> _byParent = const {};
+  int _byParentRev = -1;
+
+  Map<String, List<String>> get byParent {
+    if (_byParentRev == rev) return _byParent;
+    final map = <String, List<String>>{};
+    for (final path in entries.keys) {
+      final slash = path.lastIndexOf('/');
+      if (slash <= 0) continue;
+      (map[path.substring(0, slash)] ??= <String>[]).add(path);
+    }
+    _byParent = map;
+    _byParentRev = rev;
+    return map;
+  }
 
   /// 按修改时间倒序的条目列表，排序结果缓存：索引不变时 /api/index 不再
   /// 每次请求都对二十万条做全量排序（排序本身会长时间占住事件循环）。
@@ -680,6 +749,7 @@ class IndexStore {
       ..addAll(next);
     _sortedCache = null;
     generatedAt = DateTime.now();
+    rev++;
   }
 
   /// 单条替换。批量写元数据会连着改几百条，走 [replaceAll] 等于把整个索引
@@ -690,6 +760,7 @@ class IndexStore {
     // 不清就等于继续对外发旧值。
     _sortedCache = null;
     generatedAt = DateTime.now();
+    rev++;
   }
 
   /// 单条摘除（文件被删掉了）。返回被摘掉的那条，没摘到返回 null。
@@ -698,6 +769,7 @@ class IndexStore {
     if (gone != null) {
       _sortedCache = null;
       generatedAt = DateTime.now();
+      rev++;
     }
     return gone;
   }
@@ -708,6 +780,10 @@ class IndexStore {
         'generatedAt': (generatedAt ?? DateTime.now()).toIso8601String(),
         'roots': roots,
         'stats': {'total': total},
+        'drives': {
+          for (final e in driveScanAt.entries)
+            e.key: e.value.toIso8601String(),
+        },
         'files': entries.values.map((e) => e.toJson()).toList(growable: false),
       };
 
@@ -726,8 +802,44 @@ class IndexStore {
     _sortedCache = null;
     final at = map['generatedAt'];
     generatedAt = at is String ? DateTime.tryParse(at) : null;
+    driveScanAt.clear();
+    final drives = map['drives'];
+    if (drives is Map) {
+      drives.forEach((k, v) {
+        final t = v is String ? DateTime.tryParse(v) : null;
+        if (t != null) driveScanAt['$k'] = t;
+      });
+    }
+    // 老缓存（v8 及以前）没有按盘记账。里面已经有条目的盘，就是「在
+    // generatedAt 那一刻索引过」——按这个补齐，否则升级后每个盘都会被判成
+    // 「从没索引过」，界面上每进一个盘都要弹一次许可条。
+    final stamp = generatedAt ?? DateTime.now();
+    for (final d in driveCounts.keys) {
+      if (d == '/') continue;
+      driveScanAt.putIfAbsent(d, () => stamp);
+    }
   }
 }
+
+/// 路径属于哪个盘（大写盘符字母）。非 Windows 路径统一归到 `/`。
+String driveKeyOf(String path) {
+  if (path.length < 2 || path.codeUnitAt(1) != 0x3A /* : */) return '/';
+  var c = path.codeUnitAt(0);
+  if (c >= 0x61 && c <= 0x7A) c -= 0x20;
+  if (c < 0x41 || c > 0x5A) return '/';
+  return String.fromCharCode(c);
+}
+
+/// 盘根是否在线。「设备未就绪」的空光驱 / 已拔的移动盘会在 `existsSync` 抛错，
+/// 一律按离线处理——离线不是错误，是这一层要如实呈现的一种状态。
+bool driveOnline(String letter) {
+  if (letter == '/') return true;
+  return ServiceConfig._safeIsDir('$letter:/');
+}
+
+/// 变更通知溢出（或目录句柄失效）后「整盘都脏了」的盘。服务不会自动跑整盘
+/// 增量——那是重活，得由界面上的许可条发起，跑完再清掉这个标记。
+final Set<String> kStaleDrives = <String>{};
 
 /* ------------------------------------------------------------------ */
 /* 扫描器                                                              */
@@ -877,6 +989,15 @@ class Scanner {
   final ServiceConfig config;
   final IndexStore store;
   bool _running = false;
+
+  /// 暂停：只挡「下一层目录」，不打断正在解码的那批——硬中断会让这批
+  /// 像素元数据白算一遍。tray 的「暂停索引 / 恢复」改的就是它。
+  bool paused = false;
+
+  bool _cancelRequested = false;
+  List<String>? _onlyDrives;
+  String _kind = 'manual';
+
   /// 这一轮有多少条目是从缓存原样沿用的（没重新解码）。
   int _reused = 0;
   Completer<void>? _done;
@@ -888,6 +1009,13 @@ class Scanner {
 
   Timer? _saveTimer;
 
+  /// 上次真正写盘时的内容版本：`(rev, total)` 没变就不再写（见 [_saveCache]）。
+  int _savedRev = -1;
+  int _savedTotal = -1;
+
+  /// 上次真正落盘的时刻：两次之间至少隔 30 秒（见 [saveCacheSoon]）。
+  DateTime? _lastSaveAt;
+
   /// 单条改写不立刻落盘。
   ///
   /// 20 万条目压缩一次要几百毫秒；批量改 300 个文件就会连着压 300 次，
@@ -896,7 +1024,19 @@ class Scanner {
   /// 而元数据本身早就写进文件了，重启扫描能重新校准）。
   void saveCacheSoon() {
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(seconds: 3), () {
+    var delay = const Duration(seconds: 3);
+    final last = _lastSaveAt;
+    if (last != null) {
+      // 两次落盘之间至少隔 30 秒：缓存只是「重启免扫」的加速副本，晚 30 秒
+      // 没有任何风险；但每 3 秒重写一次 6 MB，就等于给自己造了一条持续的
+      // 事件源（用户看到的「cache saved 反复刷」）。期间又改了就顺延。
+      const minGap = Duration(seconds: 30);
+      final since = DateTime.now().difference(last);
+      if (since < minGap) {
+        delay = minGap - since + const Duration(milliseconds: 200);
+      }
+    }
+    _saveTimer = Timer(delay, () {
       _saveTimer = null;
       unawaited(_saveCache());
     });
@@ -961,39 +1101,111 @@ class Scanner {
     );
   }
 
-  Future<void> start() {
+  Future<void> start({List<String>? drives, String kind = 'manual'}) {
     if (_running) return _done?.future ?? Future<void>.value();
     _running = true;
+    _cancelRequested = false;
+    _onlyDrives = drives;
+    _kind = kind;
     _done = Completer<void>();
     unawaited(_run());
     return _done!.future;
   }
 
+  /// 用户点「取消」：**不立刻抛异常**，让正在走的那一层把结果落盘后安静收尾。
+  /// 丢掉已经扫完的目录等于让下一次重扫重付一遍代价。
+  void cancel() {
+    if (!_running) return;
+    _cancelRequested = true;
+    store.state.cancelled = true;
+    _log('scan cancel requested');
+  }
+
+  void pause() {
+    if (paused) return;
+    paused = true;
+    store.state.paused = true;
+    _log('scan paused');
+  }
+
+  void resume() {
+    if (!paused) return;
+    paused = false;
+    store.state.paused = false;
+    _log('scan resumed');
+  }
+
   Future<void> _run() async {
     final started = DateTime.now();
+    final roots = _rootsFor(_onlyDrives);
     store.state
       ..scanning = true
       ..files = 0
       ..dirs = 0
       ..skippedDirs = 0
       ..current = ''
-      ..startedAt = started;
-    _log('scan start · roots=${config.roots.join(', ')} · workers=${_pool.workers}');
+      ..drive = ''
+      ..kind = _kind
+      ..cancelled = false
+      ..paused = paused
+      ..startedAt = started
+      ..doneDrives.clear();
+    _log('scan start · roots=${roots.join(', ')} · kind=$_kind · workers=${_pool.workers}');
 
+    // 只重扫指定盘时，其它盘的条目必须原样留下——否则「索引 C 盘」会把
+    // D 盘的内容一起抹掉，用户看到的就是「点了一下，别的盘空了」。
     final found = <String, Entry>{};
-    _reused = 0;
-    try {
-      for (final root in config.roots) {
-        await _walkRoot(root, found);
+    final rootPrefixes = roots.toList();
+    for (final e in store.entries.values) {
+      var inside = false;
+      for (final r in rootPrefixes) {
+        if (e.path.startsWith(r)) {
+          inside = true;
+          break;
+        }
       }
+      if (!inside) found[e.path] = e;
+    }
+    _reused = 0;
+    final snapshot = Map<String, Entry>.from(store.entries);
+    final startedRoots = <String>{};
+    // 取消（或被暂停拖到超时）时还没轮到扫的盘：把它们原来的条目补回去。
+    // 少了这一步，「扫全部盘」被中途取消就等于把后面那些盘的条目全抹掉
+    // ——实测 S4 取消一次扫描，E 盘 8 万条从索引里凭空消失，界面显示空盘。
+    void backfillUnstarted() {
+      for (final root in roots) {
+        if (startedRoots.contains(root)) continue;
+        for (final e in snapshot.values) {
+          if (e.path.startsWith(root)) found[e.path] = e;
+        }
+      }
+    }
+
+    try {
+      for (final root in roots) {
+        if (_cancelRequested) break;
+        startedRoots.add(root);
+        store.state.drive = driveKeyOf(root);
+        await _walkRoot(root, found);
+        store.driveScanAt[driveKeyOf(root)] = DateTime.now();
+        store.state.doneDrives.add(driveKeyOf(root));
+        store.replaceAll(found);
+        saveCacheSoon();
+      }
+      // 取消（或被暂停拖到超时）时还没轮到扫的盘：把它们原来的条目补回去。
+      // 少了这一步，「扫全部盘」被中途取消就等于把后面那些盘的条目全抹掉
+      // ——实测 S4 取消一次扫描，E 盘 8 万条从索引里凭空消失，界面显示空盘。
+      backfillUnstarted();
       store.replaceAll(found);
       await _saveCache();
       final ms = DateTime.now().difference(started).inMilliseconds;
-      _log('scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s');
+      _log('scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s'
+          '${_cancelRequested ? ' · cancelled' : ''}');
     } catch (e) {
       // 已经走完的目录是有价值的结果，不能因为最后一步抛异常就全丢：
       // 落一次盘，至少让这一轮的解码成果留在索引里。
       _log('scan failed · $e');
+      backfillUnstarted();
       if (found.isNotEmpty) {
         store.replaceAll(found);
         await _saveCache();
@@ -1003,10 +1215,30 @@ class Scanner {
       store.state
         ..scanning = false
         ..current = ''
+        ..drive = ''
         ..finishedAt = DateTime.now();
       _running = false;
+      _onlyDrives = null;
       _done?.complete();
     }
+  }
+
+  /// 盘符 → 扫描根。用户给的是 `C` 这样的字母；配置里是 `C:/`。
+  List<String> _rootsFor(List<String>? drives) {
+    if (drives == null || drives.isEmpty) return config.roots;
+    final want = drives.map((d) => d.toUpperCase()).toSet();
+    final out = <String>[];
+    for (final r in config.roots) {
+      if (want.contains(driveKeyOf(r))) out.add(r);
+    }
+    // 配置里没有的盘（用户后来插上的移动盘）按 `X:/` 现算，不用重启服务。
+    for (final d in want) {
+      if (d == '/') continue;
+      if (out.any((r) => driveKeyOf(r) == d)) continue;
+      final p = '$d:/';
+      if (ServiceConfig._safeIsDir(p)) out.add(p);
+    }
+    return out;
   }
 
   Future<void> _walkRoot(String root, Map<String, Entry> found) async {
@@ -1027,6 +1259,14 @@ class Scanner {
       if (found.length >= kMaxEntries) {
         stack.clear();
         break;
+      }
+      if (_cancelRequested) {
+        // 取消：把已经看过的目录留在 found 里（调用方会落盘），不再往下走。
+        stack.clear();
+        break;
+      }
+      while (paused && !_cancelRequested) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
       }
       final dirPath = stack.removeLast();
       store.state.current = dirPath;
@@ -1120,6 +1360,180 @@ class Scanner {
     await flushProbe();
   }
 
+  /// 文件系统变更后的「脏目录增量」：只重列发生变化的目录本身，不动全盘。
+  ///
+  /// 为什么不做「一有变化就重扫这个盘」：一次按盘重扫是 76–214 秒的活，
+  /// 用户只是往桌面拖了一张图，付这个代价完全不成比例。变更事件已经把
+  /// 「哪个目录变了」告诉我们了，这里只补那一层。
+  ///
+  /// 盘离线时直接跳过：条目原样留着，等盘回来再对账。
+  Future<int> rescanDirs(Iterable<String> dirs) async {
+    if (_running) return 0; // 主扫描正在跑，它自己会看到新文件
+    kDirtyStats['entered'] = (kDirtyStats['entered'] as int) + 1;
+    var changed = 0;
+    final seen = <String>{};
+    final newDirs = <String>[];
+    // 进这一趟时就取一份「父目录 → 条目」的快照：下面的 `put/remove` 会不停
+    // 抬 rev，若每问一次都让 getter 重建，二十万条 × 子项数又是一场灾难。
+    final parentIdx = store.byParent;
+    for (final raw in dirs) {
+      final norm = raw.replaceAll('\\', '/');
+      if (!seen.add(norm)) continue;
+      final dirKey = norm.length > 1 && norm.endsWith('/')
+          ? norm.substring(0, norm.length - 1)
+          : norm;
+      final key = driveKeyOf(norm);
+      if (!driveOnline(key)) continue;
+      if (_skipPath(dirKey)) continue;
+      if (paused) return changed;
+      List<FileSystemEntity> children;
+      try {
+        children = await Directory(norm).list(followLinks: false).toList();
+        kDirtyStats['listed'] = (kDirtyStats['listed'] as int) + 1;
+      } on FileSystemException {
+        continue;
+      }
+      final live = <String>{};
+      for (final child in children) {
+        final path = child.path.replaceAll('\\', '/');
+        final name = path.split('/').last;
+        if (name.startsWith('.')) continue;
+        if (child is Directory) {
+          if (_skipDir(name, path)) continue;
+          // 新目录整棵补进来；老目录不重复走（它的子目录有自己的事件）。
+          if (!parentIdx.containsKey(path)) newDirs.add(path);
+          continue;
+        }
+        if (child is! File) continue;
+        final lowerName = name.toLowerCase();
+        if (_skipFileNames.contains(lowerName)) continue;
+        if (lowerName.startsWith(r'~$') ||
+            lowerName.endsWith('.tmp') ||
+            lowerName.endsWith('.crdownload')) {
+          continue;
+        }
+        final ext = _extOf(name);
+        if (!_keepExt(ext)) continue;
+        int size;
+        int mtime;
+        try {
+          final stat = await child.stat();
+          size = stat.size;
+          mtime = stat.modified.millisecondsSinceEpoch;
+        } on FileSystemException {
+          continue;
+        }
+        if (size <= 0) continue;
+        live.add(path);
+        final prev = store.entries[path];
+        if (prev != null && prev.size == size && prev.modifiedMs == mtime) continue;
+        final next = await reprobe(path, reusePixel: prev != null);
+        if (next != null) {
+          store.put(next);
+          changed++;
+        }
+      }
+      // 本层已经消失的文件：从索引里摘掉。只处理「直接在这一层」的条目，
+      // 更深层的删除由它们自己那一层的目录事件负责。
+      final kids = parentIdx[dirKey];
+      if (kids != null) {
+        for (final path in kids) {
+          if (live.contains(path)) continue;
+          store.remove(path);
+          changed++;
+        }
+      }
+    }
+    if (newDirs.isNotEmpty) {
+      // 一份工作副本走完所有新目录：每个新目录各复制一遍二十万条同样是白烧 CPU。
+      final found = Map<String, Entry>.from(store.entries);
+      for (final d in newDirs) {
+        await _walkRoot(d, found);
+        changed++;
+      }
+      store.replaceAll(found);
+    }
+    if (changed > 0) {
+      _log('dirty rescan · dirs=${seen.length} · changed=$changed');
+      store.rev++;
+      saveCacheSoon();
+    }
+    return changed;
+  }
+
+  /// 清掉「排除目录」里的历史条目。
+  ///
+  /// 增量重算早期没挡事件点名进来的 `node_modules` / `%TEMP%`，于是一次构建
+  /// 就把一千多条垃圾塞进了索引（实测 203068 → 204253）。全量扫描本来从不会
+  /// 收这些路径，索引里也不该留。启动后异步跑一次，不挡「只读落盘索引」。
+  Future<int> pruneExcluded() async {
+    final gone = <String>[];
+    var seen = 0;
+    for (final path in store.entries.keys) {
+      final segs = path.split('/');
+      // 最后一段是文件名，只看中间那些目录名。
+      for (var i = 1; i < segs.length - 1; i++) {
+        final name = segs[i].toLowerCase();
+        if (name.isEmpty) continue;
+        if (_skipDirNames.contains(name) || config.extraExcludes.contains(name)) {
+          gone.add(path);
+          break;
+        }
+      }
+      if (++seen % 20000 == 0) await Future<void>.delayed(Duration.zero);
+    }
+    if (gone.isEmpty) return 0;
+    for (final p in gone) {
+      store.remove(p);
+    }
+    _log('startup · 清掉排除目录里的历史条目 ${gone.length} 条');
+    saveCacheSoon();
+    return gone.length;
+  }
+
+  /// 我们自己的产物目录：索引缓存、封面缓存、构建输出、回归报告。
+  ///
+  /// 这些都在监听范围内（盘＝scope，C:/ 是根），而它们**每写一次就产生事件**：
+  /// 落缓存 → `.cache` 变脏 → 重算 → 再落缓存，用户看到的就是
+  /// 「dirty rescan / cache saved」来回刷。自身产物不该被自己当成用户文件。
+  static const Set<String> _selfSegmentNames = {'.cache', '.covers', '.thumbs'};
+
+  static const List<String> _selfPathPrefixes = [
+    '%USERPROFILE%/appdata/local/mediary/',
+    '%USERPROFILE%/appdata/roaming/mediary/',
+    '%USERPROFILE%/desktop/mediary/build/',
+    '%USERPROFILE%/desktop/mediary/app/build/',
+    '%USERPROFILE%/desktop/mediary/service/build/',
+    '%USERPROFILE%/desktop/mediary/test/reports/',
+    '%USERPROFILE%/desktop/mediary/test/artifacts/',
+  ];
+
+  /// 这个「已经被事件点名」的目录是不是整条都在排除范围里。
+  ///
+  /// [_skipDir] 只在「列父目录、遇到子项」时生效，事件直接送进来的
+  /// `%TEMP%/xxx`、`node_modules/xxx`、`build/xxx` 根本不会经过那道关，
+  /// 于是它们每次写入都会被当成脏目录重新列一遍。实测桌面上的
+  /// `node_modules` 与 Tencent 的临时日志目录在 90 秒里制造了 9000 多条
+  /// 变更、并把两个盘的事件量顶到一万五——服务吃满一个核，界面的请求排队。
+  bool _skipPath(String norm) {
+    final lower = norm.toLowerCase();
+    if (lower.startsWith('c:/') || lower.startsWith('e:/')) {
+      for (final p in _selfPathPrefixes) {
+        if (lower.startsWith(p)) return true;
+      }
+    }
+    final parts = norm.split('/');
+    // parts[0] 是盘符（C:），从 1 开始看目录名。
+    for (var i = 1; i < parts.length; i++) {
+      final name = parts[i].toLowerCase();
+      if (name.isEmpty) continue;
+      if (_selfSegmentNames.contains(name)) return true;
+      if (_skipDirNames.contains(name)) return true;
+      if (config.extraExcludes.contains(name)) return true;
+    }
+    return false;
+  }
+
   bool _skipDir(String name, String path) {
     final lower = name.toLowerCase();
     if (_skipDirNames.contains(lower)) return true;
@@ -1149,6 +1563,9 @@ class Scanner {
 
   Future<void> _saveCache() async {
     try {
+      // 内容没变就不写。「重算 → 落缓存 → 缓存文件自己触发事件 → 重算」这条
+      // 回路里，最省事的一刀是别写：写一次就是一次事件源。
+      if (_savedRev == store.rev && _savedTotal == store.total) return;
       final file = File(cachePath);
       await file.parent.create(recursive: true);
       // 20 万条目一次性 jsonEncode + gzip 会把事件循环占死一两秒。
@@ -1169,6 +1586,9 @@ class Scanner {
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsBytes(gz, flush: true);
       await tmp.rename(file.path);
+      _savedRev = store.rev;
+      _savedTotal = store.total;
+      _lastSaveAt = DateTime.now();
       _log('cache saved · ${(gz.length / 1024 / 1024).toStringAsFixed(1)} MB');
     } catch (e) {
       _log('cache save failed · $e');
@@ -1188,6 +1608,213 @@ class Scanner {
     } catch (e) {
       _log('cache load failed · $e');
       return false;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件系统变更监听（ReadDirectoryChangesW）                            */
+/* ------------------------------------------------------------------ */
+
+/// 递归监听一个盘。**只用 ReadDirectoryChangesW，不用 USN Journal**：
+/// USN 要管理员权限，而这个应用的定位是「装上就能用」。
+///
+/// 每个盘一个后台 isolate，在里面做阻塞式 `ReadDirectoryChangesW`。之所以
+/// 放进 isolate：这个调用在没有事件时会一直阻塞线程，留在主 isolate 上等于
+/// 把 HTTP 服务一起冻住。
+///
+/// 事件只用来「标脏」，绝不在回调里刷新任何东西；真正的重算由主 isolate
+/// 在盘静止 ≥2 秒后跑一次脏目录增量。
+void _watchIsolateEntry(Map<String, Object?> args) {
+  final root = (args['root'] as String).replaceAll('/', '\\');
+  final send = args['send'] as SendPort;
+  final drive = driveKeyOf(args['root'] as String);
+  try {
+    final kernel = DynamicLibrary.open('kernel32.dll');
+    final crt = DynamicLibrary.open('msvcrt.dll');
+    final createFile = kernel.lookupFunction<
+        IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32,
+            Uint32, IntPtr),
+        int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int,
+            int)>('CreateFileW');
+    final readChanges = kernel.lookupFunction<
+        Int32 Function(IntPtr, Pointer<Uint8>, Uint32, Int32, Uint32,
+            Pointer<Uint32>, Pointer<Void>, Pointer<Void>),
+        int Function(int, Pointer<Uint8>, int, int, int, Pointer<Uint32>,
+            Pointer<Void>, Pointer<Void>)>('ReadDirectoryChangesW');
+    final closeHandle =
+        kernel.lookupFunction<Int32 Function(IntPtr), int Function(int)>(
+            'CloseHandle');
+    final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
+        Pointer<Uint8> Function(int)>('malloc');
+
+    final wide = malloc((root.length + 1) * 2).cast<Uint16>();
+    for (var i = 0; i < root.length; i++) {
+      wide[i] = root.codeUnitAt(i);
+    }
+    wide[root.length] = 0;
+    // FILE_LIST_DIRECTORY / share read+write+delete / OPEN_EXISTING /
+    // FILE_FLAG_BACKUP_SEMANTICS（打开目录必须带这一位，不需要管理员）。
+    final handle = createFile(wide, 0x1, 0x7, nullptr, 3, 0x02000000, 0);
+    if (handle == 0 || handle == -1) {
+      send.send({'drive': drive, 'fatal': true});
+      return;
+    }
+    send.send({'drive': drive, 'ready': true});
+    const bufLen = 64 * 1024;
+    final buf = malloc(bufLen);
+    final got = malloc(4).cast<Uint32>();
+    const filter = 0x1 | 0x2 | 0x8 | 0x10; // 文件名/目录名/大小/修改时间
+    while (true) {
+      got.value = 0;
+      final ok = readChanges(handle, buf, bufLen, 1, filter, got, nullptr, nullptr);
+      if (ok == 0) {
+        // 目录句柄失效（盘拔了 / 权限被撤）：告诉上层，然后自杀。
+        send.send({'drive': drive, 'fatal': true});
+        closeHandle(handle);
+        return;
+      }
+      final n = got.value;
+      if (n == 0) {
+        // 缓冲区溢出：这一段变更已经丢了，只能整盘标脏。
+        send.send({'drive': drive, 'overflow': true});
+        continue;
+      }
+      final bytes = buf.asTypedList(n);
+      final dirs = <String>{};
+      var off = 0;
+      while (off + 12 <= n) {
+        final next = _u32At(bytes, off);
+        final nameLen = _u32At(bytes, off + 8);
+        final units = <int>[];
+        for (var i = off + 12; i + 1 < off + 12 + nameLen && i + 1 < n; i += 2) {
+          units.add(bytes[i] | (bytes[i + 1] << 8));
+        }
+        final name = String.fromCharCodes(units).replaceAll('\\', '/');
+        if (name.isNotEmpty) {
+          final full = name.startsWith('/')
+              ? '${args['root']}${name.substring(1)}'
+              : '${args['root']}$name';
+          final cut = full.lastIndexOf('/');
+          if (cut > 2) {
+            dirs.add(full.substring(0, cut));
+          } else {
+            dirs.add(args['root'] as String);
+          }
+        }
+        if (next == 0) break;
+        off += next;
+      }
+      if (dirs.isNotEmpty) {
+        send.send({'drive': drive, 'dirs': dirs.toList(), 'bytes': n});
+      } else {
+        // 解析出 0 个目录也要上报：说明「读到了但没解析出来」，与「一直阻塞」
+        // 是两种完全不同的故障，日志里必须能区分。
+        send.send({'drive': drive, 'dirs': const <String>[], 'bytes': n});
+      }
+    }
+  } catch (e) {
+    try {
+      send.send({'drive': drive, 'fatal': true});
+    } catch (_) {}
+  }
+}
+
+int _u32At(Uint8List b, int off) =>
+    b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24);
+
+/// 监听器的自检面。`/api/watch` 直接读它——文件变更这条路是「看不见的」，
+/// 没有计数就只能靠猜。
+class WatchStats {
+  int messages = 0;
+  int events = 0;
+  int bytes = 0;
+  bool ready = false;
+  bool fatal = false;
+  String error = '';
+  DateTime? lastAt;
+  Map<String, Object?> toJson() => {
+        'ready': ready,
+        'fatal': fatal,
+        'error': error,
+        'messages': messages,
+        'events': events,
+        'bytes': bytes,
+        'lastAt': lastAt?.toIso8601String(),
+      };
+}
+
+final Map<String, WatchStats> kWatchStats = {};
+
+/// 脏目录增量的记账：跑了几轮、一共改了几条、最后一次的目录与错误。
+/// 和 [kWatchStats] 一样，是给「看不见的这条链路」留的证据。
+final Map<String, Object?> kDirtyStats = {
+  'rounds': 0,
+  'entered': 0,
+  'listed': 0,
+  'changed': 0,
+  'lastDirs': <String>[],
+  'lastError': '',
+  'lastAt': '',
+};
+
+/// 主 isolate 侧的登记处：一个盘一个 isolate，收到的事件原样交给上层。
+class DirWatcher {
+  DirWatcher(this.onEvent);
+
+  /// [overflow]=true 表示这一段变更不可枚举（缓冲区溢出），上层应把它当成
+  /// 「整盘都脏了」，退化为一次整盘增量。
+  final void Function(String drive, List<String> dirs, bool overflow) onEvent;
+
+  final Map<String, Isolate> _isolates = {};
+  final Set<String> _dead = {};
+
+  bool watching(String drive) => _isolates.containsKey(drive);
+
+  Future<void> watchRoot(String root) async {
+    final drive = driveKeyOf(root);
+    if (_isolates.containsKey(drive)) return;
+    final rp = ReceivePort();
+    final errors = ReceivePort();
+    final stats = kWatchStats.putIfAbsent(drive, () => WatchStats());
+    try {
+      final iso = await Isolate.spawn(_watchIsolateEntry, {
+        'root': root,
+        'send': rp.sendPort,
+      }, debugName: 'watch-$drive', onError: errors.sendPort, errorsAreFatal: false);
+      _isolates[drive] = iso;
+      errors.listen((msg) {
+        stats
+          ..fatal = true
+          ..error = '$msg'.length > 200 ? '${'$msg'.substring(0, 200)}…' : '$msg';
+        _log('watch · $drive isolate error: $msg');
+      });
+      rp.listen((msg) {
+        stats.messages++;
+        stats.lastAt = DateTime.now();
+        if (msg is! Map) return;
+        if (msg['ready'] == true) {
+          stats.ready = true;
+          _log('watch · $drive 句柄就绪');
+          return;
+        }
+        if (msg['fatal'] == true) {
+          stats.fatal = true;
+          _dead.add(drive);
+          _isolates.remove(drive);
+          onEvent(drive, const [], true);
+          return;
+        }
+        final bytes = msg['bytes'];
+        if (bytes is int) stats.bytes += bytes;
+        final dirs = (msg['dirs'] as List?)?.cast<String>() ?? const <String>[];
+        if (dirs.isNotEmpty) stats.events++;
+        onEvent(drive, dirs, msg['overflow'] == true);
+      });
+      _log('watch · $drive: 递归监听中');
+    } catch (e) {
+      kWatchStats[drive] = WatchStats()..error = '$e';
+      _log('watch · $drive 起不来：$e');
     }
   }
 }
@@ -1391,12 +2018,72 @@ class ApiServer {
             'platform': Platform.operatingSystem,
             'total': store.total,
             'scanning': scanner.running,
+            'paused': scanner.paused,
+            'rev': store.rev,
             'roots': scanner.config.roots,
             'generatedAt': store.generatedAt?.toIso8601String(),
           });
           return;
         case '/api/scan':
           await _json(res, store.state.toJson());
+          return;
+        case '/api/watch':
+          await _json(res, {
+            'tag': kTag,
+            'stale': kStaleDrives.toList(),
+            'dirty': kDirtyStats,
+            'watchers': {
+              for (final e in kWatchStats.entries) e.key: e.value.toJson(),
+            },
+          });
+          return;
+        case '/api/drives':
+          await _json(res, {
+            'tag': kTag,
+            'version': kIndexVersion,
+            'rev': store.rev,
+            'scanning': scanner.running,
+            'paused': scanner.paused,
+            'scan': store.state.toJson(),
+            'drives': [
+              for (final r in _driveRoots()) _driveJson(r),
+            ],
+          });
+          return;
+        case '/api/scan/start':
+          if (req.method != 'POST') {
+            res.statusCode = HttpStatus.methodNotAllowed;
+            await res.close();
+            return;
+          }
+          final d = (req.uri.queryParameters['d'] ?? '').trim().toUpperCase();
+          if (!scanner.running) {
+            // 用户点了许可条：这个盘的 stale 标记到这一刻就算销掉了。
+            if (d.isEmpty) {
+              kStaleDrives.clear();
+            } else {
+              kStaleDrives.remove(d);
+            }
+            unawaited(scanner.start(
+                drives: d.isEmpty ? null : [d], kind: 'manual'));
+          }
+          await _json(res, {
+            'accepted': true,
+            'scanning': scanner.running,
+            'drive': d,
+          });
+          return;
+        case '/api/scan/cancel':
+          scanner.cancel();
+          await _json(res, {'ok': true, 'scanning': scanner.running});
+          return;
+        case '/api/pause':
+          scanner.pause();
+          await _json(res, {'ok': true, 'paused': scanner.paused});
+          return;
+        case '/api/resume':
+          scanner.resume();
+          await _json(res, {'ok': true, 'paused': scanner.paused});
           return;
         case '/api/index':
           await _index(req, res);
@@ -1407,7 +2094,7 @@ class ApiServer {
             await res.close();
             return;
           }
-          if (!scanner.running) unawaited(scanner.start());
+          if (!scanner.running) unawaited(scanner.start(kind: 'manual'));
           await _json(res, {'accepted': true, 'scanning': scanner.running});
           return;
         case '/api/dups':
@@ -1438,6 +2125,44 @@ class ApiServer {
         await res.close();
       }
     }
+  }
+
+  /// 该报哪些盘：配置里的根 + 此刻在线的盘符 + 索引里出现过的盘。
+  ///
+  /// 三份都要有：配置只覆盖「服务启动那一刻在线」的盘（后来插上的 U 盘不在
+  /// 里面）；索引里的盘可能已经拔了，但界面要把它显示成**离线**而不是让它
+  /// 凭空消失。
+  List<String> _driveRoots() {
+    final out = <String>{...scanner.config.roots};
+    if (Platform.isWindows) {
+      for (var c = 0x43; c <= 0x5A; c++) {
+        final d = String.fromCharCode(c);
+        if (driveOnline(d)) out.add('$d:/');
+      }
+    }
+    for (final e in store.entries.values) {
+      final d = driveKeyOf(e.path);
+      if (d != '/') out.add('$d:/');
+    }
+    return out.toList()..sort();
+  }
+
+  /// 一个盘的现状：在线 / 已索引多少 / 上次索引时间 / 是否还没索引过。
+  /// 「没索引过」和「索引了 0 个」是两件事，必须分开报，否则界面无法区分
+  /// 「这个盘是空的」和「这个盘还没扫过」。
+  Map<String, Object?> _driveJson(String root) {
+    final d = driveKeyOf(root);
+    final online = driveOnline(d);
+    final at = store.driveScanAt[d];
+    return {
+      'd': d,
+      'path': root,
+      'online': online,
+      'indexed': store.countOfDrive(d),
+      'scannedAt': at?.toIso8601String(),
+      'stale': kStaleDrives.contains(d),
+      'scanning': scanner.running && store.state.drive == d,
+    };
   }
 
   Future<void> _index(HttpRequest req, HttpResponse res) async {
@@ -1792,27 +2517,89 @@ Future<void> main(List<String> args) async {
   stdout.writeln('  端口      仅监听 127.0.0.1，不对外网开放');
   stdout.writeln('');
 
-  if (args.contains('--scan-now') || !loaded) {
-    unawaited(scanner.start());
+  if (args.contains('--scan-now')) {
+    unawaited(scanner.start(kind: 'cli'));
   } else {
-    // 有缓存时也做一次增量检查，保证启动即最新；先让界面用上缓存。
-    // 改成：缓存 6 小时内有效就直接用，不再启动即全量重扫。
-    //
-    // 原来这里无条件 scanner.start()：18 万个文件、每个都要探测元数据，
-    // 一启动就占满一个核跑好几分钟，`scanning` 长时间为 true，应用侧
-    // 「正在更新…」常亮——那个小转圈是 `AnimationController..repeat()`，
-    // 只要它在树上引擎就按垂直同步一直出帧（这台 165 Hz 机器上实测
-    // 165 fps / 1.6 核）。要立刻刷新走 POST /api/rescan，界面已经接了。
-    final age = store.generatedAt == null
-        ? null
-        : DateTime.now().difference(store.generatedAt!);
-    if (args.contains('--reuse-cache') ||
-        (age != null && age < const Duration(hours: 24))) {
-      _log('scan skipped · cache ${age?.inMinutes} min old');
-      stdout.writeln(
-          '  索引      缓存 ${age?.inMinutes} 分钟前生成，跳过启动扫描（需要重扫用 /api/rescan）');
+    // **启动不扫全盘。** 以前这里「没有缓存就全量扫、缓存超过 24 小时也全量
+    // 扫」：一次全盘扫描实测 76–214 秒，用户双击图标只是想看一眼库，却先
+    // 被这个后台活按住一个多核。现在启动只做两件事：读落盘索引、校验盘符。
+    // 真要索引某个盘，由界面上的许可条发起（`POST /api/scan/start?d=C`）。
+    _log('startup · 不做全量重扫（索引 ${store.total} 条，'
+        '缓存 ${loaded ? '已载入' : '不存在'}）');
+    // 排除目录里的历史条目：异步清，不挡启动。
+    unawaited(scanner.pruneExcluded());
+
+    // 文件系统变更：递归监听在线盘，事件只标脏，静止 2 秒后才补脏目录。
+    if (!args.contains('--no-watch')) {
+      final dirtyDirs = <String, Set<String>>{};
+      Timer? retry;
+      DateTime? burstStart;
+      void schedule() {
+        final now = DateTime.now();
+        burstStart ??= now;
+        retry?.cancel();
+        // 「该 scope 静止 ≥2 秒」才重算：一次拖拽会连着丢几十个事件，每个都
+        // 算一遍等于把磁盘按在墙上摩擦。
+        //
+        // 但**纯 debounce 会被无穷事件饿死**（实测：构建/解压时事件连着来，
+        // 2 秒的定时器被一次次重置，永远不触发，整条增量链路等于不存在）。
+        // 所以加一个 10 秒上限：一个连续突发最多等 10 秒就必须算一次。
+        final waited = now.difference(burstStart!);
+        final delay = waited >= const Duration(seconds: 10)
+            ? Duration.zero
+            : const Duration(seconds: 2);
+        retry = Timer(delay, () async {
+          kDirtyStats['fire'] = ((kDirtyStats['fire'] as int?) ?? 0) + 1;
+          if (dirtyDirs.isEmpty) {
+            burstStart = null;
+            return;
+          }
+          if (scanner.paused || scanner.running) {
+            kDirtyStats['guardSkip'] = ((kDirtyStats['guardSkip'] as int?) ?? 0) + 1;
+            retry?.cancel();
+            retry = Timer(const Duration(seconds: 2), () {});
+            return;
+          }
+          final taken = Map<String, Set<String>>.from(dirtyDirs);
+          dirtyDirs.clear();
+          burstStart = null;
+          for (final entry in taken.entries) {
+            try {
+              final n = await scanner.rescanDirs(entry.value);
+              kDirtyStats['rounds'] = (kDirtyStats['rounds'] as int) + 1;
+              kDirtyStats['changed'] = (kDirtyStats['changed'] as int) + n;
+              kDirtyStats['lastDirs'] = entry.value.take(5).toList();
+              kDirtyStats['lastAt'] = DateTime.now().toIso8601String();
+            } catch (e) {
+              // 增量失败不能连累监听：记下来，等下一次事件再来。
+              kDirtyStats['lastError'] = '$e';
+              _log('dirty rescan failed · $e');
+            }
+          }
+        });
+      }
+
+      final watcher = DirWatcher((drive, dirs, overflow) {
+        if (drive == '/') return;
+        if (overflow) {
+          // 缓冲区溢出：这一段变更已经不可枚举，只能整盘标脏。整盘重扫是
+          // 重活，服务不自己跑——界面看到 stale 会发许可条。
+          if (kStaleDrives.add(drive)) {
+            _log('dirty overflow · $drive 标脏，等界面发整盘增量');
+          }
+        }
+        if (dirs.isNotEmpty) (dirtyDirs[drive] ??= <String>{}).addAll(dirs);
+        schedule();
+      });
+      for (final r in config.roots) {
+        if (driveOnline(driveKeyOf(r))) {
+          unawaited(watcher.watchRoot(r));
+        } else {
+          _log('watch · ${driveKeyOf(r)} 离线，先不挂监听');
+        }
+      }
     } else {
-      unawaited(scanner.start());
+      _log('watch · 已按 --no-watch 关闭');
     }
   }
 

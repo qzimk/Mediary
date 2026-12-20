@@ -263,11 +263,27 @@ void _pdfWorker(List<Object?> args) {
             return;
           }
           api.renderPage(bmp, page, 0, 0, w, h, 0, _flagAnnot | _flagReverseByteOrder);
-          final px = Uint8List.fromList(buf.asTypedList(stride * h));
+          // 用 `TransferableTypedData` 把这一页的 RGBA 交给主 isolate。
+          //
+          // 一页 1425×2015 是 11.5MB。普通 `Uint8List` 走 isolate 消息要**复制**
+          // 一份，而这份复制是在主 isolate 的「帧之外」做的——S12 打开 PDF 时
+          // 那几帧 `wait=171ms build=21ms` 就是这类账面外的占用。
+          // `TransferableTypedData.fromList` 自己会把数据拷进可转移缓冲区，所以
+          // 这里**不再**先 `Uint8List.fromList` 复制一遍：那一跳是纯重复的 11.5MB
+          // （单跑 S3 实测每次开 PDF 的渲染段 +78~84MB，其中这一份是白拿的）。
+          // 顺序也不能挪：拷贝必须发生在 `malloc.free(buf)` 之前。
+          final px = TransferableTypedData.fromList(
+              <TypedData>[buf.asTypedList(stride * h)]);
           api.bitmapDestroy(bmp);
           api.closePage(page);
           malloc.free(buf);
-          reply(<String, Object?>{'id': id, 'ok': true, 'w': w, 'h': h, 'px': px});
+          reply(<String, Object?>{
+            'id': id,
+            'ok': true,
+            'w': w,
+            'h': h,
+            'px': px,
+          });
         case 'close':
           if (doc != ffi.nullptr) {
             api.closeDoc(doc);
@@ -312,10 +328,14 @@ class _WorkerDoc implements PdfDoc {
     _tx.send(<String, Object?>{'t': 'render', 'id': id, 'i': index, 'w': width});
     final r = await c.future;
     if (r == null || r['ok'] != true) return null;
+    final px = r['px'];
     return PdfBitmap(
       width: r['w'] as int,
       height: r['h'] as int,
-      rgba: r['px'] as Uint8List,
+      // worker 交过来的是所有权，materialize 不复制内存。
+      rgba: px is TransferableTypedData
+          ? px.materialize().asUint8List()
+          : px as Uint8List,
     );
   }
 

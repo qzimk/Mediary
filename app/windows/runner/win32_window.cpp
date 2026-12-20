@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "utils.h"
 
 namespace {
 
@@ -25,6 +26,10 @@ constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
+
+// 自动化姿态（见 ShowNoActivate）：窗口挪到虚拟屏外之后再往外退这么多像素，
+// 免得边框阴影/圆角有一两个像素蹭回可见区域。
+constexpr int kOffscreenMargin = 64;
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -134,8 +139,15 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+  // 自动化姿态（门禁/压测）：窗口带 WS_EX_NOACTIVATE 创建。
+  //
+  // 只靠「显示时不激活」不够——实测窗口显示后仍会被系统提成前台（Flutter
+  // 引擎拿到自身视图焦点时，Windows 会把同进程的顶层窗口激活）。WS_EX_NOACTIVATE
+  // 才是硬保证：这样的窗口**永远不会**变成前台窗口，用户的前台一直是用户的。
+  // 代价是它收不到键盘输入，而压测全部走命令通道（写文件），不需要键盘。
+  DWORD ex_style = AutomationNoActivate() ? WS_EX_NOACTIVATE : 0;
+  HWND window = CreateWindowEx(
+      ex_style, window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -151,6 +163,39 @@ bool Win32Window::Create(const std::wstring& title,
 
 bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
+}
+
+bool Win32Window::ShowNoActivate() {
+  // 自动化姿态：**整窗挪出可见区域**（用户 2026-12-19 定稿）。
+  //
+  // 上一版是「显示 + HWND_BOTTOM」：不抢前台，但窗口明明白白摆在桌面上，用户
+  // 开着别的东西也被这块窗口挡着/分心。现在改成：先把窗口挪到虚拟桌面之外，
+  // 再 SWP_SHOWWINDOW 显示——位置在所有屏幕之外，用户看不到；同时保留
+  // WS_VISIBLE 与 WS_EX_NOACTIVATE（见 Create），既不抢前台也不会被顶上来。
+  //
+  // 为什么不是「干脆不显示」：窗口不参与系统合成时引擎出帧泵会停（隐藏窗口
+  // 实测跑满 242s 一帧都不交付，FPS/PROBE 里 `sched=1 trans=4`，帧采样恒为 0）。
+  // 所以这里是「显示给合成器、不显示给人」，不是隐藏。
+  //
+  // 坐标取虚拟屏左上角再往外退「窗口宽高 + kOffscreenMargin」：用虚拟屏而不是
+  // 主屏，多显示器（含负坐标的左侧副屏）下也不会落在任何一块屏幕上。
+  //
+  // 不用 SetForegroundWindow / SW_RESTORE / 带激活位的 SetWindowPos——那正是
+  // 用户投诉的「跳前台」；也不动 Z 序以外的属性，用户自己切窗口与本进程无关。
+  RECT rect{};
+  if (!::GetWindowRect(window_handle_, &rect)) {
+    return false;
+  }
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  const int offscreen_x =
+      ::GetSystemMetrics(SM_XVIRTUALSCREEN) - width - kOffscreenMargin;
+  const int offscreen_y =
+      ::GetSystemMetrics(SM_YVIRTUALSCREEN) - height - kOffscreenMargin;
+  const BOOL ok = ::SetWindowPos(
+      window_handle_, HWND_BOTTOM, offscreen_x, offscreen_y, 0, 0,
+      SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  return ok != FALSE;
 }
 
 // static

@@ -39,7 +39,7 @@ class TaskScheduler {
   final Map<TaskTier, int> limits = <TaskTier, int>{
     TaskTier.focus: 1,
     TaskTier.interactive: 3,
-    TaskTier.visible: 2,
+    TaskTier.visible: 1,
     TaskTier.bulk: 1,
   };
 
@@ -246,11 +246,14 @@ class TaskScheduler {
     }
     // 平时（以及只有导航焦点时）：睡 1ms。
     //
-    // 试过两个「更聪明」的写法，都被门禁打回来了：
+    // 试过三个「更聪明」的写法，都被门禁/实测打回来了：
     //  · `Timer(0)`（立刻回队）——事件循环被 timer 填满，平台消息插不进来，
     //    构视图 0.7 秒跑完但一帧没画，帧间隔被记成整段时长（p99=4000ms）。
     //  · 等 `addPostFrameCallback` —— 窗口在后台时 Flutter 根本不来帧，
     //    每次让出都吃满超时，17 万条直接 4 秒。
+    //  · `endOfFrame`（帧边界让出）—— 它内部会 `scheduleFrame()`，变成
+    //    「每让一次就硬排一帧」，整棵壳子跟着重建，jank 从 20% 涨到 65%
+    //    （`app 13:21` 那轮）。让出的代价必须小于一帧，不能要求一帧。
     await Future<void>.delayed(Duration(milliseconds: normalMs));
   }
 
@@ -291,7 +294,7 @@ class TaskScheduler {
   int get pressure => _pressure;
 
   /// 启动时调一次：[calm] 内后台档不干活，[watchMemory] 决定要不要看内存。
-  void boot({Duration calmFor = const Duration(seconds: 3), bool watchMemory = true}) {
+  void boot({Duration calmFor = const Duration(seconds: 6), bool watchMemory = true}) {
     _calmUntil = DateTime.now().add(calmFor);
     // 安静期内不空转，到点自动唤醒后台档。
     _bulkTimer?.cancel();
@@ -346,7 +349,12 @@ class TaskScheduler {
       // 焦点期不再新开卡片解码：用户在预览里，卡片没人看。
       // 交互期同理：手在拖动，这一屏的图根本看不清，开解码只会抢帧。
       if (hasFocus || interacting) return 0;
-      if (calm || _pressure > 0) return 1;
+      // 安静期也停可见档：启动瞬间是 family A（flutter_windows.dll memcpy src=FREE）
+      // 的高发窗口——缩略图解码上传 + Impeller 自身纹理 + 媒体内核多路纹理同时
+      // 灌进光栅线程，驱动顶不住就是 memcpy 源页被提前归还。安静期（当前 8s）
+      // 只跑焦点档（预览里那一张）和交互档，可见档完全等光栅线程空了再说。
+      if (calm) return 0;
+      if (_pressure > 0) return 1;
       return base;
     }
     // 后台档：安静期、高压期、焦点期、交互期都不跑。

@@ -27,13 +27,20 @@ class Toolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('toolbar', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final isLibrary = lib.page != 'recap' && lib.page != 'collections' && lib.page != 'settings';
     return LayoutBuilder(builder: (context, box) {
     // 信息面板改成「占位挤压」之后，顶栏真的会变窄一截。窄到放不下时先丢
     // 掉冗余文字（文件总数、按钮上的字），页面名必须留着——它是定位用的。
     final tight = box.maxWidth < 1120;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 14, 8),
+      // 左边 20 与页面 gutter 同宽：页面名和下面一列卡片的左缘在同一条线上。
+      // 以前是 16 / 14，标题比网格多出 4px，整屏看着「上面一栏像是别人的」。
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, Insets.md, Insets.xl, Insets.sm),
       // 两行：上面一行只放「我在哪」+ 搜索 + 面板开关，下面一行放过滤/排序/
       // 视图/密度。以前全挤在一行里，一旦页面是库页（多出五个过滤控件），
       // 右侧定宽控件先把宽度吃光，被 `Expanded` 包着的页面名就只剩几个像素
@@ -49,10 +56,18 @@ class Toolbar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
               children: [
-                // 回退常驻在最左，不随导航状态隐藏或消失：一隐藏标题就会
-                // 左右跳一格，读起来像整个顶栏在晃。没得退的时候只变灰。
-                _BackArrow(enabled: lib.canGoBack, onTap: onBack),
-                const SizedBox(width: 8),
+                // 回退键只在「同一栏里还退得回去」时出现（见 Library.canGoBack）。
+                // 没有回退键时这个槽位**塌缩为 0**：以前固定留 24 + 8 的间隙，
+                // 第一性导航（侧栏切盘/切中心）明明没有箭头，标题却被整体推右
+                // 32px，和下面第二行、网格左缘、侧栏文字全差一格。
+                if (lib.canGoBack) ...[
+                  SizedBox(
+                    width: 24,
+                    height: 26,
+                    child: _BackArrow(enabled: true, onTap: onBack),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 // Pixtale 的顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
                 // 标题一变大，整块顶栏就被读成「应用外壳」，照片墙退成内容区。
                 // 这里压到 14/600、灰色，只做定位用。
@@ -99,40 +114,21 @@ class Toolbar extends StatelessWidget {
             const SizedBox(width: 8),
           ],
           // search：常态无描边，靠比底纸亮一档的填充定位；聚焦时才给一圈琥珀细环。
-          Container(
+          // 几何全部来自 [FieldBox]/[FieldInput]：高度、字号、左右内边距只有一处。
+          FieldBox(
             width: tight ? 172 : 226,
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: Pal.bg3,
-              borderRadius: BorderRadius.circular(Radii.field),
-              border: searchFocus.hasFocus
-                  ? Border.all(color: Pal.accentLine, width: Strokes.hairline)
-                  : null,
-            ),
+            focused: searchFocus.hasFocus,
             child: Row(
               children: [
-                const Icon(Icons.search, size: 14, color: Pal.text4),
+                const Icon(Icons.search, size: kFieldIconSize, color: Pal.text4),
                 const SizedBox(width: 7),
                 Expanded(
-                  // 中文提示字在 32 高的胶囊里会整体偏低约 3px（中文字面比西文
-                  // 行盒重心低，InputDecoration 又按西文基线排）。这里只把输入
-                  // 框本身提上来，放大镜与清除键仍严格居中。
-                  child: Transform.translate(
-                    offset: const Offset(0, -3),
-                    child: TextField(
+                  child: FieldInput(
                     controller: searchCtrl,
                     focusNode: searchFocus,
                     onChanged: onSearchChanged,
-                    cursorColor: Pal.accent,
-                    style: Tx.dim.copyWith(color: Pal.text),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      border: InputBorder.none,
-                      hintText: '搜索：名字、w>2560、竖、暖、dur>3m、artist:、dup…',
-                      hintStyle: TextStyle(fontSize: 12, color: Pal.text4),
-                    ),
-                  ),
+                    hint: '搜索：名字、w>2560、竖、暖、dur>3m、artist:、dup…',
+                    style: Tx.dim.copyWith(color: Pal.text, fontSize: kFieldFontSize),
                   ),
                 ),
                 if (lib.query.isNotEmpty)
@@ -165,7 +161,10 @@ class Toolbar extends StatelessWidget {
       ),
           if (isLibrary)
             Padding(
-              padding: const EdgeInsets.only(left: 26, top: 6),
+              // 第二行（类型/关注/排序/分组/视图/密度）和标题组、网格左缘、
+              // 侧栏文字走同一条边线：没有回退键时从 gutter 20 起，有回退键
+              // 时整体让出「箭头 24 + 间隙 8」。以前写死 26，两头都对不上。
+              padding: EdgeInsets.only(left: lib.canGoBack ? 32 : 0, top: 6),
               child: Row(children: [
           _TypeMenu(lib: lib, view: lib.view, iconOnly: false),
           const SizedBox(width: 8),

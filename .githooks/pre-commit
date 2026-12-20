@@ -1,13 +1,15 @@
 #!/bin/sh
-# Mediary 提交前门禁（硬关卡）：默认快速档（analyze + 启动 + C8 滚轮/触底加载 + 断言）。
+# Mediary 提交门禁（硬关卡）
 #
-# 全量（Release 重建 + 全部截图场景）在合入 main、发版前手工跑一次：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1
-# 想让这一次提交就跑全量：
+# 默认口径：回归（run_all.ps1 -RequireAll，C8* 子集）+ 压测（stress.ps1 -RequireAll，gate 档）。
+# 两个 runner 都只有 PASS / FAIL：原生崩溃、无证据退出、指标超线、该跑的检查被跳过，
+# 全部拦。没有 "PASS-WITH-FLAKY" 这种放行状态。
+#
+# 想让这一次提交按全量跑（重建 + 全部回归 + 压测 full 档）：
 #   MEDIARY_GATE=full git commit ...
 #
-# 不需要 --no-verify：能过的提交，快速档一定放行；原生崩溃这类环境问题记 FLAKY，不拦。
-# 真要绕也拦得住：post-commit 会记 NO-GATE 并落 .gate-bypass，下一次提交直接被拒。
+# 不要 --no-verify：post-commit 会记 NO-GATE 并落 .gate-bypass，下一次提交直接被拒，
+# 而且必须补跑全量门禁（test/gate.ps1 -ClearBypass）才能销账。
 root=$(git rev-parse --show-toplevel)
 if command -v pwsh >/dev/null 2>&1; then
   PS_BIN=pwsh

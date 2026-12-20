@@ -13,7 +13,19 @@ import 'dart:io';
 /// 真实入口启动，才量得到真实数字。
 bool traceEnabled = _envOn() || _markerOn();
 
+/// 开发期内存探针：当前进程 RSS（MB）。trace 关闭时返回 0，调用方据此跳过日志，
+/// 正式版不会多读一次系统计数器。
+double rssMB() => traceEnabled ? ProcessInfo.currentRss / (1 << 20) : 0.0;
+
 bool _envOn() => Platform.environment['MEDIARY_TRACE'] == '1';
+
+/// 缩略图管线总闸（**只给崩溃定位用**，默认关）。
+///
+/// 崩溃取证文档（`_crash_forensics/dump-analysis-nv-family.md`）里记过一条：
+/// 关掉缩略图生成时 22/22 轮不崩。要在当前代码上复验这个结论，就需要一个
+/// 外部开关把缩略图整条链停掉。`MEDIARY_NOTHUMB=1` 时 `ThumbEngine` 直接返回
+/// 占位图，不解码、不上传。正式版不设这个变量，行为不变。
+bool noThumbDebug = Platform.environment['MEDIARY_NOTHUMB'] == '1';
 
 bool _markerOn() {
   // 找两个位置：exe 同目录（从资源管理器/自动化启动时的真实位置）和当前

@@ -43,8 +43,8 @@ class _ListView extends StatelessWidget {
       builder: (context, _, __) => ListView.builder(
         controller: controller,
         itemExtent: rowH + 2,
-        padding: const EdgeInsets.fromLTRB(
-            Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
+        padding: EdgeInsets.fromLTRB(
+            Insets.xl, Insets.lg, Insets.xl + ScrollGutter.visual, Insets.x6l),
         itemCount: items.length,
         itemBuilder: (context, index) {
           final item = items[index];

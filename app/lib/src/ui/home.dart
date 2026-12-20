@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../library.dart';
 import '../design/tokens.dart';
 import '../models.dart';
+import '../perf/frames.dart' show buildSpan;
 import '../theme.dart';
 import '../thumbs.dart';
 import 'collections.dart' show CoverMosaic;
@@ -31,8 +32,32 @@ class _HomeFeedState extends State<HomeFeed> {
   final Set<String> _collapsed = {};
   final Set<String> _why = {};
 
+  /// 首屏分帧铺开：当前允许铺几个模块。
+  ///
+  /// 一次进来要同时建 6 个模块，每个模块下面是一整条缩略图带，实测进页
+  /// p99 450–513ms（上限 400，`B3-智能首页`），其中 build 56–94ms、下一帧
+  /// 还要接着等 70–145ms——是「一帧把整页建完」的典型样子。
+  /// 模块之间是纵向顺序排列，先铺上面几个、下一帧再补下面的，不会推动已经
+  /// 画出来的内容（补进来的都在下方），用户看到的是「下面陆续到」，不是跳版。
+  static const int _revealStep = 2;
+  int _revealLimit = _revealStep;
+
+  void _revealMore(int total) {
+    if (!mounted || _revealLimit >= total) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _revealLimit >= total) return;
+      final next = _revealLimit + _revealStep;
+      setState(() => _revealLimit = next > total ? total : next);
+      _revealMore(total);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    return buildSpan('home', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final lib = widget.lib;
     final modules = lib.homeModules();
     final hour = DateTime.now().hour;
@@ -74,7 +99,8 @@ class _HomeFeedState extends State<HomeFeed> {
     } else if (modules.isEmpty) {
       children.add(_EmptyHome(lib: lib));
     } else {
-      for (var i = 0; i < modules.length; i++) {
+      final shown = _revealLimit < modules.length ? _revealLimit : modules.length;
+      for (var i = 0; i < shown; i++) {
         final module = modules[i];
         children.add(_ModuleCard(
           key: ValueKey(module.id),
@@ -97,7 +123,10 @@ class _HomeFeedState extends State<HomeFeed> {
         // 一整屏同密度的格子。只在第一块之后插一次，不跟每个模块重复。
         if (i == 0) children.add(_HomeSplit(lib: lib, onOpen: widget.onOpen));
       }
-      children.add(_StatusModule(lib: lib));
+      // 还没铺完就先不建底部状态条：它排在最后，跟着下一帧一起补，
+      // 免得「一帧建整页」又把这一帧撑起来。
+      if (shown >= modules.length) children.add(_StatusModule(lib: lib));
+      _revealMore(modules.length);
     }
 
     return ScrollMemory(
@@ -639,9 +668,10 @@ class _HomeSearchPill extends StatelessWidget {
             height: 26,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
+              // 无描边：这是一颗「可以点」的胶囊，不是一个输入框。
+              // 常态就有 4% 白填充，hover 提到 8%，两级足够了。
               color: hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF),
               borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(color: Pal.line, width: Strokes.hairline),
             ),
             child: Row(
               children: [
@@ -677,9 +707,10 @@ class _HomeViewSwitch extends StatelessWidget {
       height: 26,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
+        // 分段控件本身就是一条「浅槽」，槽和里面的钮靠填充深浅分层；
+        // 再围一条 1px 只会变成「槽外面还有一个盒子」。
         color: const Color(0x0AFFFFFF),
         borderRadius: BorderRadius.circular(Radii.control),
-        border: Border.all(color: Pal.line, width: Strokes.hairline),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -858,13 +889,13 @@ class _TypeChip extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9),
             alignment: Alignment.center,
             decoration: BoxDecoration(
+              // 状态只靠填充表达：选中是一层浅面，未选中是透明的。
+              // 以前两颗胶囊都戴着描边（未选还带一条常态 Pal.line），一排小胶囊
+              // 变成一排线框，鼠标扫过时描边和填充一起变，看着像廉价的高亮。
               color: active
                   ? const Color(0x1FFFFFFF)
                   : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
               borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(
-                  color: active ? const Color(0x26FFFFFF) : Pal.line,
-                  width: Strokes.hairline),
             ),
             child: Text(
               label,
@@ -1277,10 +1308,10 @@ class _CollectionsRow extends StatelessWidget {
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
                     decoration: BoxDecoration(
+                      // 封面卡是「贴在画布上的一块面」：hover 只压深一层遮罩
+                      // （见下面那个 AnimatedOpacity），不再额外描一圈白边。
                       borderRadius: BorderRadius.circular(Radii.card),
-                      border: Border.all(
-                          color: hover ? Pal.accentLine : Colors.transparent),
-                      color: Pal.bg2,
+                      color: hover ? Pal.bg3 : Pal.bg2,
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: Stack(
@@ -1619,9 +1650,11 @@ class _MiniButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          color: const Color(0x1FE8B473),
+          // 0x1FE8B473 是换 zinc 之前那版暖琥珀，一屏中性灰里只有它是黄的；
+          // 同时它又戴着一条 accent 描边，「填充 + 描边」两套状态表达叠在一起。
+          // 收敛成：浅白面 + 无描边。
+          color: Pal.accentSoft,
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: Pal.accentLine),
         ),
         child: Text(label,
             style: const TextStyle(fontSize: 12, color: Pal.accent2)),

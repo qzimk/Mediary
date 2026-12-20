@@ -30,6 +30,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
+# 源码里有中文注释（托盘菜单文案、说明）。MSVC 默认按系统代码页（936）读源文件，
+# 遇到 UTF-8 的中文会报 C4819「该文件包含不能在当前代码页中表示的字符」；本项目
+# 又把警告当错误（/WX），于是这一条会把整个 runner 编挂。
+# 只对 runner 目标加 /utf-8：插件目标同样带 /WX，但它们没有中文注释，没必要一起改。
+target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)

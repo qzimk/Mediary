@@ -78,7 +78,13 @@ class _ShotServerState extends State<ShotServer> {
           if (t.isEmpty) continue;
           traceLog('CMD $t');
           try {
+            final sw = Stopwatch()..start();
             handler(t);
+            // 命令在收下的那一拍是同步执行的：切页 / 切视图这类命令如果在这里
+            // 就花掉几百毫秒，后面无论怎么优化建树都白搭。慢命令逐条记下来。
+            if (sw.elapsedMilliseconds >= 30) {
+              traceLog('CMDSYNC $t ms=${sw.elapsedMilliseconds}');
+            }
           } catch (e) {
             traceLog('CMD fail: $e');
           }
@@ -139,6 +145,22 @@ class _ShotServerState extends State<ShotServer> {
       if (boundary == null) {
         traceLog('SHOT miss: boundary');
         return;
+      }
+      // 先强制跑一帧再取图。
+      //
+      // 窗口被最小化 / 被别的窗口盖住 / 在另一个虚拟桌面时，Windows 这边
+      // 拿不到 vsync，出帧泵会停：`toImage` 仍然能返回一张图，但那是**最后
+      // 画过的那一帧**（实测最小化后换页再截，两次的 PNG 字节数完全相同）。
+      // `scheduleWarmUpFrame` 不走 vsync，直接让框架走完 build/layout/paint，
+      // 层树因此是新的；随后 `toImage` 自己栅格化这一层，拿到的就是
+      // 「命令生效之后」的新帧。
+      final binding = WidgetsBinding.instance;
+      try {
+        binding.ensureVisualUpdate();
+        binding.scheduleWarmUpFrame();
+        await binding.endOfFrame;
+      } catch (e) {
+        traceLog('SHOT warmup fail: $e');
       }
       final ui.Image img = await boundary.toImage(pixelRatio: 1.0);
       final int w = img.width;

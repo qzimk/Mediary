@@ -27,7 +27,7 @@ $log = Join-Path $root '_gate_audit.log'
 
 if ((Test-Path -LiteralPath $bypass) -and -not $ClearBypass) {
   Write-Host "=== 验证失败：存在未销账的绕过记录 .gate-bypass ===" -ForegroundColor Red
-  Write-Host "补验证：powershell -NoProfile -ExecutionPolicy Bypass -File test\verify.ps1 -ClearBypass -Fast" -ForegroundColor Yellow
+  Write-Host "补验证（全量，不能用快档销账）：powershell -NoProfile -ExecutionPolicy Bypass -File test\verify.ps1 -ClearBypass" -ForegroundColor Yellow
   exit 1
 }
 
@@ -36,8 +36,12 @@ if (Get-Command pwsh -ErrorAction SilentlyContinue) { $psExe = 'pwsh' }
 $argsList = @('-NoProfile')
 if ($psExe -eq 'powershell.exe') { $argsList += @('-ExecutionPolicy', 'Bypass') }
 $argsList += @('-File', $gate)
-if ($Fast) { $argsList += '-Fast' }
-if ($ClearBypass) { $argsList += '-ClearBypass' }
+if ($ClearBypass) {
+  # 销账必须全量：快档只覆盖高频路径，不足以证明"绕过的这次提交没问题"。
+  if ($Fast) { Write-Host "补验证按全量执行：忽略 -Fast。" -ForegroundColor Yellow }
+  $argsList += '-ClearBypass'
+}
+elseif ($Fast) { $argsList += '-Fast' }
 
 & $psExe @argsList
 $code = $LASTEXITCODE

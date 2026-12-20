@@ -255,7 +255,9 @@ class _DayHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 22, 2, 12),
+      // 分组头：上 20 / 下 12。和页面 gutter、卡片内边距同一把尺子
+      // （原来是 22 / 12，22 不在任何一档上）。
+      padding: const EdgeInsets.fromLTRB(2, Insets.xl, 2, Insets.md),
       child: Row(
         children: [
           Text(label,

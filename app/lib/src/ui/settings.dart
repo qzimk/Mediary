@@ -487,10 +487,10 @@ class _Switch extends StatelessWidget {
         height: 21,
         padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(
-          color: value ? const Color(0x3DE8B473) : const Color(0x12FFFFFF),
+          // 开 / 关靠轨道深浅 + 圆点位置两件事说清，已经够了；
+          // 原来开态还套一层琥珀底（0x3DE8B473）加一条描边——三套信号说一件事。
+          color: value ? const Color(0x33FFFFFF) : const Color(0x12FFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
-          border:
-              Border.all(color: value ? Pal.accentLine : Colors.transparent),
         ),
         child: Align(
           alignment: value ? Alignment.centerRight : Alignment.centerLeft,
@@ -730,8 +730,6 @@ class _TinyChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: active ? Pal.accentSoft : const Color(0x08FFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
-          border:
-              Border.all(color: active ? Pal.accentLine : Colors.transparent),
         ),
         child: Text(label,
             style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),

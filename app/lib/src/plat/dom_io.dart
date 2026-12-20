@@ -42,6 +42,17 @@ Player? _audioPlayer;
 
 Player get _ap => _audioPlayer ??= Player(configuration: const PlayerConfiguration(title: 'Mediary'));
 
+/// 预热音频内核：第一次建 [Player] 会同步装载 libmpv / 建音频输出，实测把
+/// UI isolate 卡住约 100ms（`hb@..100`，S12 打开音频那一段最大的一帧就是它）。
+///
+/// 放到启动后空闲时做一次，代价从「点开音频的那一刻」挪到「刚启动、画面还在
+/// 铺骨架的时候」。只碰一次：之后所有音频预览都直接用这个已建好的实例。
+void prewarmAudioEngine() {
+  try {
+    _ap;
+  } catch (_) {}
+}
+
 AudioClip? openAudioClip(String url, {double volume = 1}) {
   try {
     final player = _ap;
@@ -138,15 +149,42 @@ void _flush() {
   try {
     final file = File(_prefsFilePath());
     file.parent.createSync(recursive: true);
-    file.writeAsStringSync(jsonEncode(store));
+    // 异步落盘，不在 UI isolate 上同步写。
+    //
+    // 这里原来是一行 `writeAsStringSync(jsonEncode(store))`：整份偏好（含
+    // detailSeen 那个几十 KB 的大字符串）在 UI 线程上编码 + 写盘。平时几毫秒，
+    // 但压测 soak 里每点开一次预览就 markViewed 一次、200ms 后触发一次整份
+    // 重写；磁盘一忙（或杀毒扫文件）就会卡出 100–200ms 的帧，而且它发生在
+    // Timer 里、不在任何 buildSpan 内，账本上完全隐身（S13 的 buildMax=201.6
+    // 就是这么来的，SLOWFRAME 一条都没记到）。
+    // 编码仍是同步的（几十 KB，1–2ms，可接受），写盘改成异步；用 _writing
+    // 串起来，避免两次 flush 交错写出半份文件。
+    final text = jsonEncode(store);
+    _writing = _writing.then((_) async {
+      try {
+        await file.writeAsString(text);
+      } catch (_) {}
+    });
   } catch (_) {}
 }
 
+/// 串行化异步落盘：上一份还没写完就排队，不并发写同一个文件。
+Future<void> _writing = Future<void>.value();
+
 /// 进程退出前把还没落盘的那一次写掉。
+///
+/// 退出路径必须**同步**写完：上面那条异步队列在进程结束时会被直接掐断，
+/// 偏好的最后一次改动就丢了。这里只在退出时付一次同步写盘的钱。
 void flushPrefs() {
   _flushTimer?.cancel();
   _flushTimer = null;
-  _flush();
+  final store = _cache;
+  if (store == null) return;
+  try {
+    final file = File(_prefsFilePath());
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(jsonEncode(store));
+  } catch (_) {}
 }
 
 void copyToClipboard(String text) {

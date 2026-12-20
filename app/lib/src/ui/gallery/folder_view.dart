@@ -159,19 +159,21 @@ class _PrimaryButton extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
           decoration: BoxDecoration(
-            color: hover ? const Color(0x2EE8B473) : const Color(0x1FE8B473),
+            // 主操作用「亮面 + 深色字」表达，这是整套中性色里唯一的重音。
+            // 原来是 0x1FE8B473 的琥珀底，hover 再叠 0x2EE8B473 加一圈白描边：
+            // 一个按钮同时用色相、明度、描边三种手段说「可以点」，反而最廉价。
+            color: hover ? Pal.accent2 : Pal.accent,
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: hover ? Pal.accent : Colors.transparent),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 15, color: Pal.accent2),
+              Icon(icon, size: 15, color: Pal.bg),
               const SizedBox(width: 7),
               Text(label,
-                  style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+                  style: const TextStyle(fontSize: 12, color: Pal.bg)),
             ],
           ),
         ),

@@ -39,6 +39,10 @@ class Win32Window {
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
+  // 自动化姿态下的显示：窗口要参与系统合成（否则出帧泵停、采样为 0），
+  // 但整窗挪到虚拟桌面之外，屏幕上不出现，也绝不激活/抢前台。
+  bool ShowNoActivate();
+
   // Release OS resources associated with window.
   void Destroy();
 

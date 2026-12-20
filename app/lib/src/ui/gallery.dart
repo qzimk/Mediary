@@ -12,7 +12,8 @@ import '../imps/local_service.dart';
 import '../library.dart';
 import '../models.dart';
 import '../perf.dart';
-import '../perf/frames.dart' show BuildProbe;
+import '../perf/frames.dart' show BuildProbe, BuildBeat;
+import '../perf/tasks.dart' show TaskScheduler;
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
@@ -25,6 +26,7 @@ import 'gallery/geometry_engine.dart';
 import 'gallery/time_ticks.dart';
 import 'scroll_memory.dart';
 import 'settings.dart';
+import 'thumb_pace.dart';
 
 part 'gallery/gallery_view.dart';
 part 'gallery/view_spec.dart';

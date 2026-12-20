@@ -132,6 +132,47 @@ class LocalService {
     return result?.status == 200;
   }
 
+  /// 索引**一个盘**。`drive` 为 null 表示全部盘（只在用户明确要求时用）。
+  ///
+  /// 这是重活：调用方必须先拿到用户同意（许可条），不要顺手自动调。
+  static Future<bool> startScan({String? drive}) async {
+    if (!await probe()) return false;
+    final suffix = (drive == null || drive.isEmpty)
+        ? ''
+        : '?d=${Uri.encodeComponent(drive)}';
+    final result = await httpText('$_base/api/scan/start$suffix', method: 'POST');
+    return result?.status == 200;
+  }
+
+  /// 取消正在跑的那一轮索引。服务端不会把已经扫完的目录丢掉。
+  static Future<bool> cancelScan() async {
+    if (!await probe()) return false;
+    final result = await httpText('$_base/api/scan/cancel', method: 'POST');
+    return result?.status == 200;
+  }
+
+  /// 托盘菜单「暂停索引 / 恢复」：只挡下一层目录，不中断正在解码的一批。
+  static Future<bool> setPaused(bool pause) async {
+    if (!await probe()) return false;
+    final result = await httpText(
+        '$_base/api/${pause ? 'pause' : 'resume'}',
+        method: 'POST');
+    return result?.status == 200;
+  }
+
+  /// 盘的状态面：在线 / 已索引多少 / 上次索引时间 / 需不需要整盘增量。
+  static Future<LocalDrives?> fetchDrives() async {
+    if (!await probe()) return null;
+    final body = await _getText('$_base/api/drives',
+        timeout: const Duration(seconds: 8));
+    if (body == null) return null;
+    try {
+      return await Isolate.run(() => LocalDrives.parse(body));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 写完元数据让服务端重探这一个文件，返回更新后的索引条目。
   ///
   /// 走服务端而不是本地猜测：拍摄时间、相机、音频标签这些字段的解析规则只有
@@ -246,6 +287,11 @@ class LocalScanState {
     required this.files,
     required this.dirs,
     required this.current,
+    this.drive = '',
+    this.paused = false,
+    this.cancelled = false,
+    this.kind = '',
+    this.doneDrives = const [],
   });
 
   final bool scanning;
@@ -253,12 +299,22 @@ class LocalScanState {
   final int dirs;
   final String current;
 
+  /// 正在索引哪个盘（大写盘符），空 = 还没开始 / 全部。
+  final String drive;
+  final bool paused;
+  final bool cancelled;
+  final String kind;
+  final List<String> doneDrives;
+
   String get summary {
     if (scanning) {
       final name = current.isEmpty ? '正在遍历磁盘' : current.split('/').last;
-      return '正在扫描 · 已找到 $files 个 · $name';
+      final where = drive.isEmpty ? '' : '$drive 盘 · ';
+      final hold = paused ? '已暂停 · ' : '';
+      return '${hold}正在索引 $where已找到 $files 个 · $name';
     }
-    return '已索引 $files 个文件';
+    if (cancelled) return '已取消 · 已索引 $files 个';
+    return drive.isEmpty ? '已索引 $files 个文件' : '$drive 盘已索引 $files 个文件';
   }
 
   static LocalScanState? parse(String raw) {
@@ -269,6 +325,94 @@ class LocalScanState {
         files: _asInt(map['files']),
         dirs: _asInt(map['dirs']),
         current: (map['current'] as String?) ?? '',
+        drive: (map['drive'] as String?) ?? '',
+        paused: map['paused'] == true,
+        cancelled: map['cancelled'] == true,
+        kind: (map['kind'] as String?) ?? '',
+        doneDrives: ((map['doneDrives'] as List?) ?? const []).cast<String>(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// 一个盘的现状。**「没索引过」和「索引了 0 个」是两件事**：前者要给许可条，
+/// 后者就是空盘。`scannedAt == null` 区分它们。
+class LocalDrive {
+  const LocalDrive({
+    required this.letter,
+    required this.path,
+    required this.online,
+    required this.indexed,
+    this.scannedAt,
+    this.stale = false,
+    this.scanning = false,
+  });
+
+  final String letter;
+  final String path;
+  final bool online;
+  final int indexed;
+  final String? scannedAt;
+
+  /// 服务端的变更通知溢出过：整盘都脏了，需要一次整盘增量（重活，要许可）。
+  final bool stale;
+  final bool scanning;
+
+  bool get neverIndexed => scannedAt == null;
+
+  DateTime? get scannedTime =>
+      scannedAt == null ? null : DateTime.tryParse(scannedAt!);
+
+  static LocalDrive fromMap(Map<String, dynamic> m) => LocalDrive(
+        letter: (m['d'] as String?) ?? '',
+        path: (m['path'] as String?) ?? '',
+        online: m['online'] == true,
+        indexed: _asInt(m['indexed']),
+        scannedAt: m['scannedAt'] as String?,
+        stale: m['stale'] == true,
+        scanning: m['scanning'] == true,
+      );
+}
+
+/// `/api/drives` 的整份回答：每盘状态 + 当前这一轮扫描的进度。
+class LocalDrives {
+  const LocalDrives({
+    required this.drives,
+    required this.scanning,
+    required this.paused,
+    required this.rev,
+    this.scan,
+  });
+
+  final List<LocalDrive> drives;
+  final bool scanning;
+  final bool paused;
+  final int rev;
+  final LocalScanState? scan;
+
+  LocalDrive? byLetter(String letter) {
+    for (final d in drives) {
+      if (d.letter == letter) return d;
+    }
+    return null;
+  }
+
+  static LocalDrives? parse(String raw) {
+    try {
+      final map = _decodeObject(raw);
+      return LocalDrives(
+        drives: [
+          for (final item in (map['drives'] as List? ?? const []))
+            if (item is Map) LocalDrive.fromMap(item.cast<String, dynamic>()),
+        ],
+        scanning: map['scanning'] == true,
+        paused: map['paused'] == true,
+        rev: _asInt(map['rev']),
+        scan: map['scan'] is Map
+            ? LocalScanState.parse(jsonEncode(map['scan']))
+            : null,
       );
     } catch (_) {
       return null;

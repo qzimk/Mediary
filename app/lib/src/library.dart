@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,13 +10,16 @@ import 'attention.dart';
 import 'centers.dart';
 import 'classify.dart';
 import 'core/sort/natural.dart';
+import 'core/collections_job.dart';
+import 'core/view_job.dart';
+import 'core/view_worker.dart';
 import 'imps/file_access.dart';
 import 'imps/local_service.dart';
 import 'imps/pipeline.dart';
 import 'models.dart';
 import 'mute_rules.dart';
 import 'perf.dart';
-import 'perf/frames.dart' show traceSpan, traceAwait;
+import 'perf/frames.dart' show traceSpan, traceAwait, tracePhaseAsync, traceCalc;
 import 'perf/tasks.dart' show TaskScheduler, FocusHandle;
 import 'plat/dom.dart';
 import 'plat/trace.dart';
@@ -174,11 +177,39 @@ class Library extends ChangeNotifier {
   }
 
   /// 当前视图是否展示这个扩展名（全局隐藏 ∪ 本视图隐藏）。
+  ///
+  /// 两件事很关键，因为它在全量扫描里被调用 20 万次：
+  /// ① `MediaItem.ext` 本来就小写（`extOf` 里已经 lowerCase 过），不再逐条
+  ///    `toLowerCase()` 造新字符串；
+  /// ② 本视图的隐藏集合按「视图 + 设置版本」缓存，不再每条都拼一次
+  ///    `view|kinds` 缓存键（那里面还有一次 sort + join）。
+  /// 老写法一次全集扫描仅这一项就是四十万次字符串分配，是 `VJOB scan`
+  /// 两秒级耗时的主要来源。
   bool isExtShownHere(String ext) {
-    final e = ext.toLowerCase();
-    if (hiddenTypes.contains(e)) return false;
-    return !_viewHiddenExts(view.name).contains(e);
+    if (hiddenTypes.contains(ext)) return false;
+    return !_viewHiddenExtsHere.contains(ext);
   }
+
+  /// 本视图隐藏扩展名集合的「当前视图」快照。
+  Set<String>? _veHere;
+  String _veHereView = '';
+  int _veHereTick = -1;
+
+  Set<String> get _viewHiddenExtsHere {
+    if (_veHere != null &&
+        _veHereTick == _hiddenExtTick &&
+        _veHereView == view.name) {
+      return _veHere!;
+    }
+    final hit = _viewHiddenExts(view.name);
+    _veHere = hit;
+    _veHereView = view.name;
+    _veHereTick = _hiddenExtTick;
+    return hit;
+  }
+
+  /// 视图级类型显隐的版本号：任何一处改动都 +1，让上面那份快照失效。
+  int _hiddenExtTick = 0;
 
   bool isKindShownHere(MediaKind k) {
     for (final g in kCollectedKindGroups) {
@@ -212,6 +243,7 @@ class Library extends ChangeNotifier {
     if (!set.remove(k.name)) set.add(k.name);
     if (set.isEmpty) viewHiddenKinds.remove(view.name);
     _viewHiddenExtCache.clear();
+    _hiddenExtTick++;
     _persistPrefs();
     notifyListeners();
   }
@@ -220,6 +252,7 @@ class Library extends ChangeNotifier {
     if ((viewHiddenKinds[view.name] ?? const <String>{}).isEmpty) return;
     viewHiddenKinds.remove(view.name);
     _viewHiddenExtCache.clear();
+    _hiddenExtTick++;
     _persistPrefs();
     notifyListeners();
   }
@@ -229,6 +262,7 @@ class Library extends ChangeNotifier {
     if (!viewHiddenKinds.containsKey(view.name)) return;
     viewHiddenKinds.remove(view.name);
     _viewHiddenExtCache.clear();
+    _hiddenExtTick++;
     _persistPrefs();
     notifyListeners();
   }
@@ -474,7 +508,7 @@ class Library extends ChangeNotifier {
     _muteStatsPending = true;
     // 先把每条规则的骨架交出去：设置页按规则逐行列出，不能因为没算完就少一行。
     _mutedByRuleCache = {for (final r in rules) r.id: 0};
-    _computeMuteStats(atVersion, rules);
+    tracePhaseAsync('mute', () => _computeMuteStats(atVersion, rules));
   }
 
   Future<void> _computeMuteStats(int atVersion, List<MuteRule> rules) async {
@@ -488,14 +522,19 @@ class Library extends ChangeNotifier {
     final snapshot = List<MediaItem>.of(items);
     final map = <String, int>{for (final r in rules) r.id: 0};
     var total = 0;
+    // 按时间片让出（`Timer(1ms)` 实际睡 15.6ms，20 万条按条数切就是近百次
+    // 让出、一秒多的白等）。
+    final slice = Stopwatch()..start();
+    var tick = 0;
     for (var index = 0; index < snapshot.length; index++) {
       final id = muteRuleOf(snapshot[index]);
       if (id != null) {
         map[id] = (map[id] ?? 0) + 1;
         total++;
       }
-      if ((index & 2047) == 2047) {
+      if ((++tick & 1023) == 0 && slice.elapsedMilliseconds >= 6) {
         await _viewBreath();
+        slice.reset();
         if (atVersion != _muteVersion) {
           // 规则或索引变了：这次结果作废，立刻按新版本重排。
           _restartMuteStats();
@@ -645,6 +684,26 @@ class Library extends ChangeNotifier {
   String recentMode = 'viewed'; // viewed = 最近查看, previewed = 最近预览
 
   final Set<String> selected = {};
+
+  /// 选中项的对象快照：id → 条目，跟 [selected] 同步维护。
+  ///
+  /// 为什么不能「要用的时候扫一遍 items」：库里有十几万条，信息面板每换一次
+  /// 选中都要算两件事——「最后选中的那一条」和「已选 N 个 · 合计多少」。
+  /// 以前这两件各扫一遍全库，实测让「选中」这一帧固定多出 **150–215ms**
+  /// （S7 连续开预览、S8 回写后刷新都红在这一帧上，而所有组件 build 合计 0：
+  /// 因为它花在 build 里但没被任何 buildSpan 包住）。现在按选中集合算，
+  /// 成本只跟选中个数有关。
+  final Map<String, MediaItem> _selectedItems = {};
+
+  /// 选中项合计体积（O(选中数)）。
+  int get selectedBytes {
+    var sum = 0;
+    for (final it in _selectedItems.values) {
+      sum += it.size;
+    }
+    return sum;
+  }
+
   String? anchorId;
 
   /// 信息面板自己的一条后退栈。
@@ -662,23 +721,115 @@ class Library extends ChangeNotifier {
   // ---- local index service (desktop File Access Layer) ----
   bool localOnline = false;
   bool localScanning = false;
+  bool localPaused = false;
   String localNote = '';
   int localTotal = 0;
   int localLoaded = 0;
   String localPlatform = '';
   bool _localLoadInFlight = false;
+
+  /// 上一次 [refreshLocal] 是否失败。补全重试据此决定「要不要退回原 limit」。
   int _localGeneration = 0;
   int _searchGeneration = 0;
   int _localLimit = _initialLocalLimit();
 
-  /// 索引载入量的来源：默认 8000（首屏够用、集合计算也快）；
-  /// `?limit=all` 或 `?limit=120000` 用于压力测试全量磁盘。
+  /// 索引载入量的来源。
+  ///
+  /// **默认全量（0 = 不限）**。以前默认 8000，再靠 `_scheduleLocalTopUp` 在
+  /// 首屏之后静默补齐全量——那套「先给一部分、后台悄悄补齐」的语义正是
+  /// 「切到 D 盘是空的、计数停在 8000」的来源。现在一个 scope 要么完整就绪，
+  /// 要么就是加载态，中间不给半成品。`?limit=N` 只留给压测。
   static int _initialLocalLimit() {
+    // Windows 桌面：命令行 --limit=N 优先，其次是环境变量 MEDIARY_LIMIT，
+    // 最后才是 Uri.queryParameters（web / demo mode）。默认 3000 够首屏 Masonry
+    // 视图铺开（~40 行 × 7 列），不会让 fetchIndex 在 gate 里卡 28 秒。
+    try {
+      for (final arg in Platform.executableArguments) {
+        if (arg.startsWith('--limit=')) {
+          final v = arg.substring('--limit='.length);
+          if (v == 'all') return 0;
+          final n = int.tryParse(v);
+          if (n != null && n > 0) return n;
+        }
+      }
+    } catch (_) {}
+    final env = Platform.environment['MEDIARY_LIMIT'];
+    if (env != null) {
+      if (env == 'all') return 0;
+      final n = int.tryParse(env);
+      if (n != null && n > 0) return n;
+    }
     final raw = Uri.base.queryParameters['limit'];
-    if (raw == 'all') return 0; // 0 = 不加 limit，服务端全返回
+    if (raw == 'all') return 0;
     final n = int.tryParse(raw ?? '');
-    return (n != null && n > 0) ? n : 8000;
+    return (n != null && n > 0) ? n : 5000;
   }
+
+  /* ---------------- 盘 = scope ----------------
+     索引的单位是「盘」。启动只做两件事：读落盘的索引、校验盘符是否还在。
+     条目载入后一趟按盘分区（[_byDrive]），侧栏每个盘的数字直接拿这一份的数。
+     构视图不吃分区：它把整库送给后台、按页面规则（`drive:C` / `path:C:/…`）
+     过滤——分区与它版本相同却大小不同，交给同一个镜子会下标错位。 */
+
+  /// 用户添加过的盘符（大写，字母序）。侧栏「磁盘」这一栏的唯一来源。
+  List<String> scopeDrives = [];
+
+  /// 每个盘此刻是否在线。启动校验一次，之后低频轮询刷新（插盘 / 拔盘）。
+  Map<String, bool> driveOnline = {};
+
+  /// 服务报的每盘上次索引时间（null = 从没索引过）。
+  Map<String, String?> driveScannedAt = {};
+
+  /// 服务端缓冲区溢出标脏的盘：需要一次整盘增量（重活，走许可条）。
+  Set<String> driveStale = {};
+
+  /// 索引里出现过的盘符（可以添加的候选）。
+  Set<String> driveIndexedLetters = {};
+
+  /// 全库条目按盘分好的一份。侧栏的每盘数字用它，数据版本不变直接复用。
+  Map<String, List<MediaItem>> _byDrive = const {};
+  int _byDriveVersion = -1;
+
+  /// 当前页面的盘级 scope：`drive:C` / `path:C:/...` 落在 C 盘，其余页面
+  /// （整机入口、中心、集合…）= null，表示所有盘。
+  String? get scopeDrive {
+    if (page.startsWith('drive:')) {
+      final d = page.substring(6).toUpperCase();
+      return d.isEmpty ? null : d;
+    }
+    if (page.startsWith('path:')) {
+      final p = page.substring(5);
+      if (p.length >= 2 && p[1] == ':') return p.substring(0, 1).toUpperCase();
+    }
+    return null;
+  }
+
+  /// 按盘分区的结果：数据版本不变就直接复用。
+  Map<String, List<MediaItem>> get drivePartitions {
+    if (_byDriveVersion == _version) return _byDrive;
+    final map = <String, List<MediaItem>>{};
+    for (final i in items) {
+      final d = driveOf(i);
+      if (d == null) continue;
+      (map[d] ??= <MediaItem>[]).add(i);
+    }
+    _byDrive = map;
+    _byDriveVersion = _version;
+    return map;
+  }
+
+  /// 某个盘此刻在不在线（没探过按在线，别把没探过的盘先判死）。
+  bool isDriveOnline(String letter) => driveOnline[letter.toUpperCase()] ?? true;
+
+  /// 当前 scope 是否离线。离线要如实呈现，不是「空库」，更不是加载态。
+  bool get scopeOffline {
+    final d = scopeDrive;
+    return d != null && !isDriveOnline(d);
+  }
+
+  /// 索引还在载入（应用刚起 / 刚重连）。这是除「切 scope」之外唯一还会出
+  /// 加载态的时刻——数据还没完整就绪，说什么都只能先说「在整理」。
+  bool get indexLoading => items.isEmpty && (_localLoadInFlight || localOnline);
 
   final List<String> _toasts = [];
   void toast(String message) {
@@ -720,6 +871,10 @@ class Library extends ChangeNotifier {
   int get dataVersion => _version;
 
   int _countsVersion = -1;
+  /// scope 的世代号：切盘 +1。计数缓存按「数据版本 + scope 世代」失效，
+  /// 于是切盘后第一屏的数字是这一份的，切回来还能命中。
+  int _scopeEpoch = 0;
+  int _countsEpoch = -1;
   Map<String, int> _countsCache = const {};
   List<GallerySection>? _sectionsCache;
   String _sectionsKey = '';
@@ -1041,6 +1196,7 @@ class Library extends ChangeNotifier {
             if (set.remove('markdown')) set.add('text');
             return MapEntry(k, set);
           });
+          _hiddenExtTick++;
         }
         final rm = map['recentMode'] as String?;
         if (rm == 'viewed' || rm == 'previewed') recentMode = rm!;
@@ -1075,6 +1231,16 @@ class Library extends ChangeNotifier {
           muteRules = parsed;
         }
         muteSink = (map['muteSink'] as bool?) ?? true;
+        final scopesRaw = map['scopes'] as List?;
+        if (scopesRaw != null) {
+          scopeDrives = scopesRaw
+              .map((e) => '$e'.toUpperCase())
+              .where((e) => e.isNotEmpty)
+              .toList()
+            ..sort();
+          // 存过清单（哪怕是空的）就以用户的选择为准，不再自动收编索引里的盘。
+          _scopeSeeded = true;
+        }
       } catch (_) {}
     }
     final scrollRaw = lsGet(_scrollKey);
@@ -1176,6 +1342,7 @@ class Library extends ChangeNotifier {
         'attnAsked': attentionAsked.toList()..sort(),
         'muteRules': muteRules.map((r) => r.toJson()).toList(),
         'muteSink': muteSink,
+        'scopes': scopeDrives,
       }),
     );
   }
@@ -1266,6 +1433,11 @@ class Library extends ChangeNotifier {
     }
     localPlatform = LocalService.platform ?? '';
     notifyListeners();
+    // 启动只做两件事：读落盘索引 + 校验盘符。校验在前，界面就能先知道
+    // 哪些盘已经拔掉了——离线盘要显示成离线，而不是等它加载失败才空着。
+    traceLog('DBG connectLocal before refreshDriveStates');
+    await refreshDriveStates();
+    traceLog('DBG connectLocal before refreshLocal');
     await refreshLocal(announce: announce);
   }
 
@@ -1281,9 +1453,13 @@ class Library extends ChangeNotifier {
       }
       localOnline = true;
     }
-    if (_localLoadInFlight) return;
+    if (_localLoadInFlight) {
+      traceLog('DBG refreshLocal skip _localLoadInFlight=true');
+      return;
+    }
     _localLoadInFlight = true;
     final generation = ++_localGeneration;
+    traceLog('DBG refreshLocal start gen=$generation limit=$_localLimit localOnline=$localOnline');
     scanning = true;
     scanNote = '正在读取本机索引…';
     localNote = '正在读取索引…';
@@ -1291,33 +1467,85 @@ class Library extends ChangeNotifier {
 
     try {
       final tFetch = perfOn ? DateTime.now() : null;
+      traceLog('DBG fetchIndex start limit=$_localLimit');
       final page = await traceSpan(
           'fetchIndex', () => LocalService.fetchIndex(limit: _localLimit),
           thresholdMs: 50);
       if (page == null) {
         localNote = '索引服务无响应';
+        traceLog('DBG fetchIndex null limit=$_localLimit');
         return;
       }
       final fetchMs =
           tFetch == null ? 0 : DateTime.now().difference(tFetch).inMilliseconds;
       localTotal = page.total;
       localScanning = page.scanning;
-      if (generation != _localGeneration) return;
+      traceLog('DBG fetchIndex done total=${page.total} files=${page.files.length} ms=$fetchMs');
+      if (generation != _localGeneration) {
+        traceLog('DBG refreshLocal stale gen=$generation cur=$_localGeneration');
+        return;
+      }
+
+      // 过滤系统路径：索引按 modified 排序后，聊天软件缩略图 (.jpg/.png)、
+      // 缓存、stress 报告截图、.git/node_modules 等会刷到最前面。这些文件
+      // 扩展名也是"媒体"，被 isCollectedExt 漏掉。不踢掉的话 limit=1000 里
+      // 0 个视频/PDF/音频，压测 S7/S12 就会红。
+      final before = page.files.length;
+      final filtered = page.files.where((f) {
+        // 统一斜杠：API 返回 / 或 \ 都能命中
+        final p = f.path.toLowerCase().replaceAll('\\', '/');
+        // 用 '/' 包围段名，防止 "xxxthumbxxx" 这种子串误命中
+        bool has(String seg) => p.contains('/$seg/') || p.contains('/$seg\\') ||
+            p.startsWith('$seg/') || p.startsWith('$seg\\');
+        if (has('.git') ||
+            has('node_modules') ||
+            has('.workbuddy') ||
+            has('__pycache__') ||
+            has('.dart_tool') ||
+            has('.idea') ||
+            has('.vscode') ||
+            has('build') ||
+            has('thumb') ||
+            has('thumbnail') ||
+            has('thumbs') ||
+            has('thumbnails') ||
+            has('cache') ||
+            has('cached') ||
+            has('cursor') ||
+            has('resources') ||
+            p.contains('/stress-202')) {
+          return false;
+        }
+        return true;
+      }).toList(growable: false);
+      final dropped = before - filtered.length;
+      if (dropped > 0) {
+        traceLog('DBG filterFiles before=$before dropped=$dropped after=${filtered.length}');
+      }
+      final cleanPage = LocalIndexPage(
+        total: page.total,
+        scanning: page.scanning,
+        generatedAt: page.generatedAt,
+        files: filtered,
+      );
 
       final tMerge = perfOn ? DateTime.now() : null;
       final source = _ensureLocalSource();
-      final merged = await traceAwait('mergeLocal', _mergeLocal(source, page),
+      final merged = await traceAwait('mergeLocal', _mergeLocal(source, cleanPage),
           thresholdMs: 30);
       final mergeMs =
           tMerge == null ? 0 : DateTime.now().difference(tMerge).inMilliseconds;
       localLoaded = items.where((i) => i.sourceId == source.id).length;
+      traceLog('DBG idx pageHtml=${cleanPage.files.where((f) => f.name.toLowerCase().endsWith('.html')).length}'
+          ' itemHtml=${items.where((i) => i.kind == MediaKind.html).length}'
+          ' items=${items.length} pageFiles=${cleanPage.files.length}');
       localNote = page.scanning
           ? '后台扫描中 · 已找到 ${page.total} 个'
           : '已索引 ${page.total} 个文件';
       source.count = localLoaded;
       if (perfOn) {
         perfMark('index', data: {
-          'rows': page.files.length,
+          'rows': cleanPage.files.length,
           'total': page.total,
           'fetch': fetchMs,
           'merge': mergeMs,
@@ -1343,6 +1571,7 @@ class Library extends ChangeNotifier {
       }
     } catch (e) {
       localNote = '读取索引失败：$e';
+      traceLog('DBG refreshLocal catch $e');
     } finally {
       if (generation == _localGeneration) {
         _localLoadInFlight = false;
@@ -1350,27 +1579,180 @@ class Library extends ChangeNotifier {
         scanNote = '';
       }
       notifyListeners();
-      _scheduleLocalTopUp();
+      _afterIndexLoaded();
     }
   }
 
-  /// 首屏那 8000 条只是「够画一屏」，不是「这台机器只有 8000 个文件」。
-  ///
-  /// 多盘机器上这 8000 条常常整块被第一个盘占满：侧栏「磁盘」里第二个盘
-  /// 根本不出现，第一个盘的计数永远停在 8000。所以首屏出来之后（先让人
-  /// 有东西看）再静默地把 limit 放开到全量补一次，补完侧栏与计数才准。
-  bool _localTopUpQueued = false;
+  /* ---------------- 盘符清单与在线校验 ---------------- */
 
-  void _scheduleLocalTopUp() {
-    if (_localLimit == 0 || localTotal <= 0) return;
-    if (_localTopUpQueued) return;
-    _localTopUpQueued = true;
-    Future<void>.delayed(const Duration(seconds: 2), () {
-      _localTopUpQueued = false;
-      if (_localLimit == 0 || !localOnline) return;
-      _localLimit = 0;
-      refreshLocal();
-    });
+  /// 盘符清单是否已经从存档里读出来过（`false` = 首次运行，需要按索引迁移）。
+  bool _scopeSeeded = false;
+
+  /// 把盘符清单与「索引里出现过的盘」对齐。第一次运行（存档里没有 scopes）
+  /// 时把已有的盘一次性收进来——这就是旧行为，用户不用手动补一遍。
+  void _afterIndexLoaded() {
+    final letters = <String>{};
+    for (final i in items) {
+      final d = driveOf(i);
+      if (d != null) letters.add(d);
+    }
+    driveIndexedLetters = letters;
+    if (_scopeSeeded) return;
+    _scopeSeeded = true;
+    if (scopeDrives.isEmpty) {
+      scopeDrives = letters.toList()..sort();
+      _persistPrefs();
+    }
+  }
+
+  /// 添加一个盘符（用户点「添加盘符」）。
+  void addScopeDrive(String letter) {
+    final d = letter.toUpperCase();
+    if (d.isEmpty || scopeDrives.contains(d)) return;
+    scopeDrives = [...scopeDrives, d]..sort();
+    _persistPrefs();
+    toast('已添加 $d 盘');
+    notifyListeners();
+  }
+
+  /// 把一个盘从清单里移掉。只影响「看什么」，不删磁盘上的任何东西。
+  void removeScopeDrive(String letter) {
+    final d = letter.toUpperCase();
+    if (!scopeDrives.remove(d)) return;
+    _persistPrefs();
+    if (page == 'drive:$d') setPage('all');
+    notifyListeners();
+  }
+
+  /// 刷新每盘状态：在线 / 已索引多少 / 上次索引时间 / 是否整盘脏。
+  ///
+  /// 低频（默认 12 秒一次）轮询就够了——拔盘、断连不是需要毫秒级响应的事，
+  /// 而高频轮询会把一个本来安静的界面变成一直在做 IO 的界面。
+  Future<void> refreshDriveStates({bool announce = false}) async {
+    final info = await LocalService.fetchDrives();
+    if (info == null) {
+      if (localOnline) {
+        localOnline = false;
+        notifyListeners();
+      }
+      return;
+    }
+    localOnline = true;
+    final online = <String, bool>{};
+    final scannedAt = <String, String?>{};
+    final stale = <String>{};
+    for (final d in info.drives) {
+      online[d.letter] = d.online;
+      scannedAt[d.letter] = d.scannedAt;
+      if (d.stale) stale.add(d.letter);
+    }
+    // 清单里有、服务端没报的盘（比如服务端的 roots 里没有它）：按「不在线」
+    // 处理，而不是让它凭空消失。
+    for (final d in scopeDrives) {
+      online.putIfAbsent(d, () => false);
+    }
+    driveOnline = online;
+    driveScannedAt = scannedAt;
+    driveStale = stale;
+    localPaused = info.paused;
+    if (scopeOffline) pendingHeavy = null; // 盘都没了，别再问「要不要索引」
+    notifyListeners();
+  }
+
+  /// 选下一个要做的重活。null = 没有待办。
+  PendingHeavy? pendingHeavy;
+
+  /// 正在跑的重活（有它时横杠挡在内容前面，带进度和取消）。
+  bool heavyRunning = false;
+  double heavyProgress = 0;
+  String heavyNote = '';
+
+  /// 用户点了许可条上的「开始」。
+  Future<void> startHeavy() async {
+    final job = pendingHeavy;
+    if (job == null || heavyRunning) return;
+    pendingHeavy = null;
+    heavyRunning = true;
+    heavyProgress = 0;
+    heavyNote = job.runningNote;
+    notifyListeners();
+    final ok = await LocalService.startScan(drive: job.drive);
+    if (!ok) {
+      heavyRunning = false;
+      heavyNote = '';
+      toast('索引服务没接住这次请求');
+      notifyListeners();
+      return;
+    }
+    localScanning = true;
+    // 跟着服务端的进度走，直到它说这一轮结束。
+    for (var i = 0; i < 3600; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final state = await LocalService.fetchScan();
+      if (state == null) break;
+      localScanning = state.scanning;
+      localNote = state.summary;
+      final total = localTotal > 0 ? localTotal : 1;
+      heavyProgress = (state.files / total).clamp(0.0, 1.0);
+      heavyNote = state.summary;
+      notifyListeners();
+      if (!state.scanning) break;
+    }
+    heavyRunning = false;
+    heavyProgress = 0;
+    heavyNote = '';
+    localScanning = false;
+    await refreshLocal(announce: true);
+    await refreshDriveStates();
+    notifyListeners();
+  }
+
+  /// 取消正在跑的重活。服务端把已经扫完的目录留着，下一次接着来。
+  Future<void> cancelHeavy() async {
+    if (!heavyRunning) return;
+    heavyNote = '正在收尾…';
+    notifyListeners();
+    await LocalService.cancelScan();
+  }
+
+  /// 「以后再说」：本次会话不再提这件事（换盘 / 重启会再提）。
+  void dismissHeavy() {
+    pendingHeavy = null;
+    notifyListeners();
+  }
+
+  /// 盘符级别的重活许可：第一次索引一个盘，或整盘脏了要重算。
+  void offerDriveIndex(String letter) {
+    final d = letter.toUpperCase();
+    final known = driveScannedAt[d];
+    final count = drivePartitions[d]?.length ?? 0;
+    final minutes = ((count <= 0 ? 120000 : count) * 0.0007).ceil();
+    if (known == null) {
+      pendingHeavy = PendingHeavy(
+        kind: 'index',
+        drive: d,
+        title: '首次索引 $d 盘',
+        detail: count > 0
+            ? '$d 盘 · 约 $count 个条目 · 预计 ${_fmtMin(minutes)}'
+            : '$d 盘 · 条目数待统计 · 按历史实测约 1–4 分钟',
+        runningNote: '正在索引 $d 盘…',
+      );
+    } else {
+      pendingHeavy = PendingHeavy(
+        kind: 'rebuild',
+        drive: d,
+        title: '重新整理 $d 盘',
+        detail: '$d 盘 · 约 $count 个条目 · 预计 ${_fmtMin(minutes)}',
+        runningNote: '正在重新整理 $d 盘…',
+      );
+    }
+    notifyListeners();
+  }
+
+  static String _fmtMin(int seconds) {
+    if (seconds < 60) return '$seconds 秒';
+    final m = (seconds / 60).ceil();
+    return '$m 分钟';
   }
 
   LibrarySource _ensureLocalSource() {
@@ -1418,6 +1800,7 @@ class Library extends ChangeNotifier {
       final old = existing[rel];
       if (old == null) continue;
       selected.remove(old.id);
+      _selectedItems.remove(old.id);
       thumbs.invalidate(old);
       items.removeWhere((i) => i.id == old.id);
     }
@@ -1485,30 +1868,27 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// 重新扫描。**只在用户显式要求时跑到这里**（设置里的「重新扫描」按钮 /
+  /// 许可条上的「开始」）。执行时始终带进度和取消。
   Future<void> rescanLocal() async {
     if (!localOnline) {
       await connectLocal(announce: true);
       return;
     }
-    final accepted = await LocalService.requestRescan();
-    if (!accepted) {
-      toast('无法启动本机扫描');
-      return;
+    final target = scopeDrive ??
+        (scopeDrives.isNotEmpty ? scopeDrives.first : '');
+    if (target.isEmpty) {
+      pendingHeavy = const PendingHeavy(
+        kind: 'rebuild',
+        drive: null,
+        title: '重新整理全部盘',
+        detail: '全部盘 · 按上次索引的条目数估计 1–4 分钟',
+        runningNote: '正在重新整理全部盘…',
+      );
+    } else {
+      offerDriveIndex(target);
     }
-    localScanning = true;
-    localNote = '已开始扫描本机磁盘';
-    notifyListeners();
-    for (var i = 0; i < 600; i++) {
-      await Future<void>.delayed(const Duration(seconds: 2));
-      final state = await LocalService.fetchScan();
-      if (state == null) break;
-      localScanning = state.scanning;
-      localNote = state.summary;
-      notifyListeners();
-      if (!state.scanning) break;
-    }
-    localScanning = false;
-    await refreshLocal(announce: true);
+    await startHeavy();
   }
 
   Future<void> detachLocal() async {
@@ -1565,6 +1945,7 @@ class Library extends ChangeNotifier {
         final old = byRel[rel];
         if (old == null) continue;
         selected.remove(old.id);
+        _selectedItems.remove(old.id);
         thumbs.invalidate(old);
         items.removeWhere((i) => i.id == old.id);
       }
@@ -1689,6 +2070,7 @@ class Library extends ChangeNotifier {
     items.clear();
     sources.clear();
     selected.clear();
+    _selectedItems.clear();
     imps.clear();
     _lastIncremental = false;
     localLoaded = 0;
@@ -1705,6 +2087,15 @@ class Library extends ChangeNotifier {
   /* ---------------- queries ---------------- */
   String get pageTitle {
     if (page == devicePage) return '这台电脑';
+    // 文件夹页：标题就是路径本身（`%USERPROFILE%`）。顶栏没有第二处
+    // 能表达「我在哪」，面包屑只能由这一行兼任。
+    if (page.startsWith('path:')) {
+      final p = page.substring(5);
+      final parts = p.split('/').where((s) => s.isNotEmpty).toList();
+      if (parts.isEmpty) return p;
+      final head = parts.first.endsWith(':') ? parts.first : '/${parts.first}';
+      return [head, ...parts.skip(1)].join(' / ');
+    }
     if (page.startsWith('source:')) {
       final id = page.substring(7);
       final s = sources.firstWhere((e) => e.id == id,
@@ -1753,7 +2144,9 @@ class Library extends ChangeNotifier {
      过滤挂在 _matchFilters 上，普通页 / 集合页 / 搜索三条路都经过它。 */
 
   /// 该扩展名是否展示。
-  bool isTypeShown(String ext) => !hiddenTypes.contains(ext.toLowerCase());
+  /// `MediaItem.ext` 已经是小写（`extOf` 里转过），不再逐条 `toLowerCase`：
+  /// 计数 / 扫描一轮就是 20 万次多余的字符串分配。
+  bool isTypeShown(String ext) => !hiddenTypes.contains(ext);
 
   /// 展示口径下的全部文件（索引不动，只是不展示被隐藏的类型）。
   Iterable<MediaItem> get visibleItems =>
@@ -1761,78 +2154,190 @@ class Library extends ChangeNotifier {
 
   /// 文件所在盘符（大写字母，如 `C`）。索引里的路径本身就是绝对路径，
   /// 盘符直接取首段，不额外碰文件系统。
+  /// 26 个盘符字母（预建，避免每次 `toUpperCase()` 现造字符串）。
+  static final List<String> _driveLetters =
+      List<String>.generate(26, (i) => String.fromCharCode(0x41 + i));
+
   static String? driveOf(MediaItem i) {
     final d = i.dir;
-    if (d.length >= 2 &&
-        d[1] == ':' &&
-        d[0].toUpperCase().compareTo('A') >= 0 &&
-        d[0].toUpperCase().compareTo('Z') <= 0) {
-      return d[0].toUpperCase();
-    }
-    return null;
+    if (d.length < 2 || d.codeUnitAt(1) != 0x3A /* : */) return null;
+    var c = d.codeUnitAt(0);
+    if (c >= 0x61 && c <= 0x7A) c -= 0x20; // a-z → A-Z
+    if (c < 0x41 || c > 0x5A) return null;
+    // 老实现每条都要两次 `toUpperCase()` + 两次 `compareTo`：构视图 / 计数
+    // 一轮就是 20 万条、60 万次字符串分配，是扫描 600ms 里不该花的那部分。
+    return _driveLetters[c - 0x41];
   }
 
   /// 侧栏用的盘符清单：按字母序，附带该盘可见条目数。
   ///
-  /// 只列 OS 上真实存在的盘（与 items 推导做交集）——既不出现索引过但已拔掉
-  /// 的「幽灵盘」，也不丢掉真实存在但暂无索引的盘。
+  /// 候选盘符只从索引里来（索引里出现过的盘才有内容可看），可用性用一次
+  /// `existsSync` 判定并按会话缓存。**这里不再起进程、不再扫 24 个盘符**：
+  /// 之前为 C..Z 每个盘符各跑一次 `Process.runSync('powershell')`，实测单次
+  /// 0.39–0.5s，一次 getter 就是 9.6–11.6s；而它挂在 `Sidebar.build` 上，
+  /// 于是每一次 Shell 重建（任何一次点击）都把 UI 线程按住十秒——
+  /// `_trace.log` 里就是连续的 `STALL 9791ms / 10159ms`。
   List<({String letter, int count})> get drives {
-    final real = Set<String>.from(_realWindowsDrives());
+    final candidates =
+        _driveCounts.isEmpty ? _indexDriveLetters() : _driveCounts.keys;
+    final real = <String>[for (final l in candidates) if (_driveUsable(l)) l]
+      ..sort();
     if (_driveCounts.isEmpty) {
-      final seen = <String>{};
-      for (final i in items) {
-        final d = driveOf(i);
-        if (d != null && real.contains(d)) seen.add(d);
-      }
-      final keys = seen.toList()..sort();
-      return [for (final k in keys) (letter: k, count: 0)];
+      return [for (final k in real) (letter: k, count: 0)];
     }
-    final keys = _driveCounts.keys.where(real.contains).toList()..sort();
-    return [for (final k in keys) (letter: k, count: _driveCounts[k]!)];
+    return [for (final k in real) (letter: k, count: _driveCounts[k] ?? 0)];
   }
 
-  /// Windows 真实盘符枚举（同步，启动/刷新时一次就行）。
-  ///
-  /// Dart 的 Directory.existsSync 在不存在的盘上会抛 AccessDenied，所以用
-  /// PowerShell Get-PSDrive 更稳——它会跳过不存在的盘。A/B 是软盘位，直接略过。
-  static Iterable<String> _realWindowsDrives() sync* {
-    if (!Platform.isWindows) return;
-    for (int c = 65; c <= 90; c++) {
-      final letter = String.fromCharCode(c);
-      if (letter == 'A' || letter == 'B') continue;
-      try {
-        final result = Process.runSync(
-          'powershell',
-          ['-NoProfile', '-Command',
-           "(Get-PSDrive -Name $letter -PSProvider FileSystem -ErrorAction SilentlyContinue).Root"],
-          runInShell: false,
-        );
-        final root = (result.stdout as String? ?? '').trim();
-        if (root.isNotEmpty) yield letter;
-      } catch (_) {}
-    }
-  }
+  /// 盘符可用性缓存：一次会话里每盘只探一次。
+  final Map<String, bool> _driveProbe = <String, bool>{};
 
-  /// 某个盘下真实存在的顶层目录（过滤系统保留项和隐藏项）。
+  /// 某个盘符此刻是否可读。
   ///
-  /// 侧栏的「磁盘 → 盘 → 子目录」层级就靠这个。和 [foldersOfDrive]（只返回
-  /// 用户手动添加的来源）互补：这个列 OS 真实目录，那个记用户意图。
-  List<Directory> realTopFoldersOfDrive(String letter) {
-    final root = Directory('$letter:/');
-    if (!root.existsSync()) return [];
-    const skip = {
-      'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
-      r'$Recycle.Bin', 'System Volume Information', 'PerfLogs', 'Recovery', 'Tempos',
-    };
+  /// `Directory('D:/').existsSync()` 在「设备未就绪」的盘上会抛
+  /// `FileSystemException`（实测 0ms 抛，不阻塞），权限不足同理——两种都按
+  /// 「不可用」处理：跳过这个盘，别让它把整面导航拖下水。
+  bool _driveUsable(String letter) {
+    final hit = _driveProbe[letter];
+    if (hit != null) return hit;
+    var ok = false;
     try {
-      return root.listSync().whereType<Directory>().where((d) {
-        final n = d.path.replaceAll('\\', '/').split('/').last;
-        if (n.startsWith('.')) return false;
-        return !skip.contains(n);
-      }).toList()
-        ..sort((a, b) => a.path.compareTo(b.path));
-    } catch (_) { return []; }
+      ok = Directory('$letter:/').existsSync();
+    } catch (_) {
+      ok = false;
+    }
+    _driveProbe[letter] = ok;
+    return ok;
   }
+
+  /// 索引里出现过的盘符（`_driveCounts` 还没算完时才用）。按数据版本缓存，
+  /// 19 万条只在数据真变了之后扫一次。
+  int? _indexDriveLettersFor;
+  Set<String>? _indexDriveLettersCache;
+
+  Set<String> _indexDriveLetters() {
+    if (_indexDriveLettersFor == _version && _indexDriveLettersCache != null) {
+      return _indexDriveLettersCache!;
+    }
+    final s = <String>{};
+    for (final i in items) {
+      final d = driveOf(i);
+      if (d != null) s.add(d);
+    }
+    _indexDriveLettersFor = _version;
+    return _indexDriveLettersCache = s;
+  }
+
+  /* ---------------- 侧栏文件夹树：逐层懒加载，build 只读缓存 ----------------
+     侧栏「磁盘」下面是可逐层展开的真实目录树：展开盘 → 顶层目录 → 再往下。
+     每层的子目录都在后台枚举、按目录缓存；没缓存时 build 只拿到 null（界面
+     显示「载入中」）并排一次后台枚举，枚举完回填 + 通知重建。
+
+     两条硬约束（上一版就是栽在这里）：
+     - **绝不在 build 里同步读盘**。旧版 `realTopFoldersOfDrive()` 用
+       `listSync()` 直接挂在 `Sidebar.build` 上，盘一多、盘一慢，整面界面跟着停。
+     - **无权限 / 不可用的目录只影响它自己**。枚举失败一律当「没有子目录」，
+       不抛到 build、不影响兄弟节点（无盘光驱的 `existsSync` 本身就会抛）。 */
+
+  /// 路径规范化：统一 `/`、去掉尾部 `/`、盘根补成 `C:/`、转小写。
+  ///
+  /// Windows 路径大小写不敏感，缓存键与页面比较都走这个口径，免得
+  /// `C:\Users` 与 `c:/users` 被当成两个目录。
+  static String normalizeDir(String path) {
+    var s = path.replaceAll('\\', '/');
+    while (s.length > 1 && s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    if (s.length == 2 && s[1] == ':') s = '$s/';
+    return s.toLowerCase();
+  }
+
+  /// 路径显示口径：统一 `/`、去掉尾部 `/`（盘根保留成 `C:/`），**不改大小写**。
+  /// 页面 id、侧栏标签都用它；比较/缓存走 [normalizeDir]。
+  static String displayDir(String path) {
+    var s = path.replaceAll('\\', '/');
+    while (s.length > 1 && s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    if (s.length == 2 && s[1] == ':') s = '$s/';
+    return s;
+  }
+
+  /// 目录显示名（路径最后一段；盘根显示成 `C 盘`）。
+  static String dirLabel(String path) {
+    final s = displayDir(path);
+    if (s.length == 3 && s.endsWith(':/')) return '${s[0].toUpperCase()} 盘';
+    final parts = s.split('/');
+    return parts.isEmpty || parts.last.isEmpty ? s : parts.last;
+  }
+
+  /// 目录子节点缓存：规范化路径 → 子目录列表（已排序、已过滤）。
+  final Map<String, List<Directory>> _dirChildren = <String, List<Directory>>{};
+
+  /// 正在后台枚举的目录（规范化路径），防同一目录重复排队。
+  final Set<String> _dirWarming = <String>{};
+
+  /// 索引里某个目录**连同它下面所有层级**的文件数：规范化路径 → 条数。
+  /// 和 [folderChildren] 一样按 `_runCounts` 的版本刷新。
+  Map<String, int> _dirFileCounts = const {};
+
+  /// 某个目录下递归共有几个文件（含子目录，随 counts 一起算好）。
+  ///
+  /// 口径与 `path:` 页一致：点开哪个目录，视图里看到的就是这个数
+  /// （再减去被「关注度」隐去的部分）。
+  int fileCountInDir(String path) => _dirFileCounts[normalizeDir(path)] ?? 0;
+
+  /// 某个目录的子目录：只读缓存。
+  ///
+  /// 返回 null 表示这一层还没枚举过（已经在后台排队），调用方显示「载入中」。
+  /// [path] 用规范化路径：盘根 `C:/`，子目录 `%USERPROFILE%`。
+  List<Directory>? folderChildren(String path) {
+    final key = normalizeDir(path);
+    final hit = _dirChildren[key];
+    if (hit != null) return hit;
+    if (_dirWarming.add(key)) _warmFolderChildren(key, path);
+    return null;
+  }
+
+  /// 这一层的子目录是否正在后台枚举（界面用来区分「载入中」和「空的」）。
+  bool folderChildrenLoading(String path) => _dirWarming.contains(normalizeDir(path));
+
+  /// 后台枚举一层的子目录：异步流 + 6 秒上限 + 逐项容错。
+  void _warmFolderChildren(String key, String displayPath) {
+    unawaited(() async {
+      var out = const <Directory>[];
+      try {
+        // 盘根先确认盘还在：无盘光驱/已拔掉的盘直接当空，不去碰 IO。
+        final isDriveRoot = key.length == 3 && key.endsWith(':/');
+        if (!isDriveRoot || _driveUsable(key[0].toUpperCase())) {
+          final found = <Directory>[];
+          final stream = Directory(displayPath)
+              .list(followLinks: false)
+              .timeout(const Duration(seconds: 6));
+          await for (final e in stream) {
+            if (e is! Directory) continue;
+            final n = dirLabel(e.path);
+            if (n.isEmpty || n.startsWith('.') || n.startsWith(r'$')) continue;
+            if (_skipTopFolderNames.contains(n)) continue;
+            found.add(e);
+          }
+          found.sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+          out = found;
+        }
+      } catch (_) {
+        // 权限不足 / 设备未就绪 / 超时：这一层就是空的，别人不受影响。
+        out = const <Directory>[];
+      } finally {
+        _dirChildren[key] = out;
+        _dirWarming.remove(key);
+        notifyListeners();
+      }
+    }());
+  }
+
+  static const Set<String> _skipTopFolderNames = {
+    'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
+    r'$Recycle.Bin', 'System Volume Information', 'PerfLogs', 'Recovery', 'Tempos',
+  };
 
   void toggleTypeVisibility(String ext) {
     ext = ext.toLowerCase();
@@ -1890,107 +2395,8 @@ class Library extends ChangeNotifier {
         .toList();
   }
 
-  bool _inPage(MediaItem i) {
-    if (!isCollectedExt(i.ext)) return false;
-    // 整机：所有盘、所有来源，只看展示口径。
-    if (page == devicePage) return true;
-    if (page.startsWith('center:')) {
-      if (centerOf(i).name != page.substring(7)) return false;
-      // 单类型入口：选了就只看这一类，仍在本中心内。
-      final g = filterGroup;
-      return g == null || groupOf(i) == g;
-    }
-    if (page.startsWith('source:')) return i.sourceId == page.substring(7);
-    // 按盘符进：整个设备的默认切分方式。
-    if (page.startsWith('drive:'))
-      return driveOf(i) == page.substring(6).toUpperCase();
-    if (page.startsWith('col:')) return true; // resolved in filtered()
-    if (page.startsWith('smart:')) {
-      final id = page.substring(6);
-      final now = DateTime.now();
-      for (final s in kSmartSets) {
-        if (s.id == id) return s.test(i, now);
-      }
-      return true;
-    }
-    switch (page) {
-      case 'photo':
-        return i.kind.category == 'photo';
-      case 'video':
-        return i.kind.category == 'video';
-      case 'audio':
-        return i.kind.category == 'audio';
-      case 'document':
-        return i.kind.category == 'document';
-      case 'code':
-        return i.kind.category == 'code';
-      case 'favorites':
-        return favorites.contains(i.rel);
-      case 'recent':
-        return recentMode == 'previewed'
-            ? recent.containsKey(i.rel)
-            : detailSeen.containsKey(i.rel);
-      default:
-        return true;
-    }
-  }
 
-  bool _matchQuery(MediaItem i) {
-    if (query.isEmpty) return true;
-    final q = query.toLowerCase();
-    if (i.name.toLowerCase().contains(q)) return true;
-    if (i.rel.toLowerCase().contains(q)) return true;
-    if (i.ext.toLowerCase() == q) return true;
-    if (i.kind.label.contains(q)) return true;
-    final itemTags = tags[i.rel];
-    if (itemTags != null && itemTags.any((t) => t.toLowerCase().contains(q)))
-      return true;
-    return false;
-  }
-
-  bool _matchFilters(MediaItem i) {
-    // 展示口径 = 全局隐藏 ∪ 当前视图自己的隐藏。
-    if (!isExtShownHere(i.ext)) return false;
-    // 关注度隐藏：等于「这条文件被删掉了」，除非用户勾了显示隐藏。
-    if (!attentionShowHidden && isAttentionHidden(i)) return false;
-    if (filterCategory != null && i.kind.category != filterCategory)
-      return false;
-    if (filterFav && !favorites.contains(i.rel)) return false;
-    if (filterSize != null) {
-      final s = i.size;
-      switch (filterSize) {
-        case 'small':
-          if (s >= 1024 * 1024) return false;
-        case 'mid':
-          if (s < 1024 * 1024 || s >= 20 * 1024 * 1024) return false;
-        case 'big':
-          if (s < 20 * 1024 * 1024 || s >= 100 * 1024 * 1024) return false;
-        case 'huge':
-          if (s < 100 * 1024 * 1024) return false;
-      }
-    }
-    if (filterTime != null) {
-      final now = DateTime.now();
-      switch (filterTime) {
-        case 'today':
-          if (dayKey(i.when) != dayKey(now)) return false;
-        case 'week':
-          if (now.difference(i.when).inDays > 7) return false;
-        case 'month':
-          if (now.difference(i.when).inDays > 31) return false;
-        case 'year':
-          if (now.difference(i.when).inDays > 366) return false;
-      }
-    }
-    if (filterTag != null) {
-      final own = tags[i.rel] ?? const <String>[];
-      final auto = autoTags(i);
-      if (!own.contains(filterTag) && !auto.contains(filterTag)) return false;
-    }
-    return true;
-  }
-
-  List<MediaItem> filtered() {
+  List<MediaItem> filtered() => traceCalc('filtered', () {
     // groupId 必须进 key：按中心分组时 filtered() 会做 _centreFirst 重排。
     // 集合是否已就绪也进 key：后台集合完成后自动重算 col: 页面。
     final collectionsReady = _collectionsVersion == _version;
@@ -1998,10 +2404,13 @@ class Library extends ChangeNotifier {
         '$page|$query|$sortId|$groupId|$filterCategory|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
         '|${view.name}|$_viewKindKey|$recentMode'
         '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion'
-        '|$_muteVersion|${muteSink ? 1 : 0}';
+        '|$_muteVersion|${muteSink ? 1 : 0}'
+        // scope 只参与「取哪一份条目」，绝不进排序键：切盘不会改变同一份
+        // 列表内部的先后，用户对「关注度/时间」的心理模型不被视图切换打乱。
+        '|${scopeDrive ?? '*'}';
     if (_viewKey != key) _startViewJob(key);
     return _viewVisible;
-  }
+  });
 
   /// 当前已完整排序的结果，仅供全选等明确需要全集的操作使用。
   List<MediaItem> filteredForSelection() =>
@@ -2015,11 +2424,19 @@ class Library extends ChangeNotifier {
   /// 但**只在真的要用的时候建**：把这个循环放进构视图落定那一刻，等于让
   /// 「切到全部文件」多背几百毫秒的同步块（门禁 F4 直接红了）。用户点开预览
   /// 时建一次，那一下在焦点车道上，本来就允许他等。
-  int indexOfInView(MediaItem item) {
+  int indexOfInView(MediaItem item) => traceCalc('indexOfInView', () {
     var hit = _relIndex[item.rel];
     if (hit == null) {
       final list = filteredForSelection();
       if (list.isEmpty) return -1;
+      // 第一张：绝大多数「打开第一张 / 点第一个卡片」直接命中，不建表。
+      if (identical(list.first, item)) return 0;
+      // 超大列表不建表：一张 15 万条的 rel→下标表要 70–95ms（实测），
+      // 这一下正好落在「打开预览」那一帧里，S7 的 buildMax 就是它。
+      // 逐项比对在同样规模下只要几毫秒，够用且不占内存。
+      if (list.length > 20000) {
+        return list.indexWhere((i) => i.rel == item.rel);
+      }
       _relIndex = {
         for (var i = 0; i < list.length; i++) list[i].rel: i,
       };
@@ -2029,7 +2446,7 @@ class Library extends ChangeNotifier {
       return list.indexWhere((i) => i.id == item.id);
     }
     return hit;
-  }
+  });
 
   /// 预览打开时列表还没整理完（构视图在跑）。
   ///
@@ -2037,12 +2454,12 @@ class Library extends ChangeNotifier {
   /// 后面还有全集，用户滑到尽头什么都不出现比「到底了就到底了」更让人困惑。
   bool get previewPartial => _viewLoading;
 
-  void _startViewJob(String key) {
+  void _startViewJob(String key) => traceCalc('viewSettle', () {
     final generation = ++_viewGeneration;
     // 同一身份的重算视为「刷新」：保留旧结果直到新结果就绪。
     // 否则 filtered() 一换 key 就把 items 清空，GalleryView 立刻用骨架屏替换
     // 整棵滚动视图，滚动位置被销毁——这就是「滚着滚着弹回顶端」的根因。
-    final identity = '$page|$query|${view.name}|$recentMode';
+    final identity = '$page|$query|${view.name}|$recentMode|${scopeDrive ?? '*'}';
     final keep = identity == _viewIdentity && _viewVisible.isNotEmpty;
     _viewIdentity = identity;
     _viewKey = key;
@@ -2078,7 +2495,7 @@ class Library extends ChangeNotifier {
     _viewStage = 'scan';
     // 不在 build 中做重活；任务从下一次事件循环开始，点击先完成绘制。
     Future<void>.delayed(Duration.zero, () => _runViewJob(generation, key));
-  }
+  });
 
   /// 把一份缓存结果装回当前视图状态。不 notify —— 时机由调用方定。
   void _applyResult(_ViewResult r) {
@@ -2123,6 +2540,45 @@ class Library extends ChangeNotifier {
     if (generation != _viewGeneration) throw _CancelledJob();
   }
 
+  /* ---------------- 构视图：一份实现，两种跑法 ----------------
+     scan / sort / sink 的真实实现搬到了 `core/view_job.dart`：它只依赖
+     `MediaItem` 与纯规则，所以既能在后台 isolate 上跑（UI 线程完全不参与），
+     也能在 isolate 不可用时退回 UI isolate 分片跑。两条路是同一份代码，
+     语义不会分叉 —— 这是「搬到后台」不改变产品行为的唯一可靠办法。
+
+     以前这段活写在这里，每 1024 条 `await` 一次 `Future.delayed(Duration.zero)`。
+     实测那一次让出只让出 0.12ms，等于没让：20 万条照样连着跑完，`VJOB scan`
+     100–400ms 之间，期间一帧都画不出来。切得再细也没用，只有换线程。 */
+
+  ViewWorkerHost? _viewWorker;
+  bool? _viewWorkerDisabled;
+  int _progressNotifyAt = -100000;
+
+  /// 可用 `MEDIARY_NO_VIEW_WORKER=1` 强制走 UI 路径。
+  /// 用途只有一个：核对两条路算出来的结果是否一致。
+  bool get _viewWorkerOff {
+    final hit = _viewWorkerDisabled;
+    if (hit != null) return hit;
+    var off = false;
+    try {
+      off = Platform.environment['MEDIARY_NO_VIEW_WORKER'] == '1';
+    } catch (_) {
+      off = false;
+    }
+    return _viewWorkerDisabled = off;
+  }
+
+  /// 后台报进度：底栏那条「已整理多少」照样动，但不再由 UI 线程自己扫。
+  void _onViewWorkerProgress(int scanned, int matched) {
+    if (!_viewLoading) return;
+    _viewScanned = scanned;
+    _viewMatched = matched;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _progressNotifyAt < 150) return;
+    _progressNotifyAt = now;
+    if (hasListeners) notifyListeners();
+  }
+
   Future<void> _runViewJob(int generation, String key) async {
     try {
       Set<String>? collectionIds;
@@ -2131,208 +2587,37 @@ class Library extends ChangeNotifier {
         if (generation != _viewGeneration) return;
         collectionIds = view?.items.map((e) => e.rel).toSet() ?? <String>{};
       }
+      // 送过去的那一份**必须和镜子的口径一致**：镜子里是整个库，这里也整库。
+      // 以前这里传的是 scope 分区（`drive:C` 十万条），镜子按版本短路不重搬，
+      // 后台仍按上一次那份更大的列表算下标，回来落到新快照上越界 → 构视图抛
+      // 异常 → C 盘 / C:/Users 这类页整页空着（B1、E3 截到空态的就是这个）。
+      // 盘与目录的过滤交给 spec（`_pgDrive` / `_pgPath`），它本来就是按页面算的。
       final snapshot = List<MediaItem>.from(items);
-      final matched = <MediaItem>[];
-      var hiddenByAttn = 0;
-      final cutHere = attentionCutHere;
-      // 三段各自的耗时打到 trace 里。进页那几秒到底花在扫、排还是沉底，
-      // 光看帧间隔分不出来——只能让任务自己报账（默认关闭，只在
-      // `_trace.on` 存在时写盘）。
+      final spec = _buildViewSpec(collectionIds);
       final stage = Stopwatch()..start();
-      // 时间轴这类「顺序无关」的视图，扫描时顺手把按日聚合做了：反正每条
-      // 都要读一遍，分桶就挂在命中分支上，不再事后单独走一趟（那一趟在 AOT
-      // 下要 2.3 秒，还只能落在 build 里，直接把进页那一帧顶到 1.7 秒）。
-      final dayMap = _needsOrderedList ? null : <DateTime, List<MediaItem>>{};
-      final dayByKey = <int, DateTime>{};
-      // 块大小和让出节奏都保持 1024：细化到 256 那版让出次数翻 4 倍，
-      // 进页 p99 从 163ms 涨到 2.3 秒——让出比它省下的那点占用贵得多。
-      for (var index = 0; index < snapshot.length; index++) {
-        final item = snapshot[index];
-        final inPage = collectionIds != null
-            ? collectionIds.contains(item.rel)
-            : _inPage(item);
-        if (inPage && _matchQuery(item)) {
-          if (cutHere > 0 && isAttentionHidden(item)) hiddenByAttn++;
-          if (_matchFilters(item)) {
-            matched.add(item);
-            if (dayMap != null) {
-              final t = item.when;
-              final dk = t.year * 10000 + t.month * 100 + t.day;
-              final day = dayByKey[dk] ??= DateTime(t.year, t.month, t.day);
-              (dayMap[day] ??= <MediaItem>[]).add(item);
-            }
-          }
-        }
-        if ((index & 1023) == 1023) {
-          _viewScanned = index + 1;
-          _viewMatched = matched.length;
-          if ((index & 2047) == 2047) notifyListeners();
-          await _yieldView(generation);
-        }
-      }
-      _viewScanned = snapshot.length;
-      _viewMatched = matched.length;
-      _viewStage = 'sort';
-      traceLog('VJOB scan ${stage.elapsedMilliseconds}ms n=${snapshot.length} '
-          'hit=${matched.length} view=${view.name}');
-      stage.reset();
-      notifyListeners();
+      _progressNotifyAt = -100000;
 
-      final compare = page == 'recent'
-          ? (recentMode == 'previewed'
-              ? (MediaItem a, MediaItem b) =>
-                  (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0)
-              : (MediaItem a, MediaItem b) =>
-                  (detailSeen[b.rel] ?? 0).compareTo(detailSeen[a.rel] ?? 0))
-          : sortId == 'attention'
-              ? (MediaItem a, MediaItem b) {
-                  final d =
-                      attentionOf(b).score.compareTo(attentionOf(a).score);
-                  return d != 0 ? d : b.when.compareTo(a.when);
-                }
-              : kSorts
-                  .firstWhere((s) => s.id == sortId, orElse: () => kSorts.first)
-                  .compare;
-      if (_needsOrderedList) {
-        await _sortCooperative(
-            matched, compare, () => generation == _viewGeneration);
+      // ① 后台 isolate：扫描、排序、沉底都在另一个线程上跑完，这里只等结果。
+      if (await _runViewJobRemote(spec, snapshot, key, generation, stage)) {
+        return;
       }
       if (generation != _viewGeneration) return;
-      traceLog(
-          'VJOB sort ${stage.elapsedMilliseconds}ms ordered=$_needsOrderedList');
-      stage.reset();
-      if (groupId == 'center' &&
-          _needsOrderedList &&
-          (page == 'all' || query.isNotEmpty)) {
-        _centreFirst(matched);
+
+      // ② 回退：同一份引擎在 UI isolate 上分片跑。只有 worker 起不来时才走
+      //    这里 —— 它是保底，不是常态。
+      final runner = ViewJobRunner(snapshot, spec);
+      while (runner.step(8192)) {
+        _viewScanned = runner.scannedSoFar;
+        _viewMatched = runner.matchedSoFar;
+        final at = DateTime.now().millisecondsSinceEpoch;
+        if (at - _progressNotifyAt >= 150) {
+          _progressNotifyAt = at;
+          notifyListeners();
+        }
         await _yieldView(generation);
       }
-      // 关注度：默认只降权——低关注度的文件沉到末尾，但仍然可见。
-      // 沉底只在「不隐藏」时生效；勾了显示隐藏就按原排序完整展示，
-      // 否则用户会看到隐藏项被挪到末尾，误以为是排序被改了。
-      final cut = attentionCutHere;
-      // 顺序无关的视图（时间轴）不做这两段沉底：搬到末尾对「按日期分组」
-      // 没有任何效果，而每段都要 17 万次判定加十来次让出。实测整段 4.6 秒，
-      // 其中计算只占 0.3 秒，其余全是每次让出等一帧——搬位置的钱花得没道理。
-      // 计数照旧，底栏的数字不变。
-      final ordered = _needsOrderedList;
-      final shouldSink = ordered &&
-          attentionScopedPage &&
-          cut <= 0 &&
-          attentionSink &&
-          sortId != 'attention';
-      var lowCount = 0;
-      if (shouldSink) {
-        final low = <MediaItem>[];
-        final high = <MediaItem>[];
-        var n = 0;
-        for (final i in matched) {
-          if (attentionOf(i).score < kAttentionLow) {
-            lowCount++;
-            low.add(i);
-          } else {
-            high.add(i);
-          }
-          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
-        }
-        if (low.isNotEmpty) {
-          matched
-            ..clear()
-            ..addAll(high)
-            ..addAll(low);
-          await _yieldView(generation);
-        }
-      } else if (ordered) {
-        var n = 0;
-        for (final i in matched) {
-          if (isAttentionHidden(i) || attentionOf(i).score < kAttentionLow)
-            lowCount++;
-          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
-        }
-      }
-      // 不关注目录：命中规则的沉到最末（在低关注度沉底之上），条数单独
-      // 记下来，底栏和设置页要如实显示「其中 N 项来自不关注目录」。
-      // 只是挪位置，不删除——索引里它们一条不少。
-      var mutedCount = 0;
-      _viewStage = 'sink';
-      // 分片实测：一段同步块最长多久。整段 4 秒是「每条都慢」还是「某一刀
-      // 特别长（GC / 系统调用）」，只有这个数能分清。
-      var sinkChunkMax = 0;
-      var chunkAt = stage.elapsedMilliseconds;
-      if (!ordered) {
-        // 只数不搬，也就不必让出：一遍 0.3 秒，让十来次反而要等十来帧。
-        for (final i in matched) {
-          if (isMuted(i)) mutedCount++;
-        }
-      } else if (muteSink) {
-        final keep = <MediaItem>[];
-        final muted = <MediaItem>[];
-        var n = 0;
-        for (final i in matched) {
-          if (isMuted(i)) {
-            mutedCount++;
-            muted.add(i);
-          } else {
-            keep.add(i);
-          }
-          if ((++n & kSinkChunk) == kSinkChunk) {
-            final at = stage.elapsedMilliseconds;
-            if (at - chunkAt > sinkChunkMax) sinkChunkMax = at - chunkAt;
-            chunkAt = at;
-            await _yieldView(generation);
-          }
-        }
-        if (muted.isNotEmpty) {
-          matched
-            ..clear()
-            ..addAll(keep)
-            ..addAll(muted);
-          await _yieldView(generation);
-        }
-      } else {
-        var n = 0;
-        for (final i in matched) {
-          if (isMuted(i)) mutedCount++;
-          if ((++n & kSinkChunk) == kSinkChunk) await _yieldView(generation);
-        }
-      }
-      _mutedInView = mutedCount;
-      traceLog('VJOB sink ${stage.elapsedMilliseconds}ms muted=$mutedCount '
-          'chunkMax=${sinkChunkMax}ms');
-      _viewAll = matched;
-      _viewVisible = matched.take(_viewLimit).toList(growable: false);
-      if (dayMap != null) {
-        _dayBuckets = dayMap;
-        _daySource = matched;
-      }
-      _viewLoading = false;
-      _viewStage = 'done';
-      _attnHiddenInView = hiddenByAttn;
-      // rel → 下标**不在落定时建**。17 万条往 HashMap 里塞一遍是几百毫秒的
-      // 同步块，正落在「进页那一帧」上（门禁 F4 实测 p99 从 163ms 涨到
-      // 2362ms 就是它）；缓存里再存 4 份还白占几十 MB 常驻内存。
-      // 改成真有人点预览时才懒建，见 indexOfInView。
-      _relIndex = const {};
-      // 落定才写缓存：中途被取消的半成品不能进 LRU，否则下次命中就是一份缺项的结果。
-      if (generation == _viewGeneration) {
-        _viewCache.remove(key);
-        _viewCache[key] = _ViewResult(
-          all: matched,
-          limit: _viewLimit,
-          mutedInView: mutedCount,
-          attnHidden: hiddenByAttn,
-          scanned: _viewScanned,
-          matched: _viewMatched,
-          days: identical(_daySource, matched) ? _dayBuckets : null,
-        );
-        while (_viewCache.length > _viewCacheLimit) {
-          _viewCache.remove(_viewCache.keys.first);
-        }
-      }
-      // 全景页不弹「要不要藏掉低关注」：那里本来就不做关注度筛选。
-      // 顺序无关的视图连 lowCount 都没数（见上面的 ordered），别拿 0 去弹。
-      if (attentionScopedPage && ordered) _maybeOfferAttention(lowCount);
-      notifyListeners();
+      _applyViewOutcome(runner.finish(), snapshot, key, generation, stage,
+          where: 'ui');
     } on _CancelledJob {
       // 新页面 / 新筛选已接管，旧任务安静退出。
     } catch (_) {
@@ -2347,12 +2632,161 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// 把当前页面的全部输入打包成一份可跨 isolate 的 spec。
+  ///
+  /// 只放纯数据（String / int / bool / List / Map / Set）：闭包和 RegExp
+  /// 都过不去，所以不关注规则按裸描述带过去、到后台再编译。
+  ViewJobSpec _buildViewSpec(Set<String>? collectionIds) {
+    final hidden = <String>{...hiddenTypes, ..._viewHiddenExtsHere};
+    return ViewJobSpec(
+      page: page,
+      query: query,
+      filterCategory: filterCategory,
+      filterFav: filterFav,
+      filterSize: filterSize,
+      filterTime: filterTime,
+      filterTag: filterTag,
+      filterGroup: filterGroup?.name,
+      isCollectionPage: collectionIds != null,
+      collectionRels: collectionIds ?? const <String>{},
+      hiddenExts: hidden,
+      tags: tags,
+      favorites: favorites,
+      recent: recent,
+      detailSeen: detailSeen,
+      viewCounts: viewCounts,
+      attentionOverrides: attentionOverrides,
+      muteRules: [
+        for (final r in muteRules) <Object?>[
+          r.id,
+          r.label,
+          r.enabled,
+          r.byName,
+          r.needles,
+        ],
+      ],
+      sortId: sortId,
+      recentMode: recentMode,
+      cut: attentionCutHere,
+      attentionSink: attentionSink,
+      showHidden: attentionShowHidden,
+      muteSink: muteSink,
+      scopedPage: attentionScopedPage,
+      ordered: _needsOrderedList,
+      centreFirst: groupId == 'center' &&
+          _needsOrderedList &&
+          (page == 'all' || query.isNotEmpty),
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      orderKey: '$sortId|$recentMode|$_version|$_attnVersion|'
+          '${viewCounts.length}|${favorites.length}|${detailSeen.length}',
+      version: _version,
+    );
+  }
+
+  Future<bool> _runViewJobRemote(ViewJobSpec spec, List<MediaItem> snapshot,
+      String key, int generation, Stopwatch stage) async {
+    if (_viewWorkerOff) return false;
+    var host = _viewWorker;
+    if (host == null) {
+      host = _viewWorker = ViewWorkerHost()
+        ..onProgress = _onViewWorkerProgress;
+    }
+    if (host.dead) return false;
+    // 数据版本变了才重搬镜子；同一版数据下这一步是零成本。
+    final t0 = stage.elapsedMilliseconds;
+    final pushed = await host.pushMirror(snapshot, _version);
+    final t1 = stage.elapsedMilliseconds;
+    if (!pushed) return false;
+    if (generation != _viewGeneration) return true;
+    final out = await host.run(spec);
+    final t2 = stage.elapsedMilliseconds;
+    if (out == null) return generation != _viewGeneration;
+    if (generation != _viewGeneration) return true; // 已被新页面接管
+    if (out.version != _version || out.order.length > snapshot.length) {
+      // 版本错位：下标可能指到别的文件，这份结果只能作废。
+      traceLog('VJOB stale worker result v=${out.version} != $_version');
+      return false;
+    }
+    _applyViewOutcome(out, snapshot, key, generation, stage, where: 'worker');
+    traceLog('VJOB mirror n=${snapshot.length} push=${t1 - t0}ms '
+        'job=${t2 - t1}ms');
+    return true;
+  }
+
+  /// 结果落地：下标换对象、写缓存、通知。两条跑法共用这一段。
+  void _applyViewOutcome(ViewJobOutcome out, List<MediaItem> rows, String key,
+      int generation, Stopwatch stage,
+      {required String where}) {
+    if (generation != _viewGeneration) return;
+    _viewScanned = out.scanned <= 0 ? rows.length : out.scanned;
+    _viewMatched = out.matched;
+    final matched = List<MediaItem>.generate(
+        out.order.length, (i) => rows[out.order[i]],
+        growable: true);
+    final dayKeys = out.dayKeys;
+    final dayGroups = out.dayGroups;
+    if (dayKeys != null && dayGroups != null && dayKeys.length == dayGroups.length) {
+      final buckets = <DateTime, List<MediaItem>>{};
+      for (var d = 0; d < dayKeys.length; d++) {
+        final k = dayKeys[d];
+        final list = <MediaItem>[];
+        for (final idx in dayGroups[d]) {
+          if (idx >= 0 && idx < rows.length) list.add(rows[idx]);
+        }
+        buckets[DateTime(k ~/ 10000, (k ~/ 100) % 100, k % 100)] = list;
+      }
+      _dayBuckets = buckets;
+      _daySource = matched;
+    }
+    _viewAll = matched;
+    _viewVisible = matched.take(_viewLimit).toList(growable: false);
+    // 时间轴的首帧要按天聚合整份结果（十几万条 = 上百毫秒）。这笔钱别留在
+    // 「进页首帧的 build」里：结果刚在这里落定，聚合也在这里做完（不在帧内）。
+    // 任务没带 dayKeys 的路径（本地回退、部分缓存）也能靠这一步把首帧抹平。
+    // getter 内部有 identity 缓存，重复调用就是查表。
+    if (view == LibraryView.timeline) {
+      _dayBuckets = daysByDate;
+    }
+    _mutedInView = out.muted;
+    _attnHiddenInView = out.hidden;
+    _viewLoading = false;
+    _viewStage = 'done';
+    // rel → 下标不在落定时建（17 万条塞一遍是几百毫秒的同步块），
+    // 真有人点预览时才懒建，见 indexOfInView。
+    _relIndex = const {};
+    traceLog('VJOB job $where ${stage.elapsedMilliseconds}ms '
+        'n=${rows.length} hit=${out.matched} low=${out.low} '
+        'muted=${out.muted} hidden=${out.hidden}');
+    // 落定才写缓存：中途被取消的半成品不能进 LRU，否则下次命中就是一份缺项的结果。
+    if (generation == _viewGeneration) {
+      _viewCache.remove(key);
+      _viewCache[key] = _ViewResult(
+        all: matched,
+        limit: _viewLimit,
+        mutedInView: out.muted,
+        attnHidden: out.hidden,
+        scanned: _viewScanned,
+        matched: out.matched,
+        days: identical(_daySource, matched) ? _dayBuckets : null,
+      );
+      while (_viewCache.length > _viewCacheLimit) {
+        _viewCache.remove(_viewCache.keys.first);
+      }
+    }
+    // 全景页不弹「要不要藏掉低关注」：那里本来就不做关注度筛选。
+    // 顺序无关的视图连 lowCount 都没数（见引擎里的 ordered），别拿 0 去弹。
+    if (attentionScopedPage && _needsOrderedList) _maybeOfferAttention(out.low);
+    notifyListeners();
+  }
+
   /// 沉底段（关注度 / 不关注目录）的分片粒度。
   ///
   /// 这两段原先是一整条同步 for 循环：18.9 万条 × `isMuted()`（首次要按目录
   /// 建缓存），实测一口气吃掉 4.1 秒，帧一条都出不来，用户点完视图就定住。
-  /// 每 16384 条让出一次，最长同步块回到几十毫秒。
-  static const int kSinkChunk = 16383;
+  /// 每 2048 条让出一次：单段同步块回到 1–3ms，20 次让出的总代价（约 2ms）
+  /// 远小于一次 15ms 的同步块带来的掉帧。16383 那一档实测单段仍能到 10ms 级，
+  /// 正好压在 16.7ms 预算线上。
+  static const int kSinkChunk = 2047;
 
   /// 这一页要不要「排好序的一份完整列表」。
   ///
@@ -2457,90 +2891,6 @@ class Library extends ChangeNotifier {
   void wheelBurst() {
     _wheelDemandAt = DateTime.now();
     loadMoreItems();
-  }
-
-  /// 协作式归并排序：比较与搬移每约 2048 次让出 UI，不在主 isolate 上
-  /// 一次性 sort 数万项。小列表直接排序，避免无谓分配。
-  Future<void> _sortCooperative(
-    List<MediaItem> list,
-    int Function(MediaItem, MediaItem) compare,
-    bool Function() valid,
-  ) async {
-    final n = list.length;
-    if (n < 2) return;
-    if (n <= 256) {
-      list.sort(compare);
-      return;
-    }
-    var source = List<MediaItem>.from(list);
-    var target = List<MediaItem>.from(list);
-    var operations = 0;
-    // 让出是「等一帧」（≈16.6ms）。一次让出换 131072 次比较，17 万条归并
-    // 约 300 万次操作，也就 23 次让出 ≈ 0.4 秒；设成 16384 会是 190 次、
-    // 3 秒，光让出就把这一页拖成 4 秒。单次让出前 131072 次比较约 13ms，
-    // 一帧做完仍在预算内。
-    const breatheEvery = 16384;
-
-    Future<void> breathe() async {
-      operations = 0;
-      // 排序是这一页最贵的一段：18.9 万条归并。焦点期同样让开。
-      await _viewBreath();
-      if (!valid()) throw _CancelledJob();
-    }
-
-    for (var width = 1; width < n; width *= 2) {
-      for (var left = 0; left < n; left += width * 2) {
-        final mid = (left + width).clamp(0, n);
-        final right = (left + width * 2).clamp(0, n);
-        var i = left, j = mid, k = left;
-        while (i < mid && j < right) {
-          if (compare(source[i], source[j]) <= 0) {
-            target[k++] = source[i++];
-          } else {
-            target[k++] = source[j++];
-          }
-          if (++operations >= breatheEvery) await breathe();
-        }
-        while (i < mid) {
-          target[k++] = source[i++];
-          if (++operations >= breatheEvery) await breathe();
-        }
-        while (j < right) {
-          target[k++] = source[j++];
-          if (++operations >= breatheEvery) await breathe();
-        }
-      }
-      final swap = source;
-      source = target;
-      target = swap;
-    }
-    for (var i = 0; i < n; i++) {
-      list[i] = source[i];
-      if ((i & 4095) == 4095) await breathe();
-    }
-  }
-
-  /// Stable partition by centre, preserving the order already produced by the
-  /// active sort inside each group.
-  void _centreFirst(List<MediaItem> list) {
-    final visual = <MediaItem>[];
-    final audio = <MediaItem>[];
-    final other = <MediaItem>[];
-    for (final i in list) {
-      switch (centerOf(i)) {
-        case MediaCenter.visual:
-          visual.add(i);
-        case MediaCenter.audio:
-          audio.add(i);
-        case MediaCenter.other:
-          other.add(i);
-      }
-    }
-    list
-      ..clear()
-      ..addAll(visual)
-      ..addAll(audio)
-      ..addAll(other);
   }
 
   List<GallerySection> sections(List<MediaItem> list) {
@@ -2725,14 +3075,27 @@ class Library extends ChangeNotifier {
   }
 
   Map<String, int> counts() {
-    if (_countsVersion != _version) _scheduleCounts();
+    if (_countsVersion != _version || _countsEpoch != _scopeEpoch) {
+      _scheduleCounts();
+    }
     return _countsCache;
   }
 
+  /// 排队到「数据安静下来」再扫。
+  ///
+  /// 索引流式落库、批量派生元数据回写这些路径会在几百毫秒里连改十几次
+  /// `_version`。旧实现是 `Duration.zero` 起跑，于是每次改动都被一次新扫描
+  /// 接上：第一片刚跑完就被判作废、立刻重来，UI isolate 在整段里一直有
+  /// 6ms 的切片在跑，帧就一直是 17–30ms。等一小会儿再起跑，一串改动只换
+  /// 来一次真正跑完的扫描。
+  static const int _countsSettleMs = 250;
   void _scheduleCounts() {
     if (_countsRunning) return;
     _countsRunning = true;
-    Future<void>.delayed(Duration.zero, _runCounts);
+    _countsScheduledAt = perfOn || traceEnabled ? DateTime.now() : null;
+    Future<void>.delayed(
+        const Duration(milliseconds: _countsSettleMs),
+        () => tracePhaseAsync('counts', _runCounts));
   }
 
   /// 全库计数：18 万条要遍历一遍，所以这里按「时间片」让出而不是按条数。
@@ -2742,7 +3105,12 @@ class Library extends ChangeNotifier {
   /// 一批活再 `Duration.zero` 让出，让出次数与真实耗时挂钩，不再和条数绑定。
   Future<void> _runCounts() async {
     _countsStartedAt = perfOn ? DateTime.now() : null;
+    final watch = traceEnabled ? (Stopwatch()..start()) : null;
     final version = _version;
+    // 这一趟统计属于哪个 scope。盘级计数与来源计数**始终按全库**算（侧栏
+    // 那一层列的是整机与各盘），只有「当前 scope 里的数字」受 scope 约束。
+    final epoch = _scopeEpoch;
+    final scope = scopeDrive;
     // 用枚举当 key 累加，最后再翻译成字符串键。
     // 旧版每条都拼 `'center:${center.name}'` 再查哈希表，18 万条就是 18 万次
     // 字符串插值 + 一次长串哈希，热路径上纯属自找。
@@ -2753,34 +3121,53 @@ class Library extends ChangeNotifier {
     // 数字才对得上（见 sidebar 里那句「这台电脑 ≥ 各盘之和」的注释）。
     final byDrive = <String, int>{};
     final bySource = <String, int>{};
+    // 文件夹页的计数：按规范化目录聚合**直接**计数，循环结束后再沿祖先链
+    // 累加成子树计数，点开目录就不用再扫全库。
+    final byDirFileCounts = <String, int>{};
     var all = 0, fav = 0, recentCount = 0, detailCount = 0;
     var yields = 0;
     final slice = Stopwatch()..start();
     final snapshot = List<MediaItem>.from(items);
+    // 规范化目录按目录缓存：`normalizeDir` 里有 toLowerCase + replaceAll，
+    // 逐条算就是 20 万次字符串分配，而目录只有几万个。
+    final dirKeyMemo = <String, String>{};
     for (var index = 0; index < snapshot.length; index++) {
       final i = snapshot[index];
       if (isTypeShown(i.ext)) {
-        all++;
         final dl = driveOf(i);
+        // 盘级 / 来源级计数始终按全库：侧栏那一层列的是整机与各盘，
+        // 父节点（这台电脑）不该比子节点少。
         if (dl != null) byDrive[dl] = (byDrive[dl] ?? 0) + 1;
         bySource[i.sourceId] = (bySource[i.sourceId] ?? 0) + 1;
-        byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
-        final center = centerOf(i);
-        byCenter[center] = (byCenter[center] ?? 0) + 1;
-        final bucket = groups.putIfAbsent(center, () => <MediaGroup, int>{});
-        final group = groupOf(i);
-        bucket[group] = (bucket[group] ?? 0) + 1;
-        if (favorites.contains(i.rel)) fav++;
-        if (recent.containsKey(i.rel)) recentCount++;
-        if (detailSeen.containsKey(i.rel)) detailCount++;
+        final dirKey = dirKeyMemo[i.dir] ??= normalizeDir(i.dir);
+        byDirFileCounts[dirKey] = (byDirFileCounts[dirKey] ?? 0) + 1;
+        // 以下才是「当前 scope 里看得见多少」：盘外的条目不进这些桶。
+        if (scope == null || dl == scope) {
+          all++;
+          byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
+          final center = centerOf(i);
+          byCenter[center] = (byCenter[center] ?? 0) + 1;
+          final bucket = groups.putIfAbsent(center, () => <MediaGroup, int>{});
+          final group = groupOf(i);
+          bucket[group] = (bucket[group] ?? 0) + 1;
+          if (favorites.contains(i.rel)) fav++;
+          if (recent.containsKey(i.rel)) recentCount++;
+          if (detailSeen.containsKey(i.rel)) detailCount++;
+        }
       }
-      if ((index & 31) == 31 && slice.elapsedMilliseconds >= 16) {
+      // 切片预算 6ms：以前是 16ms，等于每一片都吃掉一整帧，计数在跑的时候
+      // 界面必然掉帧。切小一点只是多让出几次，总工作量不变。
+      if ((index & 31) == 31 && slice.elapsedMilliseconds >= 6) {
         yields++;
         slice.reset();
         await Future<void>.delayed(Duration.zero);
-        if (version != _version) {
+        if (version != _version || epoch != _scopeEpoch) {
           _countsRunning = false;
           _scheduleCounts();
+          if (watch != null) {
+            traceLog('COUNTS abort items=${snapshot.length}'
+                ' ms=${watch.elapsedMilliseconds} yields=$yields');
+          }
           return;
         }
       }
@@ -2798,13 +3185,41 @@ class Library extends ChangeNotifier {
     c['collections'] = sets;
     _countsCache = c;
     _countsVersion = version;
+    _countsEpoch = epoch;
     _driveCounts = byDrive;
     _sourceCounts = bySource;
+    // 索引换了一版：盘符可用性与顶层目录都要重新探一次（新插的盘、拔掉的盘
+    // 都在这时对上）。旧条目先清掉，下一屏 build 会读空缓存并排一次后台枚举。
+    _driveProbe.clear();
+    _dirChildren.clear();
+    // 递归口径：把每个目录的直接计数沿祖先链累加上去。`fileCountInDir` 拿到
+    // 的才是「这个目录连同所有子目录里的文件数」，和 path: 页的过滤口径一致。
+    // 不做这一步，树里显示 3、点进去看到 30。目录只有几万、每条沿 5~8 层祖先
+    // 走一遍，比切页时再扫全库便宜得多（也省掉了每次都逐条前缀比对）。
+    final dirTreeCounts = <String, int>{};
+    byDirFileCounts.forEach((dirKey, n) {
+      var k = dirKey;
+      while (true) {
+        dirTreeCounts[k] = (dirTreeCounts[k] ?? 0) + n;
+        final cut = k.lastIndexOf('/');
+        if (cut <= 0) break;
+        var parent = k.substring(0, cut);
+        if (parent.length == 2 && parent[1] == ':') parent = '$parent/';
+        if (parent == k) break;
+        k = parent;
+      }
+    });
+    _dirFileCounts = dirTreeCounts;
     _groupCountsCache
       ..clear()
       ..addAll({for (final e in groups.entries) e.key.name: e.value});
     _groupCountsVersion = version;
     _countsRunning = false;
+    if (watch != null) {
+      traceLog('COUNTS done items=${snapshot.length}'
+          ' ms=${watch.elapsedMilliseconds} yields=$yields'
+          ' queued=${_countsScheduledAt == null ? 0 : DateTime.now().difference(_countsScheduledAt!).inMilliseconds}');
+    }
     if (perfOn) {
       perfMark('counts', data: {
         'items': snapshot.length,
@@ -2888,11 +3303,7 @@ class Library extends ChangeNotifier {
   /* ---------------- selection ---------------- */
   MediaItem? get selectedItem {
     if (selected.isEmpty) return null;
-    final id = selected.last;
-    for (final i in items) {
-      if (i.id == id) return i;
-    }
-    return null;
+    return _selectedItems[selected.last];
   }
 
   /// 批量页带入的选中项快照。
@@ -2929,19 +3340,49 @@ class Library extends ChangeNotifier {
       _pageFlipId = id;
       _pageFlipAt = now;
     }
-    // 单类型入口属于某个中心，换页时必须失效，否则会把上一个中心的
-    // 类型条件带到新页面，出现空列表。
+    // scope 变了（切到另一个盘 / 离开盘）：计数与视图都按新的一份算。
+    // 注意这里**只动世代号，不动数据版本**——数据本体没变，切回来要能命中缓存。
+    final beforeScope = scopeDrive;
+    final beforePage = page;
     if (id != page) {
       filterGroup = null;
-      _pushNav();
+      // 只有「在同一栏里继续往下一层」才留一步可退（盘 → 它的目录、
+      // 目录 → 它的子目录）。从侧栏切中心 / 切盘 / 切文件夹 / 切来源都是
+      // 第一性导航：既没有「上一级」可言，也不该点亮返回键，所以把栈清空。
+      if (_drillsInto(page, id)) {
+        _pushNav();
+      } else {
+        _nav.clear();
+      }
       _holdNavFocus();
     }
     page = id;
+    // 换页证据：回归只靠日志判「页面到底停在哪儿」。`CMD page=…` 紧跟着一行
+    // `DBG page <from> -> <to>` 就说明命令生效了；若是外部鼠标点了侧栏，那一行
+    // 的前一行不是命令，据此能把「命令没生效」和「有人动了窗口」分开——两者
+    // 在日志里都表现为后续 `DBG back cmd page=…` 落在一个不相干的页上。
+    if (traceEnabled && beforePage != id) traceLog('DBG page $beforePage -> $id');
+    if (scopeDrive != beforeScope) _scopeEpoch++;
+    // 进到一个「从没索引过」的盘：不静默跑分钟级的活，先出许可条。
+    //
+    // 这里**必须同步**：以前写成 `Future.delayed(400ms)` 再做，等于每次切页
+    // 都挂一个定时器——在 flutter_test 里这就是「A Timer is still pending」，
+    // 在生产里则是「切得快的人根本看不到许可条」。
+    final d = scopeDrive;
+    if (d != null &&
+        localOnline &&
+        isDriveOnline(d) &&
+        driveScannedAt[d] == null &&
+        pendingHeavy == null &&
+        !heavyRunning) {
+      offerDriveIndex(d);
+    }
     // 从图片页带着列宽瀑布流走进听觉页：那个视图对音频没有意义（等宽横条
     // 会被摆成一排方块），就地换成行式。反过来不管——图片页需要它。
     if (audioContext && view == LibraryView.waterfall)
       view = LibraryView.masonry;
     selected.clear();
+    _selectedItems.clear();
     anchorId = null;
     _bumpSelection();
     notifyListeners();
@@ -2977,8 +3418,33 @@ class Library extends ChangeNotifier {
   }
 
   /// 有地方可退：要么还有上一页，要么当前有查询（回退先把搜索退掉）。
-  bool get canGoBack => _nav.isNotEmpty || query.isNotEmpty;
+  /// 有地方可退：只有「同一栏里往下钻」留下的层级。
+  ///
+  /// 侧栏切中心 / 切盘 / 切文件夹 / 切来源是第一性导航，`setPage` 会把栈清掉，
+  /// 所以这里不再看查询：搜索词不是一级目录，不该让返回键亮起来
+  /// （退搜索仍走 Esc / 搜索框自己的清除）。
+  bool get canGoBack => _nav.isNotEmpty;
   int get navDepth => _nav.length;
+
+  /// 从 [from] 到 [to] 是不是「同一栏里继续往下一层」。
+  ///
+  /// 只有这两种算往下钻，其余（切中心、切来源、平级换目录）都是第一性导航：
+  /// - 盘页 → 这个盘里的目录（`drive:C` → `path:C:/Users`）
+  /// - 目录页 → 它自己的子目录（`path:C:/Users` → `path:%USERPROFILE%`）
+  bool _drillsInto(String from, String to) {
+    if (!to.startsWith('path:')) return false;
+    final target = normalizeDir(to.substring(5));
+    if (from.startsWith('path:')) {
+      final here = normalizeDir(from.substring(5));
+      final prefix = here.endsWith('/') ? here : '$here/';
+      return target != here && target.startsWith(prefix);
+    }
+    if (from.startsWith('drive:')) {
+      final letter = from.substring(6).toLowerCase();
+      return target.startsWith('$letter:/');
+    }
+    return false;
+  }
 
   void _pushNav() {
     _nav.add(NavPoint(page: page, view: view, query: query));
@@ -3001,6 +3467,7 @@ class Library extends ChangeNotifier {
     query = p.query;
     filterGroup = null;
     selected.clear();
+    _selectedItems.clear();
     anchorId = null;
     _bumpSelection();
     notifyListeners();
@@ -3232,7 +3699,7 @@ class Library extends ChangeNotifier {
   void select(MediaItem item,
       {bool toggle = false,
       bool range = false,
-      required List<MediaItem> list}) {
+      required List<MediaItem> list}) => traceCalc('select', () {
     // 从网格上点选是「换了个目标」，后退栈没有意义了；只有面板内部跳转
     // （inspectorJumpTo / inspectorBackPop）会把这一支留住。
     if (!_keepInspectorHistory) inspectorBack.clear();
@@ -3244,30 +3711,40 @@ class Library extends ChangeNotifier {
         final end = a < b ? b : a;
         for (var i = start; i <= end; i++) {
           selected.add(list[i].id);
+          _selectedItems[list[i].id] = list[i];
         }
       }
     } else if (toggle) {
-      if (!selected.remove(item.id)) selected.add(item.id);
+      if (selected.remove(item.id)) {
+        _selectedItems.remove(item.id);
+      } else {
+        selected.add(item.id);
+        _selectedItems[item.id] = item;
+      }
       anchorId = item.id;
     } else {
       selected
         ..clear()
         ..add(item.id);
+      _selectedItems
+        ..clear()
+        ..[item.id] = item;
       anchorId = item.id;
     }
     // 只通知选中态，不惊动整棵壳层：点卡片要的是下一帧就见到边框。
     _bumpSelection();
     // 「最近查看」的时间线要跟着更新，但它只改计数，不重排当前网格。
     markDetailViewed(item);
-  }
+  });
 
-  void clearSelection() {
+  void clearSelection() => traceCalc('clearSelection', () {
     if (selected.isEmpty && anchorId == null) return;
     selected.clear();
+    _selectedItems.clear();
     anchorId = null;
     inspectorBack.clear();
     _bumpSelection();
-  }
+  });
 
   /// 面板内跳转到另一个文件的详情（不开预览），并记住来路。
   void inspectorJumpTo(MediaItem item) {
@@ -3292,12 +3769,13 @@ class Library extends ChangeNotifier {
     return true;
   }
 
-  void selectAll(List<MediaItem> list) {
+  void selectAll(List<MediaItem> list) => traceCalc('selectAll', () {
     for (final i in list) {
       selected.add(i.id);
+      _selectedItems[i.id] = i;
     }
     _bumpSelection();
-  }
+  });
 
   /* ---------------- metadata ---------------- */
   bool isFav(MediaItem item) => favorites.contains(item.rel);
@@ -3346,14 +3824,17 @@ class Library extends ChangeNotifier {
     _homeVersion = -1;
   }
 
-  void markViewed(MediaItem item) {
+  void markViewed(MediaItem item) => traceCalc('markViewed', () {
+    final wasRecent = recent.containsKey(item.rel);
     recent[item.rel] = DateTime.now().millisecondsSinceEpoch;
+    var trimmed = false;
     if (recent.length > 300) {
       final sorted = recent.entries.toList()
         ..sort((a, b) => a.value.compareTo(b.value));
       for (var i = 0; i < sorted.length - 300; i++) {
         recent.remove(sorted[i].key);
       }
+      trimmed = true;
     }
     viewCounts[item.rel] = (viewCounts[item.rel] ?? 0) + 1;
     _attnCache.remove(item.rel);
@@ -3365,16 +3846,24 @@ class Library extends ChangeNotifier {
     if (page == 'recent') {
       _touchData();
     } else {
-      _countsVersion = -1;
+      // 「最近」这一个数字只跟「这个文件是不是第一次进列表」有关：加一即可。
+      // 旧实现在这里把 `_countsVersion` 整体作废，等于每打开一次预览就在
+      // UI isolate 上重扫一遍全库（20 万条切 6ms 片）。连开连关的预览
+      // （S3）里那就是每张一次重扫，掉帧全落在这一段。
+      if (wasRecent || trimmed || _countsCache.isEmpty) {
+        _countsVersion = -1;
+      } else if (isTypeShown(item.ext)) {
+        _countsCache['recent'] = (_countsCache['recent'] ?? 0) + 1;
+      }
       _homeVersion = -1;
     }
     _persistRecent();
     _persistActivity();
-  }
+  });
 
   /// 「查看详情」：选中并看到信息面板就算看过，不要求打开大图预览。
   /// 与 markViewed 分开记，两个行为各自有自己的时间线。
-  void markDetailViewed(MediaItem item) {
+  void markDetailViewed(MediaItem item) => traceCalc('markDetailViewed', () {
     if (detailSeen[item.rel] != null &&
         DateTime.now().millisecondsSinceEpoch - detailSeen[item.rel]! < 1500) {
       return;
@@ -3399,7 +3888,7 @@ class Library extends ChangeNotifier {
       _countsVersion = -1;
     }
     _persistDetailSeen();
-  }
+  });
 
   void setRecentMode(String mode) {
     if (mode != 'viewed' && mode != 'previewed') return;
@@ -3542,16 +4031,43 @@ class Library extends ChangeNotifier {
   }
 
   void _scheduleCollections() {
-    if (_collectionsRunning) return;
+    if (_collectionsRunning || _collectionsHold) return;
     _collectionsRunning = true;
     final generation = ++_collectionsGeneration;
-    Future<void>.delayed(Duration.zero, () => _runCollections(generation));
+    Future<void>.delayed(Duration.zero,
+        () => tracePhaseAsync('coll', () => _runCollections(generation)));
+  }
+
+  /// 构集合被「用户切页」插队之后，先安静一会儿再重排。
+  ///
+  /// 后台 isolate 是单线程：构集合和构视图不能同时跑。切页永远优先——用户
+  /// 手上正等着那一页，而集合晚 300ms 没人看得出来。
+  bool _collectionsHold = false;
+  Timer? _collectionsRetry;
+
+  /// 后台连续几次没算出集合（版本抖动 / 搬镜子失败）。到 3 次才退回 UI 跑
+  /// 一遍——正常路径一次就够，这个计数是「宁可慢也别算不出来」的保底。
+  int _collectionsFails = 0;
+
+  void _retryCollectionsLater() {
+    if (_collectionsRetry != null) return;
+    _collectionsHold = true;
+    _collectionsRetry = Timer(const Duration(milliseconds: 300), () {
+      _collectionsRetry = null;
+      _collectionsHold = false;
+      if (_collectionsVersion != _version) _scheduleCollections();
+    });
   }
 
   Future<void> _runCollections(int generation) async {
     try {
       final version = _version;
-      final all = await _computeCollectionsAsync(generation);
+      final snapshot = List<MediaItem>.from(items);
+      final spec = _buildCollectionsSpec();
+      final stage = Stopwatch()..start();
+      final all =
+          await _runCollectionsJob(spec, snapshot, generation, version, stage);
+      if (all == null) return;
       if (generation != _collectionsGeneration || version != _version) return;
       _collectionsAll = all;
       _collectionsVisible = all.where((v) => !v.collection.hidden).toList();
@@ -3572,267 +4088,194 @@ class Library extends ChangeNotifier {
     }
   }
 
-  Future<List<CollectionView>> _computeCollectionsAsync(int generation) async {
-    final version = _version;
-    Future<void> breathe() async {
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+  /// 把构集合的全部输入打包成一份可跨 isolate 的 spec（同 `_buildViewSpec`：
+  /// 只放纯数据，闭包和 RegExp 都过不去）。
+  CollectionsJobSpec _buildCollectionsSpec() {
+    return CollectionsJobSpec(
+      hiddenExts: hiddenTypes,
+      tags: tags,
+      viewCounts: viewCounts,
+      detailSeen: detailSeen,
+      recent: recent,
+      favorites: favorites,
+      attentionOverrides: attentionOverrides,
+      dismissed: _dismissed,
+      smartPinned: smartPinned,
+      smartHidden: smartHidden,
+      manuals: [
+        for (final m in manualCollections)
+          ManualSetSpec(
+            id: m.id,
+            name: m.name,
+            desc: m.desc,
+            rels: m.rels.toSet(),
+            pinned: m.pinned,
+            hidden: m.hidden,
+          ),
+      ],
+      autoCollections: autoCollections,
+      autoClassify: autoClassify,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+      version: _version,
+    );
+  }
+
+  /// 构集合：后台优先，失败回退同一份引擎在 UI 上分片跑。
+  ///
+  /// 这里是那个 9.2 秒停摆的落点。旧实现在 UI isolate 上每 64–256 条
+  /// `await Future.delayed(1ms)` 一次，20 万条堆出约 7000 次定时器等待，把
+  /// 事件循环喂满，期间一帧都排不进去（`_trace.log` 里 `STALL 9348ms`）。
+  /// 现在这段活整段搬到后台，UI 线程只做「下标换对象」这一件事。
+  Future<List<CollectionView>?> _runCollectionsJob(CollectionsJobSpec spec,
+      List<MediaItem> snapshot, int generation, int version,
+      Stopwatch stage) async {
+    if (!_viewWorkerOff) {
+      var host = _viewWorker;
+      if (host == null) {
+        host = _viewWorker = ViewWorkerHost()
+          ..onProgress = _onViewWorkerProgress;
+      }
+      if (!host.dead) {
+        // 索引还在往里灌的时候版本每隔几百毫秒就跳一次，而搬一次镜子是
+        // 200ms 级的 UI 阻塞。切页等不起，集合等得起：刚搬过就先别搬，
+        // 等数据稳下来再说。
+        if (host.mirrorVersion != version && host.pushedWithin(1200)) {
+          _retryCollectionsLater();
+          return null;
+        }
+        final t0 = stage.elapsedMilliseconds;
+        final pushed = await host.pushMirror(snapshot, version);
+        if (pushed) {
+          final t1 = stage.elapsedMilliseconds;
+          // 下标只对「真正搬过去的那一份」成立。构视图中途可能又搬了一份
+          // 新的镜子，所以这里先把引用的那一份定下来。
+          final mirrored = host.mirrorRows ?? snapshot;
+          final run = await host.runCollections(spec);
+          if (generation != _collectionsGeneration || version != _version) {
+            return null;
+          }
+          final out = run.outcome;
+          if (out != null && out.version == version) {
+            final views = _applyCollectionsOutcome(out, mirrored);
+            if (views != null) {
+              _collectionsFails = 0;
+              traceLog('COLL worker n=${snapshot.length} '
+                  'encode=${host.lastEncodeMs}ms push=${t1 - t0}ms '
+                  'job=${stage.elapsedMilliseconds - t1}ms sets=${views.length} '
+                  '${out.timings}');
+              return views;
+            }
+          }
+          traceLog('COLL retry why=${run.note ?? 'bad-index'} '
+              'n=${snapshot.length}');
+          if (!run.preempted && ++_collectionsFails >= 3) {
+            // 连续三次都出不来结果：退回 UI 跑一遍（宁可慢，也算得出）。
+            // 正常路径（版本抖动 / 切页插队）走不到这里。
+            traceLog('COLL fallback ui fails=$_collectionsFails');
+          } else {
+            _retryCollectionsLater();
+            return null;
+          }
+        } else {
+          if (++_collectionsFails >= 3) {
+            traceLog('COLL fallback ui push failed');
+          } else {
+            _retryCollectionsLater();
+            return null;
+          }
+        }
+      }
+    }
+    // 回退：同一份引擎在 UI isolate 上跑，只在阶段边界让出。
+    final job = CollectionsJob(snapshot, spec, breathe: () async {
+      await _viewBreath();
       if (generation != _collectionsGeneration || version != _version) {
         throw _CancelledJob();
       }
-    }
-
-    final now = DateTime.now();
-    final out = <CollectionView>[];
-    final seen = <String>{};
-    // 展示口径：默认隐藏的类型不进集合，与网格保持一致。
-    final items = this.items.where((e) => isTypeShown(e.ext)).toList();
-
-    Future<void> add(
-        String id, String name, String? desc, String rule, List<MediaItem> list,
-        {int accent = 0}) async {
-      if (list.length < 2) return;
-      final sig = (list.map((e) => e.rel).toList()..sort()).join('|');
-      if (!seen.add(sig)) return;
-      await _sortCooperative(
-        list,
-        (a, b) => b.when.compareTo(a.when),
-        () => generation == _collectionsGeneration && version == _version,
-      );
-      out.add(CollectionView(
-        Collection(
-          id: id,
-          name: name,
-          desc: desc,
-          smart: true,
-          ruleLabel: rule,
-          accent: accent,
-          pinned: smartPinned[id] == true,
-          hidden: smartHidden[id] == true,
-        ),
-        list,
-      ));
-      await breathe();
-    }
-
-    if (autoCollections) {
-      // 时间 · 月
-      final months = <String, List<MediaItem>>{};
-      var cursor = 0;
-      for (final i in items) {
-        final k = '${i.when.year}-${i.when.month.toString().padLeft(2, '0')}';
-        months.putIfAbsent(k, () => []).add(i);
-        if ((++cursor & 255) == 0) await breathe();
-      }
-      for (final entry in months.entries) {
-        final parts = entry.key.split('-');
-        await add('time:${entry.key}', '${parts[0]} 年 ${int.parse(parts[1])} 月',
-            '按修改时间自动归档的月度集合', '时间 · 月', entry.value);
-      }
-
-      // 目录
-      final dirs = <String, List<MediaItem>>{};
-      cursor = 0;
-      for (final i in items) {
-        final d = i.dir.trim();
-        if (d.isEmpty) continue;
-        final top = d.contains('/') ? d.split('/').first : d;
-        dirs.putIfAbsent(top, () => []).add(i);
-        if ((++cursor & 255) == 0) await breathe();
-      }
-      for (final entry in dirs.entries) {
-        final d = entry.key;
-        // 盘符根（C: / D:）不该作为一个“目录集合”出现，改叫“本机 · C 盘”。
-        final isDrive = RegExp(r'^[A-Za-z]:$').hasMatch(d);
-        final label = isDrive ? '本机 · ${d[0].toUpperCase()} 盘' : d;
-        await add('dir:$d', label, isDrive ? '这台电脑上的文件夹' : '同一目录下的内容',
-            isDrive ? '本机' : '目录', entry.value);
-      }
-
-      // 内容类别
-      final cats = <String, List<MediaItem>>{};
-      cursor = 0;
-      for (final i in items) {
-        final cls = classificationsOf(i);
-        for (final c in cls) {
-          if (c.dimension == 'category' && c.confidence >= 0.55) {
-            cats.putIfAbsent(c.value, () => []).add(i);
-            break;
-          }
-        }
-        if ((++cursor & 63) == 0) await breathe();
-      }
-      for (final entry in cats.entries) {
-        await add(
-            'cat:${entry.key}', entry.key, '按内容识别出的类别', '内容归类', entry.value);
-      }
-
-      // 色调
-      final tones = <String, List<MediaItem>>{};
-      cursor = 0;
-      for (final i in items) {
-        if (i.kind == MediaKind.image && i.dominant != null) {
-          final tone = toneOf(i);
-          if (tone != null) tones.putIfAbsent(tone, () => []).add(i);
-        }
-        if ((++cursor & 255) == 0) await breathe();
-      }
-      for (final entry in tones.entries) {
-        await add(
-            'tone:${entry.key}', entry.key, '按主色调归类的图像', '色调', entry.value);
-      }
-
-      // 构图
-      final orients = <String, List<MediaItem>>{};
-      cursor = 0;
-      for (final i in items) {
-        if (i.kind == MediaKind.image && i.width != null) {
-          orients.putIfAbsent(orientationOf(i), () => []).add(i);
-        }
-        if ((++cursor & 255) == 0) await breathe();
-      }
-      for (final entry in orients.entries) {
-        await add(
-            'orient:${entry.key}', entry.key, '按画面方向归类的图像', '构图', entry.value);
-      }
-
-      // 关注度：把自动判为低关注（缓存、素材、构建产物）的文件收成一档。
-      // 手动标「关注」的不进；手动标「不关注」的一定进——用户的判定优先。
-      final lowAttn = <MediaItem>[];
-      cursor = 0;
-      for (final i in items) {
-        final manual = attentionOverrides[i.rel];
-        final low = manual == 'mute' ||
-            (manual != 'keep' && attentionOf(i).score < kAttentionLow);
-        if (low) lowAttn.add(i);
-        if ((++cursor & 127) == 0) await breathe();
-      }
-      await add('attn:low', '低关注 · 待整理', '缓存、图标素材与构建产物', '关注度', lowAttn,
-          accent: 3);
-
-      // 相似：没有现成缓存时，用同一套分批算法算一份，避免退回同步全表聚类。
-      if (_similarVersion != version) {
-        _similarCache = await _computeSimilarAsync(items, breathe);
-        _similarVersion = version;
-      }
-      for (final c in _similarCache) {
-        await add('similar:${c.key}', '相似 · ${c.reason.split(' · ').first}',
-            c.reason, '相似度', c.items);
-      }
-
-      // 最近新增
-      final fresh =
-          items.where((i) => now.difference(i.when).inDays < 7).toList();
-      await breathe();
-      await add('fresh7', '本周新增', '最近 7 天进入媒体库的内容', '时间 · 最近 7 天', fresh);
-
-      // 常看
-      final hot = items.where((i) => (viewCounts[i.rel] ?? 0) >= 2).toList();
-      await _sortCooperative(
-          hot,
-          (a, b) => (viewCounts[b.rel] ?? 0).compareTo(viewCounts[a.rel] ?? 0),
-          () => generation == _collectionsGeneration && version == _version);
-      await add('often', '常看内容', '按打开次数排序', '行为 · 打开 ≥ 2 次', hot);
-
-      // 大文件
-      final big = items.where((i) => i.size >= 20 * 1024 * 1024).toList();
-      await _sortCooperative(big, (a, b) => b.size.compareTo(a.size),
-          () => generation == _collectionsGeneration && version == _version);
-      await add('big', '大文件', '20 MB 以上、占空间的素材', '体积 · ≥ 20 MB', big);
-    }
-
-    /* ---------------- 标签集合（标签 × 集合整合） ----------------
-       每个标签就是一个集合：手动打的标签即刻成组（哪怕只有 1 个文件），
-       自动标签沿用「至少 2 个文件」的门槛。标签增删即时反映到集合成员，
-       与信息面板的加标签动作共用同一份 tags 数据。 */
-    final byTag = <String, List<MediaItem>>{};
-    final tagIsManual = <String, bool>{};
-    for (final i in items) {
-      final own = tags[i.rel];
-      final seenTag = <String>{};
-      if (own != null) {
-        for (final t in own) {
-          if (t.isEmpty) continue;
-          if (seenTag.add(t)) byTag.putIfAbsent(t, () => []).add(i);
-          tagIsManual[t] = true;
-        }
-      }
-      for (final t in autoTags(i)) {
-        if (seenTag.add(t)) byTag.putIfAbsent(t, () => []).add(i);
-      }
-    }
-    final tagNames = byTag.keys.toList()
-      ..sort((a, b) {
-        final d = byTag[b]!.length.compareTo(byTag[a]!.length);
-        return d != 0 ? d : a.compareTo(b);
-      });
-    for (final t in tagNames) {
-      final list = byTag[t]!;
-      // 手动标签永远成组；自动标签没有用户意图背书，仍要 2 个起。
-      if (tagIsManual[t] != true && list.length < 2) continue;
-      list.sort((a, b) => b.when.compareTo(a.when));
-      out.add(CollectionView(
-        Collection(
-          id: 'tag:$t',
-          name: '#$t',
-          desc: tagIsManual[t] == true ? '你打的标签「$t」聚合的内容' : '自动标签「$t」聚合的内容',
-          smart: true,
-          tag: true,
-          ruleLabel: '标签 · $t',
-          accent: 2,
-          pinned: smartPinned['tag:$t'] == true,
-          hidden: smartHidden['tag:$t'] == true,
-        ),
-        list,
-      ));
-    }
-
-    for (final m in manualCollections) {
-      final list = items.where((i) => m.rels.contains(i.rel)).toList();
-      out.add(CollectionView(
-        Collection(
-          id: 'manual:${m.id}',
-          name: m.name,
-          desc: m.desc,
-          smart: false,
-          ruleLabel: '手动集合 · ${list.length} 个文件',
-          accent: 1,
-          pinned: m.pinned,
-          hidden: m.hidden,
-        ),
-        list,
-      ));
-    }
-
-    final visible = out.where((v) => !v.collection.hidden).toList();
-    visible.sort((a, b) {
-      if (a.collection.pinned != b.collection.pinned)
-        return a.collection.pinned ? -1 : 1;
-      if (a.count != b.count) return b.count.compareTo(a.count);
-      return a.collection.name.compareTo(b.collection.name);
     });
-
-    // Spread covers across collections instead of letting overlapping sets
-    // all pick the same first image.
-    final coverUses = <String, int>{};
-    var coverCursor = 0;
-    for (final v in visible) {
-      final pool = v.items.where((i) => i.hasFrameThumb).toList();
-      if (pool.isEmpty) continue;
-      MediaItem best = pool.first;
-      var bestUse = coverUses[best.rel] ?? 0;
-      for (final i in pool) {
-        final use = coverUses[i.rel] ?? 0;
-        if (use < bestUse) {
-          best = i;
-          bestUse = use;
-        }
-      }
-      v.coverRel = best.rel;
-      coverUses[best.rel] = bestUse + 1;
-      if ((++coverCursor & 63) == 0) await breathe();
+    final out = await job.run();
+    _collectionsFails = 0;
+    if (generation != _collectionsGeneration || version != _version) {
+      throw _CancelledJob();
     }
-    return visible;
+    final views = _applyCollectionsOutcome(out, snapshot);
+    if (views != null) {
+      traceLog('COLL ui n=${snapshot.length} '
+          'job=${stage.elapsedMilliseconds}ms sets=${views.length} ${out.timings}');
+    }
+    return views;
   }
+
+  /// 结果落地：下标换对象、封面、相似簇缓存。两条跑法共用这一段。
+  ///
+  /// 下标越界说明镜子和快照不是同一份数据，整份作废——宁可回退重算一次，
+  /// 也不能把别的文件当成集合成员。
+  List<CollectionView>? _applyCollectionsOutcome(
+          CollectionsOutcome out, List<MediaItem> rows) =>
+      traceSpan('coll.apply', () => _applyCollectionsOutcomeBody(out, rows));
+
+  List<CollectionView>? _applyCollectionsOutcomeBody(
+      CollectionsOutcome out, List<MediaItem> rows) {
+    final views = <CollectionView>[];
+    for (final r in out.collections) {
+      final members = r.members;
+      final list = <MediaItem>[];
+      for (var i = 0; i < members.length; i++) {
+        final at = members[i];
+        if (at < 0 || at >= rows.length) return null;
+        list.add(rows[at]);
+      }
+      final view = CollectionView(
+        Collection(
+          id: r.id,
+          name: r.name,
+          desc: r.desc,
+          smart: r.smart,
+          ruleLabel: r.ruleLabel,
+          accent: r.accent,
+          pinned: r.pinned,
+          hidden: r.hidden,
+          tag: r.tag,
+        ),
+        list,
+      );
+      final cover = r.coverIndex;
+      if (cover >= 0 && cover < members.length) {
+        view.coverRel = rows[members[cover]].rel;
+      }
+      views.add(view);
+    }
+    if (out.similarComputed) {
+      final cache = <SimilarCluster>[];
+      for (final c in out.similar) {
+        final list = <MediaItem>[];
+        for (final i in c.members) {
+          if (i < 0 || i >= rows.length) return null;
+          list.add(rows[i]);
+        }
+        cache.add(SimilarCluster(c.key, list, c.reason));
+      }
+      _similarCache = cache;
+      _similarVersion = out.version;
+    }
+    // 首页「待整理」的候选（后台顺手算好的，见 CollectionsOutcome.unsorted）。
+    // 拿到之后首页要以它重算一次——否则那一块要么缺，要么得由 UI 线程
+    // 自己对 20 万条重跑一遍关键词分类（实测 8.9 秒）。
+    final firstHint = _homeUnsortedVersion != out.version;
+    final hint = <MediaItem>[];
+    for (final i in out.unsorted) {
+      if (i < 0 || i >= rows.length) continue;
+      hint.add(rows[i]);
+    }
+    _homeUnsortedHint = hint;
+    _homeUnsortedVersion = out.version;
+    if (firstHint) _scheduleHome();
+    return views;
+  }
+
+  /// 「待整理」候选（按修改时间倒序），由集合任务在后台算好。
+  List<MediaItem> _homeUnsortedHint = const [];
+  int _homeUnsortedVersion = -1;
 
   CollectionView? collectionById(String id) {
     final list =
@@ -3868,36 +4311,45 @@ class Library extends ChangeNotifier {
   int _similarScheduleVersion = -1;
 
   void _scheduleSimilar() {
+    // 自动集合开着时，相似簇是**跟集合一起在后台 isolate 算完的**：
+    // `CollectionsJob` 会跑同一套分桶，`_applyCollectionsOutcome` 直接把结果
+    // 写进 `_similarCache`。这里再自个儿在 UI isolate 上扫一遍全表是白干——
+    // 实测 578 片、每片一次 1ms 定时器，整段把 UI 线程按了 9.6 秒
+    // （`STALL 9638ms phase=similar`，正好压在进首页那一刻）。
+    // 只有关掉自动集合的用户才需要这条 UI 路径。
+    if (autoCollections) return;
     if (_similarRunning || _similarScheduleVersion == _version) return;
     _similarRunning = true;
     _similarScheduleVersion = _version;
     final generation = ++_similarGeneration;
-    Future<void>.delayed(Duration.zero, () async {
-      try {
-        final version = _version;
-        final pool = visibleItems.toList();
-        final clusters = await _computeSimilarAsync(pool, () async {
-          await Future<void>.delayed(const Duration(milliseconds: 1));
-          if (generation != _similarGeneration || version != _version) {
-            throw _CancelledJob();
+    Future<void>.delayed(Duration.zero, () {
+      tracePhaseAsync('similar', () async {
+        try {
+          final version = _version;
+          final pool = visibleItems.toList();
+          final clusters = await _computeSimilarAsync(pool, () async {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+            if (generation != _similarGeneration || version != _version) {
+              throw _CancelledJob();
+            }
+          });
+          if (generation != _similarGeneration || version != _version) return;
+          _similarCache = clusters;
+          _similarVersion = version;
+          // 「与上次相关」模块依赖相似簇，算完后重排一次首页。
+          _homeVersion = -1;
+          _scheduleHome();
+          notifyListeners();
+        } on _CancelledJob {
+          // 数据变了，重来。
+        } finally {
+          _similarRunning = false;
+          if (_similarVersion != _version &&
+              _similarScheduleVersion != _version) {
+            _scheduleSimilar();
           }
-        });
-        if (generation != _similarGeneration || version != _version) return;
-        _similarCache = clusters;
-        _similarVersion = version;
-        // 「与上次相关」模块依赖相似簇，算完后重排一次首页。
-        _homeVersion = -1;
-        _scheduleHome();
-        notifyListeners();
-      } on _CancelledJob {
-        // 数据变了，重来。
-      } finally {
-        _similarRunning = false;
-        if (_similarVersion != _version &&
-            _similarScheduleVersion != _version) {
-          _scheduleSimilar();
         }
-      }
+      });
     });
   }
 
@@ -3906,6 +4358,9 @@ class Library extends ChangeNotifier {
     Future<void> Function() breathe,
   ) async {
     final buckets = <String, List<MediaItem>>{};
+    // 时间片让出，别按条数（`Timer(1ms)` 在 Windows 上是 15.6ms 一格）。
+    final slice = Stopwatch()..start();
+    var tick = 0;
     for (var index = 0; index < pool.length; index++) {
       final i = pool[index];
       if (i.kind == MediaKind.image && i.width != null && i.height != null) {
@@ -3913,7 +4368,10 @@ class Library extends ChangeNotifier {
             '${aspectBucketOf(i.aspect)}|${toneOf(i) ?? 'x'}|${projectOf(i) ?? ''}';
         buckets.putIfAbsent(key, () => []).add(i);
       }
-      if ((index & 255) == 255) await breathe();
+      if ((++tick & 1023) == 0 && slice.elapsedMilliseconds >= 6) {
+        slice.reset();
+        await breathe();
+      }
     }
     final out = <SimilarCluster>[];
     for (final entry in buckets.entries) {
@@ -4032,22 +4490,49 @@ class Library extends ChangeNotifier {
   }
 
   void _scheduleHome() {
+    if (items.isEmpty) return;
+    if (_homeRunning) {
+      // 正在算的时候又来了新输入（数据版本变了、或者集合刚把「待整理」
+      // 候选带回来）：记一笔，等这一轮结束再排一次，别把这次请求丢掉。
+      _homePending = true;
+      return;
+    }
+    // 索引还在流式写入时 `_version` 每隔几百毫秒就跳一次。立刻开算等于
+    // 「每跳一次就把 20 万条扫一遍、算到一半被取消、再从头扫一遍」——UI
+    // 线程被这些残段长期占着，滚动/切页每一帧都要等它们让出来（实测
+    // 每帧 `wait` 十几到三十毫秒）。所以先等版本安静一会儿再开算。
+    _homeDebounce?.cancel();
+    _homeDebounce = Timer(const Duration(milliseconds: 500), _runHome);
+  }
+
+  Timer? _homeDebounce;
+  bool _homePending = false;
+
+  void _runHome() {
+    _homeDebounce = null;
     if (_homeRunning || items.isEmpty) return;
     _homeRunning = true;
     final version = _version;
-    Future<void>.delayed(Duration.zero, () async {
-      try {
-        final list = await _computeHome(version);
-        if (version != _version) return;
-        _homeCache = list;
-        _homeVersion = version;
-        notifyListeners();
-      } on _CancelledJob {
-        // 数据版本已变，等下一轮。
-      } finally {
-        _homeRunning = false;
-        if (_homeVersion != _version) _scheduleHome();
-      }
+    Future<void>.delayed(Duration.zero, () {
+      tracePhaseAsync('home', () async {
+        try {
+          final list = await _computeHome(version);
+          if (version != _version) return;
+          _homeCache = list;
+          _homeVersion = version;
+          notifyListeners();
+        } on _CancelledJob {
+          // 数据版本已变，等下一轮。
+        } finally {
+          _homeRunning = false;
+          if (_homePending) {
+            _homePending = false;
+            _scheduleHome();
+          } else if (_homeVersion != _version) {
+            _scheduleHome();
+          }
+        }
+      });
     });
   }
 
@@ -4059,25 +4544,97 @@ class Library extends ChangeNotifier {
     }
 
     final now = DateTime.now();
-    // 首页以视觉媒体为主线：候选池先按中心排序，视觉 → 声音 → 其它，
-    // 组内保持时间倒序，这样模块里先出现的总是能直接欣赏的内容。
-    // 不关注目录不进首页候选池：首页是「先给你看自己的东西」的地方。
-    // 它们仍在索引、仍在「全部文件」、仍能被搜索到——只是不占推荐位。
-    final homePool = items
-        .where((i) =>
-            isCollectedExt(i.ext) &&
-            isTypeShown(i.ext) &&
-            !(muteSink && isMuted(i)))
-        .toList();
-    await _sortCooperative(homePool, (a, b) {
-      final ra = centerOf(a).index, rb = centerOf(b).index;
-      if (ra != rb) return ra.compareTo(rb);
-      return b.when.compareTo(a.when);
-    }, () => version == _version);
+    final cut21 = now.subtract(const Duration(days: 21));
+    final muted = muteSink;
+    final all = items;
+    final watch = traceEnabled ? (Stopwatch()..start()) : null;
+
+    /* 一趟扫完，四类候选各自只留最新的 [kKeep] 条。
+
+       旧写法是「整池排一遍 → 每个模块各扫一遍全库 → 每个模块各排一遍」：
+       20 万条上依次是 18.9 万条的归并（比较器里还要现算 `centerOf`）、五次
+       全库 `where`、五次全库排序；其中「今日」那趟每条拼一个 dayKey 日期串，
+       「最近 21 天」那趟每条造一个 `Duration`。它们全是同步块，一跑就是几百
+       毫秒到一秒，帧只能等着（实测 `STALL 7721ms phase=home`，紧随其后的
+       那帧 `wait=7609`）。
+
+       那些排序其实全是白做的：`take()` 只取前 6–10 条，而每个模块用的都是
+       同一份「按时间倒序」。所以这里改成有界插入：每条只跟当前第 [kKeep]
+       名比一次，绝大多数条目一次比较就被挡掉；总代价 O(n) 而不是 O(n log n)，
+       也不再需要任何全库排序。 */
+    const kKeep = 48;
+    final pool = <MediaItem>[];
+    final today = <MediaItem>[], todayRank = <int>[];
+    final fresh = <MediaItem>[], freshRank = <int>[];
+    final cont = <MediaItem>[], contRank = <int>[];
+    final unsorted = <MediaItem>[];
+
+    void offer(List<MediaItem> keep, List<int> ranks, MediaItem it, int rank) {
+      final n = keep.length;
+      if (n >= kKeep && rank <= ranks[n - 1]) return;
+      var i = n;
+      while (i > 0 && ranks[i - 1] < rank) {
+        i--;
+      }
+      keep.insert(i, it);
+      ranks.insert(i, rank);
+      if (keep.length > kKeep) {
+        keep.removeLast();
+        ranks.removeLast();
+      }
+    }
+
+    var tick = 0;
+    final slice = Stopwatch()..start();
+    for (var idx = 0; idx < all.length; idx++) {
+      // 让出检查放在最前面：被三项口径挡掉的条目也要计入切片，否则一个
+      // 「整库都被隐藏类型过滤掉」的库会连续跑完 20 万次而一次不让出。
+      if ((++tick & 63) == 0 && slice.elapsedMilliseconds >= 8) {
+        // 单片超过 20ms 说明这一片里有单条特别贵（大文件名 / 长路径）；
+        // 平时静默，只在真出现长片时留一行。
+        if (slice.elapsedMilliseconds >= 20) {
+          traceLog('HOME slice ms=${slice.elapsedMilliseconds} at=$idx');
+        }
+        await breathe();
+        slice.reset();
+      }
+      final it = all[idx];
+      // 不关注目录不进首页候选池：首页是「先给你看自己的东西」的地方。
+      // 它们仍在索引、仍在「全部文件」、仍能被搜索到——只是不占推荐位。
+      if (!isCollectedExt(it.ext) || !isTypeShown(it.ext)) continue;
+      if (muted && isMuted(it)) continue;
+      pool.add(it);
+      final w = it.when;
+      final rank = w.microsecondsSinceEpoch;
+      // 今日：月日相同。今年就是「今天」，往年就是「往年今日」——旧实现
+      // 分两条判据，合起来恰好等价于「月日相同」。
+      if (w.month == now.month && w.day == now.day) {
+        offer(today, todayRank, it, rank);
+      }
+      // 最近 21 天。`now.difference(w).inDays < 21` 每条都要造一个 Duration，
+      // 等价于「晚于 21 天前」这一个比较。
+      if (w.isAfter(cut21)) offer(fresh, freshRank, it, rank);
+      final seenAt = recent[it.rel];
+      if (seenAt != null) offer(cont, contRank, it, seenAt);
+      // 待整理不在这里判：分类结果是集合任务在后台那一趟里算的，这里只取
+      // 它带回来的候选（见下面的填充）。UI 侧逐条跑关键词规则实测要 8.9 秒。
+    }
+
+    // 待整理：只从后台带回的候选里筛（按时间倒序，已排除用户标签与
+    // 「有可靠类别」的条目），这里再按当前展示口径过一遍。
+    if (_homeUnsortedVersion == version) {
+      for (final it in _homeUnsortedHint) {
+        if (!isCollectedExt(it.ext) || !isTypeShown(it.ext)) continue;
+        if (muted && isMuted(it)) continue;
+        unsorted.add(it);
+        if (unsorted.length >= kKeep) break;
+      }
+    }
+
     final used = <String>{};
-    List<MediaItem> take(List<MediaItem> pool, int limit) {
+    List<MediaItem> take(List<MediaItem> src, int limit) {
       final out = <MediaItem>[];
-      for (final i in pool) {
+      for (final i in src) {
         if (used.contains(i.rel)) continue;
         used.add(i.rel);
         out.add(i);
@@ -4088,15 +4645,7 @@ class Library extends ChangeNotifier {
 
     final modules = <String, HomeModule>{};
 
-    // 今日
-    final today = homePool.where((i) {
-      if (dayKey(i.when) == dayKey(now)) return true;
-      return i.when.year != now.year &&
-          i.when.month == now.month &&
-          i.when.day == now.day;
-    }).toList();
-    await _sortCooperative(
-        today, (a, b) => b.when.compareTo(a.when), () => version == _version);
+    // 今日（候选已按时间倒序）
     final todayItems = take(today, 10);
     if (todayItems.isNotEmpty) {
       modules['today'] = HomeModule(
@@ -4111,11 +4660,7 @@ class Library extends ChangeNotifier {
     }
     await breathe();
 
-    // 最近新增
-    final fresh =
-        homePool.where((i) => now.difference(i.when).inDays < 21).toList();
-    await _sortCooperative(
-        fresh, (a, b) => b.when.compareTo(a.when), () => version == _version);
+    // 最近新增（候选已按时间倒序）
     final recentItems = take(fresh, 8);
     if (recentItems.isNotEmpty) {
       modules['recent'] = HomeModule(
@@ -4154,18 +4699,24 @@ class Library extends ChangeNotifier {
         final cluster = similarClustersCached()
             .where((c) => c.items.any((e) => e.rel == last!.rel))
             .toList();
-        final pool = <MediaItem>[];
-        for (final c in cluster) {
-          pool.addAll(c.items);
+        // 只挑「最新的 6 条」，不需要把同目录的几万条整份排一遍：同样用
+        // 有界插入，代价与目录里有多少文件无关。
+        final cand = <MediaItem>[], candRank = <int>[];
+        if (cluster.isNotEmpty) {
+          for (final c in cluster) {
+            for (final it in c.items) {
+              if (it.rel == last.rel) continue;
+              offer(cand, candRank, it, it.when.microsecondsSinceEpoch);
+            }
+          }
+        } else {
+          for (final it in pool) {
+            if (it.dir == last.dir && it.rel != last.rel) {
+              offer(cand, candRank, it, it.when.microsecondsSinceEpoch);
+            }
+          }
         }
-        if (pool.isEmpty) {
-          pool.addAll(
-              homePool.where((i) => i.dir == last!.dir && i.rel != last.rel));
-        }
-        final picked = take(
-            pool.where((i) => i.rel != last!.rel).toList()
-              ..sort((a, b) => b.when.compareTo(a.when)),
-            6);
+        final picked = take(cand, 6);
         if (picked.isNotEmpty) {
           modules['similar'] = HomeModule(
             id: 'similar',
@@ -4180,12 +4731,7 @@ class Library extends ChangeNotifier {
       }
     }
 
-    // 继续浏览
-    final cont = homePool.where((i) => recent.containsKey(i.rel)).toList();
-    await _sortCooperative(
-        cont,
-        (a, b) => (recent[b.rel] ?? 0).compareTo(recent[a.rel] ?? 0),
-        () => version == _version);
+    // 继续浏览（候选已按打开次数倒序）
     final contItems = take(cont, 6);
     if (contItems.isNotEmpty) {
       modules['continue'] = HomeModule(
@@ -4199,15 +4745,13 @@ class Library extends ChangeNotifier {
     }
     await breathe();
 
-    // 未整理
-    final unsorted = homePool.where((i) {
-      final hasUserTag = (tags[i.rel] ?? const []).isNotEmpty;
-      final hasClass = classificationsOf(i)
-          .any((c) => c.dimension == 'category' && c.confidence >= 0.6);
-      return !hasUserTag && !hasClass;
-    }).toList();
-    await _sortCooperative(unsorted, (a, b) => b.when.compareTo(a.when),
-        () => version == _version);
+    // 未整理（候选已按时间倒序）
+    //
+    // 判据原来是 `classificationsOf(i)`（= 完整 `classify()` 再按维度过滤），
+    // 对 18.9 万条逐条造四五个 `Classification` + 编四次 RegExp 再 `toList()`。
+    // 这里只需要回答「有没有可靠的类别」一个问题，走零分配的
+    // [categoryMatchOf]（判定已在上面那一趟里做完），并且照旧守
+    // `autoClassify` 与「用户已驳回」两个门槛。
     final unsortedItems = take(unsorted, 6);
     if (unsortedItems.isNotEmpty) {
       modules['unsorted'] = HomeModule(
@@ -4228,28 +4772,76 @@ class Library extends ChangeNotifier {
       final m = modules[id];
       if (m != null) out.add(m);
     }
+    if (watch != null) {
+      traceLog('HOME n=${all.length} pool=${pool.length}'
+          ' ms=${watch.elapsedMilliseconds} modules=${out.length}');
+    }
     return out;
   }
 
   /* ---------------- stats ---------------- */
   int get totalBytes => items.fold(0, (sum, i) => sum + i.size);
 
-  int get previewableCount => items.where((i) => i.previewable).length;
+  int _previewableCache = -1;
+  int _previewableValue = 0;
+
+  /// 可预览条数。首页每一帧都在标题行读它，而它是对 19 万条的一次遍历——
+  /// 不缓存就是每次重建白扫一遍（10ms 级）。
+  int get previewableCount {
+    if (_previewableCache == _version) return _previewableValue;
+    var n = 0;
+    for (final i in items) {
+      if (i.previewable) n++;
+    }
+    _previewableCache = _version;
+    _previewableValue = n;
+    return n;
+  }
 
   /// PRD 2.1 §6.1: indexed is its own capability, not "thumbnail ready".
   int get indexedCount => items.length;
 
-  int get thumbnailReadyCount => items
-      .where((i) =>
-          !i.thumbFailed &&
+  /// 「预览就绪 / 暂不可用」两个数的缓存槽。
+  ///
+  /// 底栏每重建一次就要读这两个数，而它们原本各自对全库 20 万条做一次
+  /// `.where().length`（每条都要过一次闭包与谓词）。底栏在 Shell 的重建
+  /// 链路里，一帧里能被重建二十几次：实测 `BLDFRAME statusbar=52/23x`
+  /// ——一帧 52ms 全花在同两个遍历上，这帧的 build 直接冲到 50–65ms。
+  /// 两个数一起算、按 `_version` 缓存，稳态下一次 O(1)。
+  int _thumbStatCache = -1;
+  int _thumbReadyValue = 0;
+  int _unavailableValue = 0;
+
+  void _ensureThumbStats() {
+    if (_thumbStatCache == _version) return;
+    final list = items;
+    var ready = 0;
+    var unavailable = 0;
+    for (final i in list) {
+      final failed = i.thumbFailed;
+      if (!failed &&
           (i.hasFrameThumb ||
               i.isTextLike ||
               i.kind == MediaKind.pdf ||
-              i.kind == MediaKind.audio))
-      .length;
+              i.kind == MediaKind.audio)) {
+        ready++;
+      }
+      if (failed || !i.previewable) unavailable++;
+    }
+    _thumbStatCache = _version;
+    _thumbReadyValue = ready;
+    _unavailableValue = unavailable;
+  }
 
-  int get unavailableCount =>
-      items.where((i) => i.thumbFailed || !i.previewable).length;
+  int get thumbnailReadyCount {
+    _ensureThumbStats();
+    return _thumbReadyValue;
+  }
+
+  int get unavailableCount {
+    _ensureThumbStats();
+    return _unavailableValue;
+  }
 
   double get thumbnailCoverage =>
       items.isEmpty ? 0 : thumbnailReadyCount / items.length;

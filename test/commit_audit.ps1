@@ -11,7 +11,8 @@
 #        pre-commit 会被 gate.ps1 以退出码 3 拒绝，直到 `gate.ps1 -ClearBypass`
 #        补跑通过。GATED 时清除标记。
 #
-#   有 FAIL 的报告也不算通过——那是「跳过了一次该被拦的提交」。
+#   有 FAIL 的报告不算通过——那是「跳过了一次该被拦的提交」。现在只有
+#   `结论：**PASS**` 才算通过；PASS-WITH-FLAKY 这个状态已经从 runner 里删除。
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -27,14 +28,17 @@ $committedAt = (Invoke-Git @('log', '-1', '--pretty=%ct')) | Select-Object -Firs
 if (-not $committedAt) { exit 0 }
 $commit = [DateTimeOffset]::FromUnixTimeSeconds([int64]$committedAt).LocalDateTime
 
-# 最近的一份「回归门禁」报告：目录名是 yyyyMMdd-HHmmss。
-# 注意排除 `stress-*` 压测报告——它不是提交门禁的判定依据，别让它抢走 GATED。
+# 最近的一份门禁报告：优先 `gate-<yyyyMMdd-HHmmss>\report.md`（gate.ps1 写的，
+# 结论 = 回归 ∧ 压测）。没有 gate-* 时才回退到 run_all 自己的报告目录。
 $reports = Join-Path $PSScriptRoot 'reports'
 $latest = $null
 if (Test-Path -LiteralPath $reports) {
-  $latest = Get-ChildItem -LiteralPath $reports -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'report.md')) } |
-    Sort-Object Name -Descending | Select-Object -First 1
+  $dirs = @(Get-ChildItem -LiteralPath $reports -Directory -ErrorAction SilentlyContinue |
+    Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'report.md')) })
+  $latest = @($dirs | Where-Object { $_.Name -match '^gate-\d{8}-\d{6}$' } | Sort-Object Name -Descending) | Select-Object -First 1
+  if (-not $latest) {
+    $latest = @($dirs | Where-Object { $_.Name -match '^\d{8}-\d{6}$' } | Sort-Object Name -Descending) | Select-Object -First 1
+  }
 }
 
 $old = [datetime]::MinValue
@@ -52,13 +56,13 @@ if ($latest) {
   # 「这一次提交之前跑出来的」才算数：报告目录时间要落在上一个提交之后。
   $stampDir = $latest.Name
   $reportTime = [datetime]::MinValue
-  if ($stampDir -match '^(\d{8})-(\d{6})$') {
-    $reportTime = [datetime]::ParseExact(($stampDir -replace '-', ''), 'yyyyMMddHHmmss', $null)
+  if ($stampDir -match '^(?:gate-)?(\d{8})-(\d{6})$') {
+    $reportTime = [datetime]::ParseExact(($Matches[1] + $Matches[2]), 'yyyyMMddHHmmss', $null)
   }
   $fresh = ($reportTime -ne [datetime]::MinValue) -and ($reportTime -ge $old.AddSeconds(-1))
 }
 
-$ok = $fresh -and ($verdict -ne 'FAIL' -and $verdict -ne '')
+$ok = $fresh -and ($verdict -eq 'PASS')
 $tag = if ($ok) { 'GATED  ' } else { 'NO-GATE' }
 $detail = if ($latest) { "$($latest.Name)（$(if ($verdict) { $verdict } else { '无结论' })）" } else { '没有报告' }
 $row = '{0} {1}  {2:yyyy-MM-dd HH:mm:ss}  {3}  {4}' -f $tag, $hash, $commit, $detail, $subject
@@ -84,5 +88,5 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 Write-Host ("[Mediary] 审计：本次提交 {0} 没有对应的通过门禁（{1}）。" -f $hash, $detail) -ForegroundColor Yellow
 Write-Host ("[Mediary] 已记入 _gate_audit.log，并落 .gate-bypass；下一次提交会被拒绝。" -f $row) -ForegroundColor Yellow
-Write-Host ("[Mediary] 补验证：powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1 -ClearBypass -Fast") -ForegroundColor Yellow
+Write-Host ("[Mediary] 补验证：powershell -NoProfile -ExecutionPolicy Bypass -File test\gate.ps1 -ClearBypass（全量，不能用快档销账）") -ForegroundColor Yellow
 exit 0

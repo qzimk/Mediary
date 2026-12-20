@@ -41,6 +41,11 @@ std::vector<std::string> GetCommandLineArguments() {
   return command_line_arguments;
 }
 
+bool AutomationNoActivate() {
+  // 只看「有没有这一个变量」，不看值：脚本里置 1/true 都算，取消设置才算用户路径。
+  return ::GetEnvironmentVariableW(L"MEDIARY_NOACTIVATE", nullptr, 0) > 0;
+}
+
 std::string Utf8FromUtf16(const wchar_t* utf16_string) {
   if (utf16_string == nullptr) {
     return std::string();
@@ -66,4 +71,26 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string) {
     return std::string();
   }
   return utf8_string;
+}
+
+void LogExit(const char* who) {
+  wchar_t path[MAX_PATH];
+  if (::GetModuleFileNameW(nullptr, path, MAX_PATH) == 0) {
+    return;
+  }
+  wchar_t* slash = wcsrchr(path, L'\\');
+  if (slash == nullptr) {
+    return;
+  }
+  wcscpy_s(slash + 1, MAX_PATH - static_cast<size_t>(slash + 1 - path),
+           L"_exit.log");
+  FILE* f = nullptr;
+  if (_wfopen_s(&f, path, L"a, ccs=UTF-8") != 0 || f == nullptr) {
+    return;
+  }
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  fwprintf(f, L"%lu %02d:%02d:%02d.%03d %hs\n", ::GetCurrentProcessId(),
+           st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, who);
+  fclose(f);
 }

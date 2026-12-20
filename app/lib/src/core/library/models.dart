@@ -253,3 +253,28 @@ class _CancelledJob implements Exception {
   const _CancelledJob();
 }
 
+/// 一件「预估 >300ms」的重活，等着用户点「开始」。
+///
+/// 为什么要有这么一层：首次索引一个盘、全量重扫、整盘脏了要重算，这些
+/// 都是分钟级的活。以前它们由后台静默发起，用户看到的是「点一下，界面
+/// 莫名忙了几分钟」。现在一律先出一条横向许可条，写明**做什么 / 多少条目 /
+/// 大约多久**，点了才开始。
+class PendingHeavy {
+  const PendingHeavy({
+    required this.kind,
+    required this.drive,
+    required this.title,
+    required this.detail,
+    required this.runningNote,
+  });
+
+  /// `index` = 首次索引这个盘；`rebuild` = 整盘脏了 / 用户要求重扫。
+  final String kind;
+
+  /// 目标盘符（大写）。null 表示整机（多盘一次扫完）。
+  final String? drive;
+  final String title;
+  final String detail;
+  final String runningNote;
+}
+

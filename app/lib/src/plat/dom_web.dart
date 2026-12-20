@@ -144,6 +144,9 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
   }
 }
 
+/// 浏览器里解码器由 `<audio>` 元素自己管，没有「先装载内核」这一步。
+void prewarmAudioEngine() {}
+
 AudioClip? openAudioClip(String url, {double volume = 1}) {
   try {
     final el = web.HTMLAudioElement();

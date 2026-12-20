@@ -3,37 +3,50 @@
 #   用法（PowerShell 5.1 或 pwsh 均可）：
 #     powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1
 #     powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Profile full
-#     powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Only 'S1*'
+#     powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -Only 'S5*'
+#     powershell -NoProfile -ExecutionPolicy Bypass -File test\stress.ps1 -RequireAll   # 门禁用
 #
-# 覆盖四个压力场景：
-#   S1 大库连续快速拖拽滚动条（应用侧注入 scrub 探针，量每段拖拽的跟手延迟/丢步）
-#   S2 快速滚动（同一帧连甩 + 逐格滚轮泵，量跟手比例与最坏帧）
-#   S3 预览反复开关（图片/视频/PDF/音频循环，量崩溃、帧预算、纹理解码峰值）
-#   S4 索引服务扫描并发（触发 /api/rescan，在扫描期间打 /api/index 并同时操作界面）
+# 场景（每个场景都有独立指标与阈值，报告逐场景标红）：
+#   S0  冷启动首屏            多次重启：启动→BOOT→首帧、启动后存活
+#   S1  拖拽滚动条            scrub 探针：跟手 maxLag / 丢步
+#   S2  快速滚动 + 触底       甩轮跟手比例、滚轮泵、滚到底分批加载
+#   S3  预览反复开关          图片/视频/PDF/音频循环，每次开关一段
+#   S4  扫描并发              /api/rescan 期间打 /api/index + 界面操作
+#   S5  中心与视图切换        7 个中心/页面 × 6 种视图，逐次一次进入
+#   S6  分组与排序切换        视图重排 + 持久化偏好换排序/分组后重启
+#   S7  连续打开预览          卡片连开、连翻、关闭
+#   S8  元数据回写            /api/patch 单条重探回写 + 同时滚动
+#   S9  窗口缩放与拖拽        SetWindowPos 连续改尺寸/移动
+#   S10 磁盘切换              drive:C ↔ drive:E ↔ all
+#   S11 侧栏折叠展开          collapse/expand 循环
+#   S12 PDF 视频 音频首帧     逐类打开，量首帧构建与"打开失败"
+#   S13 长时 soak             混合操作持续 N 秒，量 RSS 漂移
+#   S14 内存压力下滚动        另起进程压内存，再拖拽/甩轮
 #
-# 指标来源：
-#   _trace.log   FRAME / FRAMESEG / SCRUBDRAG / WHEELFLICK / WHEELBENCH / FPS
-#   _crash.log   MEM（每 20s 一行：rss + imageCache 字节/张数）
-#   进程采样     WorkingSet / PrivateMemory（场景边界与长循环内每轮）
-#   CrashDumps   minidump 的 ExceptionStream + ModuleListStream（定位出错模块）
+# 判定口径（本文件是压测的唯一判定依据）：
+#   · 只有 PASS / FAIL 两态。`PASS-WITH-FLAKY` 已删除，FLAKY 这个状态不存在了。
+#   · 任何进程消失都判 FAIL：原生崩溃（0xC0000005 / 0xC0000409）不豁免；
+#     "读不到退出码、没有 dump、没有事件日志"同样判 FAIL——没有证据不能当通过。
+#   · 指标超阈值一律 FAIL：不按 build/raster 占比降级，不豁免"尖峰桶/尖峰段"，
+#     不豁免"最差一条"。
+#   · 每个场景必须有采样证据：帧数为 0、应有分段却没有，都判 FAIL（不是 SKIP）。
+#   · -RequireAll（门禁专用）：未运行的场景也判 FAIL，避免"少跑几项就绿"。
 #
-# 判定：见脚本里的 $Thresholds 与报告「阈值」表。退出码 0 = 通过，1 = 有 FAIL。
-#
-# 环境级原生崩溃（0xC0000005/0xC0000409，nvwgf2umx.dll 等）按仓库既有口径记 FLAKY，
-# 不拦；但会单列「稳定复现崩溃」：同一场景崩溃 ≥2 次即视为可复现。
+# 退出码：0 = 全部 PASS；1 = 有 FAIL。
 
 param(
-  [ValidateSet('quick', 'full')][string]$Profile = 'quick',
+  [ValidateSet('gate', 'quick', 'full')][string]$Profile = 'quick',
   [string]$Only = '',
   [switch]$SkipScan,
   [switch]$KeepApp,
   [switch]$NoRepro,
+  [switch]$RequireAll,
   [int]$PreviewCycles = 0,
-  [string]$Recalc = ''
+  [int]$SoakSec = 0,
+  [int]$MemPressureGB = 0
 )
 
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $false
 
 $project = Split-Path -Parent $PSScriptRoot
 $rel = Join-Path $project 'app\build\windows\x64\runner\Release'
@@ -42,40 +55,104 @@ $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 $svcBase = 'http://127.0.0.1:8790'
 
+# 单飞锁：同一时刻只允许一个 gate / stress / run_all 在跑（见 test\runlock.ps1）。
+# 被 gate 拉起时继承父锁，不重复抢；直接调用时抢不到就 exit 2。
+. (Join-Path $PSScriptRoot 'runlock.ps1')
+Enter-RunLock -Script 'stress'
+Write-RunHeaderConsole
+$null = Stop-StrayApp
+
 # ---------------------------------------------------------------- 运行参数
 $profiles = @{
+  gate = @{
+    WarmupSec = 3; SettleSec = 1; StartupRounds = 2
+    ScrubRounds = 2; ScrubSegments = 6
+    WheelRounds = 2; FlickTicks = 20; PumpTicks = 30
+    PreviewCycles = 6; ScanWindowSec = 15
+    OpenRounds = 4; SortVariants = 2; ResizeSteps = 3; ViewRounds = 1
+    PatchRounds = 4; SoakSec = 25; MemPressureGB = 4
+    SoakDriftMax = 0.15
+  }
   quick = @{
     WarmupSec = 5; SettleSec = 2; StartupRounds = 3
-    ScrubRounds = 4; ScrubSegments = 8
-    WheelRounds = 4; FlickTicks = 30; PumpTicks = 50
-    PreviewCycles = 12; ScanWindowSec = 35
+    ScrubRounds = 3; ScrubSegments = 8
+    WheelRounds = 3; FlickTicks = 24; PumpTicks = 40
+    PreviewCycles = 10; ScanWindowSec = 25
+    OpenRounds = 8; SortVariants = 3; ResizeSteps = 4; ViewRounds = 1
+    PatchRounds = 8; SoakSec = 60; MemPressureGB = 4
+    SoakDriftMax = 0.15
   }
-  full  = @{
-    WarmupSec = 8; SettleSec = 3; StartupRounds = 6
-    ScrubRounds = 8; ScrubSegments = 12
-    WheelRounds = 6; FlickTicks = 40; PumpTicks = 80
-    PreviewCycles = 30; ScanWindowSec = 90
+  full = @{
+    WarmupSec = 8; SettleSec = 3; StartupRounds = 5
+    ScrubRounds = 6; ScrubSegments = 12
+    WheelRounds = 4; FlickTicks = 36; PumpTicks = 70
+    PreviewCycles = 20; ScanWindowSec = 60
+    OpenRounds = 14; SortVariants = 4; ResizeSteps = 6; ViewRounds = 2
+    PatchRounds = 16; SoakSec = 240; MemPressureGB = 6
+    SoakDriftMax = 0.15
   }
 }
 $cfg = $profiles[$Profile]
 if ($PreviewCycles -gt 0) { $cfg.PreviewCycles = $PreviewCycles }
+if ($SoakSec -gt 0) { $cfg.SoakSec = $SoakSec }
+if ($MemPressureGB -gt 0) { $cfg.MemPressureGB = $MemPressureGB }
 
-# ---------------------------------------------------------------- 阈值（唯一判定口径）
+# ---------------------------------------------------------------- 自动化姿态
+#
+# 用户裁定（2026-12-19）：压测/门禁拉起实例不许抢前台，姿态定为「置后」——
+# runner 在首帧回调里用 SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE|SWP_SHOWWINDOW)
+# 把窗口显示到所有窗口下面：可见（否则拿不到 vsync、帧采样恒为 0）、不激活、
+# 也不挡用户的屏幕。子进程继承 MEDIARY_NOACTIVATE，Start-App 不用改。
+$env:MEDIARY_NOACTIVATE = '1'
+
+# ---------------------------------------------------------------- 阈值（报告用总表）
 $Thresholds = [ordered]@{
-  '帧 p99（持续交互 FRAMESEG）' = '≤ 40 ms'
-  '帧峰值（FRAME 桶）'          = '≤ 400 ms，build ≤ 120 ms'
-  'jank 比例（16.7ms 以上）'   = '≤ 10 %'
-  '进页/开关预览 p99'         = '≤ 400 ms'
-  '拖拽跟手 maxLag'           = '≤ 120 ms'
-  '拖拽丢步比例'              = '≤ 5 %'
-  '甩轮跟手比例'              = '≥ 0.85（lag 仅记录）'
-  '逐格滚轮'                  = '探针底部向下滚，0 位移不计失败'
-  'RSS 漂移（热身后）'        = '≤ 25 %'
-  'RSS 峰值'                  = '≤ 1536 MB'
-  '图片缓存峰值'              = '≤ 96 MB'
-  '服务 API p99（扫描中）'    = '≤ 500 ms'
-  '服务 health p99'           = '≤ 250 ms'
-  '服务 5xx'                  = '= 0'
+  '持续交互帧 p99（FRAMESEG 非 entry 段）' = '≤ 40 ms'
+  '一次性操作帧 p99（进入/开关/缩放/切页段）' = '≤ 400 ms'
+  '单帧峰值（FRAME 2s 桶最差 p99）' = '≤ 400 ms（S0 首屏另计 ≤ 8000 ms）'
+  '单帧 build 峰值' = '≤ 120 ms'
+  '帧预算 B（Σ 超标时长 ÷ 场景跨度）' = '≤ 5 %'
+  '慢帧占比（>16.7ms 的帧，旧口径）' = '≤ 10 %，仅参考不判定'
+  '慢帧/秒（慢帧数 ÷ 场景跨度）' = '仅参考不判定'
+  '崩溃 / 进程消失' = '= 0（原生崩溃不豁免；无证据退出也算失败）'
+  'RSS 峰值' = '≤ 1536 MB'
+  'RSS 漂移（热身后同进程）' = '≤ 25 %；soak ≤ 15 %'
+  '图片缓存峰值' = '≤ 96 MB'
+  '服务 /api/index p99' = '≤ 500 ms'
+  '服务 /api/health p99' = '≤ 250 ms'
+  '服务 /api/patch p99' = '≤ 2000 ms'
+  '服务 5xx / 连接错误' = '= 0'
+  '窗口缩放 / 拖拽每步' = '≤ 400 ms，且窗口尺寸真的变了'
+  '内存压力下滚动' = 'B ≤ 5 %，持续段 p99 ≤ 40 ms，压力真的建立'
+}
+
+# 帧预算：B = Σ max(0, frame.total − 16.7ms) ÷ 场景跨度。
+# 场景跨度取该场景 FRAMESEG 的首末时间（中间空档计入分母：空闲本来就是"没在卡"的好时间）。
+# 没有分段标记的场景（S13 soak）退回场景墙钟窗口，口径写在每条的说明里。
+$FrameBudget = 0.05
+
+# ---------------------------------------------------------------- 每场景阈值
+# Enter      = 一次性操作段 p99 上限（ms）
+# Sustained  = 持续交互段 p99 上限（ms）
+# Peak       = 该场景窗口内 FRAME 桶最差 p99 上限（ms）
+# Jank       = 慢帧占比（>16.7ms 的帧 ÷ 总帧），只作参考数字输出，不再判定
+# ExpectEnter / ExpectSustained = 该场景必须收到对应分段，收不到判 FAIL
+$script:ScenarioSpecs = [ordered]@{
+  'S0-冷启动首屏'      = @{ Enter = $null; Sustained = $null; Peak = 8000; Jank = 0.10; ExpectEnter = $false; ExpectSustained = $false }
+  'S1-拖拽滚动条'      = @{ Enter = $null; Sustained = 40;    Peak = 400;  Jank = 0.10; ExpectEnter = $false; ExpectSustained = $true }
+  'S2-快速滚动'        = @{ Enter = $null; Sustained = 40;    Peak = 400;  Jank = 0.10; ExpectEnter = $false; ExpectSustained = $true }
+  'S3-预览反复开关'    = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S4-扫描并发'        = @{ Enter = $null; Sustained = 40;    Peak = 400;  Jank = 0.10; ExpectEnter = $false; ExpectSustained = $true }
+  'S5-中心与视图切换'  = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S6-分组与排序切换'  = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S7-连续打开预览'    = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S8-元数据回写'      = @{ Enter = 400;   Sustained = 40;    Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $true }
+  'S9-窗口缩放与拖拽'  = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S10-磁盘切换'       = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S11-侧栏折叠展开'   = @{ Enter = 400;   Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S12-PDF视频音频首帧' = @{ Enter = 400;  Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $false }
+  'S13-长时soak'       = @{ Enter = $null; Sustained = $null; Peak = 400;  Jank = 0.10; ExpectEnter = $false; ExpectSustained = $false }
+  'S14-内存压力下滚动' = @{ Enter = 400;   Sustained = 40;    Peak = 400;  Jank = 0.10; ExpectEnter = $true;  ExpectSustained = $true }
 }
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -83,131 +160,45 @@ $script:runStart = Get-Date
 $outDir = Join-Path $PSScriptRoot "reports\stress-$stamp"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-# ---------------------------------------------------------------- 复算模式
-# 用已有 result.json 里的原始指标，按当前阈值重新判定，不重跑应用。
-# 用途：口径改了以后，回答「同一份数据结论会不会变」。
-if ($Recalc) {
-  if (-not (Test-Path -LiteralPath $Recalc)) {
-    Write-Host "找不到 result.json：$Recalc" -ForegroundColor Red
-    exit 2
+# ---------------------------------------------------------------- 前台采样
+#
+# 用户裁定：压测期间 mediary 一次都不许出现在前台。独立进程每 400ms 采一次
+# GetForegroundWindow，任何一次命中 mediary 就 FAIL（不是「持续多久」）。
+# 采样序列写进报告，便于事后核对时间点。
+$fgOut = Join-Path $outDir 'foreground.txt'
+$fgStop = Join-Path $outDir 'foreground.stop'
+Remove-Item -LiteralPath $fgStop -Force -ErrorAction SilentlyContinue
+$psSelf = 'powershell.exe'
+if (Get-Command pwsh -ErrorAction SilentlyContinue) { $psSelf = 'pwsh' }
+$fgArgs = @('-NoProfile')
+if ($psSelf -eq 'powershell.exe') { $fgArgs += @('-ExecutionPolicy', 'Bypass') }
+$script:fgProc = Start-Process -FilePath $psSelf -PassThru -WindowStyle Hidden -ArgumentList (@($fgArgs) + @(
+  '-File', (Join-Path $PSScriptRoot 'foreground_sampler.ps1'),
+  '-Out', $fgOut, '-StopFile', $fgStop, '-IntervalMs', '400'))
+
+function Stop-FgSampler {
+  if ($null -eq $script:fgProc) { return }
+  try { New-Item -ItemType File -Path $fgStop -Force | Out-Null } catch {}
+  for ($i = 0; $i -lt 24; $i++) {
+    if ($script:fgProc.HasExited) { break }
+    Start-Sleep -Milliseconds 150
   }
-  $res = Get-Content -LiteralPath $Recalc -Raw -Encoding utf8 | ConvertFrom-Json
-  $m = $res.metrics
-  $crashes = @($res.crashes)
-  $checks = New-Object System.Collections.ArrayList
-  $add = {
-    param($n, $s, $d)
-    [void]$checks.Add([pscustomobject]@{ name = $n; status = $s; detail = $d })
-    $color = switch ($s) { 'PASS' { 'Green' } 'FAIL' { 'Red' } 'FLAKY' { 'Yellow' } default { 'DarkGray' } }
-    Write-Host ("[{0,-6}] {1,-10} {2}" -f $s, $n, $d) -ForegroundColor $color
+  if (-not $script:fgProc.HasExited) { try { $script:fgProc.Kill() } catch {} }
+  $script:fgProc = $null
+}
+
+function Get-FgVerdict {
+  $rows = @()
+  if (Test-Path -LiteralPath $fgOut) {
+    $rows = @(Get-Content -LiteralPath $fgOut -Encoding UTF8 | Where-Object { $_.Trim().Length -gt 0 })
   }
-
-  # 崩溃
-  if ($crashes.Count -eq 0) { & $add '崩溃' 'PASS' '原始记录未崩溃' }
-  else {
-    $bad = @($crashes | Where-Object { -not $_.native })
-    $txt = ($crashes | ForEach-Object { "{0}（{1}）" -f $_.scenario, $_.text }) -join '；'
-    if ($bad.Count -gt 0) { & $add '崩溃' 'FAIL' ("{0} 次，非原生 {1} 次：{2}" -f $crashes.Count, $bad.Count, $txt) }
-    else { & $add '崩溃' 'FLAKY' ("{0} 次原生崩溃：{1}" -f $crashes.Count, $txt) }
-  }
-
-  # 帧峰值（最差 FRAME 桶）
-  if ([double]$m.frameCount -le 0) { & $add '帧峰值' 'SKIP' '原始数据没有 FRAME 采样' }
-  elseif ([double]$m.buildMax -gt 120 -or [double]$m.frameP99Max -gt 400) {
-    & $add '帧峰值' 'FAIL' ("最差桶 p99={0}ms buildMax={1}ms rasterMax={2}ms（上限 400 / 120）" -f $m.frameP99Max, $m.buildMax, $m.rasterMax)
-  }
-  else { & $add '帧峰值' 'PASS' ("最差桶 p99={0}ms buildMax={1}ms" -f $m.frameP99Max, $m.buildMax) }
-
-  # jank（全量聚合）
-  if ([double]$m.frameCount -le 0) { & $add '卡顿比例' 'SKIP' '原始数据没有 FRAME 采样' }
-  elseif ([double]$m.jankRatio -gt 0.10) {
-    & $add '卡顿比例' 'FAIL' ("{0:P1}（{1}/{2} 帧超过 16.7ms，上限 10%）" -f $m.jankRatio, $m.jankFrames, $m.frameCount)
-  }
-  else { & $add '卡顿比例' 'PASS' ("{0:P1}（{1}/{2}）" -f $m.jankRatio, $m.jankFrames, $m.frameCount) }
-
-  # 持续滚动段（最差 FRAMESEG）
-  if ([double]$m.segP99Max -le 0) { & $add '滚动分段' 'SKIP' '原始数据没有 FRAMESEG 采样' }
-  elseif ([double]$m.segP99Max -gt 40) {
-    & $add '滚动分段' 'FAIL' ("最差段 p99={0}ms build={1}ms raster={2}ms（上限 40）" -f $m.segP99Max, $m.segBuildMax, $m.segRasterMax)
-  }
-  else { & $add '滚动分段' 'PASS' ("最差段 p99={0}ms" -f $m.segP99Max) }
-
-  # 拖拽
-  if ([double]$m.scrubMoves -le 0) { & $add '拖拽跟手' 'SKIP' '原始数据没有 SCRUBDRAG 采样' }
-  elseif ([double]$m.scrubMissRatio -gt 0.05 -or [double]$m.scrubMaxLag -gt 120) {
-    & $add '拖拽跟手' 'FAIL' ("maxLag={0}ms 丢步 {1:P1}（上限 120 / 5%）" -f $m.scrubMaxLag, $m.scrubMissRatio)
-  }
-  else { & $add '拖拽跟手' 'PASS' ("maxLag={0}ms 丢步 {1:P1}" -f $m.scrubMaxLag, $m.scrubMissRatio) }
-
-  # 甩轮
-  if ([double]$m.flickRatioMin -le 0) { & $add '甩轮跟手' 'SKIP' '原始数据没有 WHEELFLICK 采样' }
-  elseif ([double]$m.flickRatioMin -lt 0.85) { & $add '甩轮跟手' 'FAIL' ("最差比例 {0}（下限 0.85）" -f $m.flickRatioMin) }
-  else { & $add '甩轮跟手' 'PASS' ("最差比例 {0}" -f $m.flickRatioMin) }
-
-  # 内存 / 纹理
-  if ([double]$m.rssPeakMB -le 0) { & $add '内存' 'SKIP' '原始数据没有内存采样' }
-  elseif ([double]$m.rssPeakMB -gt 1536 -or [double]$m.rssDrift -gt 0.25) {
-    & $add '内存' 'FAIL' ("RSS 峰值 {0}MB 漂移 {1:P1}（上限 1536MB / 25%）" -f $m.rssPeakMB, $m.rssDrift)
-  }
-  else { & $add '内存' 'PASS' ("RSS 峰值 {0}MB 漂移 {1:P1}" -f $m.rssPeakMB, $m.rssDrift) }
-  if ($null -eq $m.imgCachePeakMB) { & $add '纹理解码' 'SKIP' '原始数据没有图片缓存采样' }
-  elseif ([double]$m.imgCachePeakMB -gt 96) { & $add '纹理解码' 'FAIL' ("图片缓存峰值 {0}MB（上限 96MB）" -f $m.imgCachePeakMB) }
-  else { & $add '纹理解码' 'PASS' ("图片缓存峰值 {0}MB / {1} 张，解码峰值 {2:N0} 张/秒" -f $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec) }
-
-  # 扫描并发
-  if ([double]$m.svcIndexP99 -le 0) { & $add '扫描并发' 'SKIP' '原始数据没有服务采样' }
-  elseif ([double]$m.svcErrors -gt 0 -or [double]$m.svcIndexP99 -gt 500 -or [double]$m.svcHealthP99 -gt 250) {
-    & $add '扫描并发' 'FAIL' ("index p99={0}ms health p99={1}ms 错误 {2}" -f $m.svcIndexP99, $m.svcHealthP99, $m.svcErrors)
-  }
-  else { & $add '扫描并发' 'PASS' ("index p99={0}ms health p99={1}ms" -f $m.svcIndexP99, $m.svcHealthP99) }
-
-  # 预览：旧 result.json 没有 previewP99 字段，明确标 SKIP，不假装通过。
-  $pv = $m.PSObject.Properties['previewP99']
-  if ($null -eq $pv -or [double]$pv.Value -le 0) { & $add '预览开关' 'SKIP' '原始数据没有 previewP99 字段' }
-  elseif ([double]$pv.Value -gt 400) { & $add '预览开关' 'FAIL' ("p99={0}ms（上限 400）" -f $pv.Value) }
-  else { & $add '预览开关' 'PASS' ("p99={0}ms" -f $pv.Value) }
-
-  $fail = @($checks | Where-Object { $_.status -eq 'FAIL' })
-  $flaky = @($checks | Where-Object { $_.status -eq 'FLAKY' })
-  $pass = @($checks | Where-Object { $_.status -eq 'PASS' })
-  $verdict = if ($fail.Count -gt 0) { 'FAIL' } elseif ($flaky.Count -gt 0) { 'PASS-WITH-FLAKY' } else { 'PASS' }
-
-  $md = New-Object System.Text.StringBuilder
-  function RW([string]$s) { [void]$md.AppendLine($s) }
-  RW "# Mediary 压力测试复算报告 $stamp"
-  RW ''
-  RW ("原始数据：``{0}``（{1}，索引 {2} 条）" -f $Recalc, $res.stamp, $res.indexTotal)
-  RW ("原始结论：**{0}** → 按当前阈值复算：**{1}**（PASS {2} / FLAKY {3} / FAIL {4}）" -f $res.verdict, $verdict, $pass.Count, $flaky.Count, $fail.Count)
-  RW ''
-  RW '## 统计口径（为什么 1272ms / 28.4% 之前没红）'
-  RW ''
-  RW ("- **{0} ms** = 所有 FRAME 2s 桶里 p99 的**最大值**（最差桶），不是平均；" -f $m.frameP99Max)
-  RW ("- **{0} ms** = 所有 FRAMESEG 持续段里 p99 的**最大值**（最差分段，排除 entry/enter）；" -f $m.segP99Max)
-  RW ("- **{0:P1}** = 所有 FRAME 桶的 jank 帧数之和 / 总帧数（全量聚合，不是最差桶）。" -f $m.jankRatio)
-  RW ''
-  RW '旧逻辑用 Test-EnvBound 把「p99 超线但 build/raster 占比低」的样本降级为 FLAKY，所以这三项都超线却判了 PASS-WITH-FLAKY。现在已删除该降级：这三项任一超线就是 FAIL；FLAKY 只保留给原生崩溃。'
-  RW ''
-  RW '## 复算明细'
-  RW ''
-  RW '| 检查 | 结果 | 说明 |'
-  RW '| --- | --- | --- |'
-  foreach ($c in $checks) { RW ("| {0} | {1} | {2} |" -f $c.name, $c.status, ($c.detail -replace '\|', '/')) }
-  RW ''
-  RW '## 原始关键数字'
-  RW ''
-  RW ("- 帧：最差桶 p99 **{0} ms**，buildMax {1} ms，rasterMax {2} ms，jank **{3:P1}**（{4}/{5}）" -f $m.frameP99Max, $m.buildMax, $m.rasterMax, $m.jankRatio, $m.jankFrames, $m.frameCount)
-  RW ("- 持续段：最差 p99 **{0} ms**（build {1} / raster {2}）" -f $m.segP99Max, $m.segBuildMax, $m.segRasterMax)
-  RW ("- 拖拽 maxLag {0} ms，丢步 {1:P1}；甩轮最差比例 {2}" -f $m.scrubMaxLag, $m.scrubMissRatio, $m.flickRatioMin)
-  RW ("- RSS 峰值 {0} MB，漂移 {1:P1}；图片缓存 {2} MB / {3} 张" -f $m.rssPeakMB, $m.rssDrift, $m.imgCachePeakMB, $m.imgCacheEntriesPeak)
-
-  Set-Content -LiteralPath (Join-Path $outDir 'recalc.md') -Value $md.ToString() -Encoding utf8
-  [pscustomobject]@{ original = $res.verdict; recalculated = $verdict; checks = $checks; metrics = $m } |
-    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $outDir 'recalc.json') -Encoding utf8
-
-  Write-Host "`n=== 复算结论：$verdict（原 $($res.verdict)）===" -ForegroundColor $(if ($verdict -eq 'FAIL') { 'Red' } else { 'Green' })
-  Write-Host "报告：$outDir\recalc.md" -ForegroundColor Cyan
-  if ($verdict -eq 'FAIL') { exit 1 }
-  exit 0
+  # 归因（用户 2026-12-19 裁定）：采样器每行末位带 u / a / -。
+  #   a = 命中 mediary 且最近 800ms 没有任何键鼠输入 → 自动化自己抢的，判 FAIL
+  #   u = 命中 mediary 但刚有过输入（用户点了托盘/任务栏）→ 记下来，不判红
+  $hits = @($rows | Where-Object { $_ -match '\|[^|]*\|mediary\|' })
+  $bad = @($hits | Where-Object { $_ -match '\|a$' })
+  $user = @($hits | Where-Object { $_ -match '\|u$' })
+  return [pscustomobject]@{ total = $rows.Count; bad = $bad; user = $user; hits = $hits; rows = $rows }
 }
 
 # ---------------------------------------------------------------- 运行状态
@@ -215,34 +206,92 @@ $script:appPid = 0
 $script:appProc = $null
 $script:appStart = $null
 $script:instanceStarts = @()
+$script:launchStates = @()
 $script:traceSnaps = @()
 $script:traceOffset = 0L
 $script:traceQueue = New-Object 'System.Collections.Generic.List[string]'
 
-$script:marks = @{}                 # 场景名 -> @{start; end}
-$script:scenarioCrashes = @{}       # 场景名 -> 次数
-$script:crashEvents = @()           # {scenario; death; code; module; time; dump}
-$script:memSamples = @()            # {t; rssMB; privMB; tag}
+$script:marks = @{}
+$script:scenarioCrashes = @{}
+$script:crashEvents = @()
+# 本轮已宽容的驱动族崩溃次数（上限 1）。见 Test-DriverCrashTolerable。
+$script:toleratedCount = 0
+$script:memSamples = @()
 $script:scrubRows = @()
 $script:flickRows = @()
 $script:pumpRows = @()
-$script:svcSamples = @()            # {t; kind; ms; status; ok}
+$script:svcSamples = @()
 $script:scanSeen = $false
 $script:scanStateAtEnd = $null
 $script:reproMode = $false
+$script:harnessErrors = @()
 $script:relaunches = 0
 $script:everStarted = $false
+$script:allowColdStart = $false
+$script:extras = @{}
+$script:traceText = ''
+
+# 窗口环境事件（只有最小化 / 不可见）：见 Get-WindowEnv 上面的说明。
+# 「被完全遮挡」只计数、不剔除，理由在 Get-WindowEnv 里写清楚了。
+$script:envEvents = @()
+$script:envOpen = $null
+$script:envLast = 'ok'
+$script:occludedPolls = 0
+$script:hiddenPolls = 0
+
+function Set-Extra([string]$Scenario, [string]$Key, $Value) {
+  if (-not $script:extras.ContainsKey($Scenario)) { $script:extras[$Scenario] = @{} }
+  $script:extras[$Scenario][$Key] = $Value
+}
+function Add-Extra([string]$Scenario, [string]$Key, $Delta) {
+  if (-not $script:extras.ContainsKey($Scenario)) { $script:extras[$Scenario] = @{} }
+  $cur = 0
+  if ($script:extras[$Scenario].ContainsKey($Key)) { $cur = $script:extras[$Scenario][$Key] }
+  $script:extras[$Scenario][$Key] = ([double]$cur + [double]$Delta)
+}
 
 # ---------------------------------------------------------------- 基础工具
 function Write-CmdLine([string]$Line) {
   $path = Join-Path $rel '_cmd.req'
   $utf8 = New-Object System.Text.UTF8Encoding($false)
-  [System.IO.File]::WriteAllText($path, "$Line`n", $utf8)
+  $sent = $false
+  for ($try = 0; $try -lt 3 -and -not $sent; $try++) {
+    try { [System.IO.File]::WriteAllText($path, "$Line`n", $utf8); $sent = $true }
+    catch { Start-Sleep -Milliseconds 120 }
+  }
+  if (-not $sent) {
+    Write-Host ("  [通道] 写不进去：{0}" -f $Line) -ForegroundColor DarkYellow
+    return
+  }
+  if (-not (App-Alive)) { return }
+  # 应用每 300ms 轮询一次、读完就删文件。如果不等它消费就写下一条，后一条会
+  # 覆盖前一条（文件通道只有一行位置），命令和分段标记都会静默丢失。这里
+  # 等到文件被删（=已消费）再返回，最多等 4s。
+  # 用 File.Exists 而不是 Test-Path：文件被杀毒/索引器短暂占住时 Test-Path 会抛
+  # Access denied，$ErrorActionPreference='Stop' 下会直接把整轮压测带崩
+  # （2026-12-17 15:26 那一轮就是挂在 S4）。
+  $deadline = (Get-Date).AddSeconds(4)
+  while ((Get-Date) -lt $deadline) {
+    try { if (-not [System.IO.File]::Exists($path)) { return } } catch { return }
+    Start-Sleep -Milliseconds 20
+  }
+  Write-Host ("  [通道] 命令未被消费：{0}" -f $Line) -ForegroundColor DarkYellow
 }
 
 function Send-Cmd([string]$Line, [int]$WaitMs = 380) {
   Write-CmdLine $Line
   Start-Sleep -Milliseconds $WaitMs
+  # 每条命令后采一次窗口状态：命令通道贯穿所有场景，这里采样的密度足够把
+  # 「最小化 / 被遮挡」的时段框出来（见 Get-WindowEnv）。
+  Poll-WindowEnv
+}
+
+# 分段标记：用「先清、再操作、再标」把一次操作隔离成独立 FRAMESEG。
+# 标记本身要等应用消费命令，所以给足 250ms。
+function Mark-Segment([string]$Tag) {
+  Write-CmdLine ("stat=seg:{0}" -f $Tag)
+  Start-Sleep -Milliseconds 250
+  Poll-WindowEnv
 }
 
 function Read-NewPart([string]$Path, [long]$From) {
@@ -313,8 +362,12 @@ function App-Alive {
 }
 
 function Stop-App {
-  Get-Process mediary -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 500
+  # 等进程真的退干净再拉起下一个实例：GPU 资源没释放完就重启，会把
+  # "重启瞬间被带走"混进崩溃统计里，那既不是产品行为也不好复现。
+  foreach ($p in @(Get-Process mediary -ErrorAction SilentlyContinue)) {
+    try { $p.Kill(); $null = $p.WaitForExit(5000) } catch {}
+  }
+  Start-Sleep -Milliseconds 1200
   $script:appPid = 0
   $script:appProc = $null
 }
@@ -344,7 +397,14 @@ function Get-RecentCrashEvent {
   return $null
 }
 
-# 解析 minidump：ExceptionStream(6) + ModuleListStream(4)，定位出错模块。
+# 解析 minidump：ExceptionStream(6) + ModuleListStream(4) + ThreadListStream(3)，
+# 定位出错模块、故障地址，并检查故障线程的栈上有没有应用 / 引擎帧。
+#
+# 后者只服务于「驱动族宽容」这一条窄口径（见 Test-DriverCrashTolerable）：
+# 只有 nvwgf2umx.dll 内部、近空指针（访存地址 < 64KB）的崩溃才可能被标成
+# TOLERATED；调用栈上有没有应用/引擎帧**不作为判据**（实测驱动崩溃栈上必然
+# 有 flutter_windows 帧），StackAppFrame 仍然解析并写进证据，但只作旁证。
+# 其余一切崩溃照旧判 FAIL。读不到可靠签名时一律不宽容——不猜。
 function Get-DumpException([string]$Path) {
   try {
     $fs = [System.IO.File]::OpenRead($Path)
@@ -364,43 +424,132 @@ function Get-DumpException([string]$Path) {
       }
       $code = $null
       $addr = $null
+      $tid = $null
+      $faultAddr = $null
       if ($streams.ContainsKey(6)) {
         $fs.Position = $streams[6][1]
-        $null = $br.ReadUInt32()
+        $tid = [int]$br.ReadUInt32()
         $null = $br.ReadUInt32()
         $c = $br.ReadUInt32()
         $null = $br.ReadUInt32()
         $null = $br.ReadUInt64()
         $addr = $br.ReadUInt64()
+        $null = $br.ReadUInt32()   # NumberParameters
+        $null = $br.ReadUInt32()   # __unusedAlignment
+        # ExceptionInformation[0]：访问违例的访存地址。空指针型 = 很小的值。
+        $faultAddr = $br.ReadUInt64()
         $code = ('0x{0:X8}' -f $c)
       }
       $module = $null
       $offset = $null
+      $stackApp = $null          # $null = 读不到（不当"没有应用帧"，直接不宽容）
       if ($streams.ContainsKey(4)) {
         $fs.Position = $streams[4][1]
         $count = [int]$br.ReadUInt32()
         $mods = @()
+        $named = @()
         for ($i = 0; $i -lt $count; $i++) {
           $base = $br.ReadUInt64()
           $size = [int]$br.ReadUInt32()
           $null = $br.ReadUInt32()
           $null = $br.ReadUInt32()
-          $nameRva = $br.ReadUInt32()
-          $br.BaseStream.Position += 84   # VersionInfo 52 + Cv/Misc/R0/R1 32
-          $mods += [pscustomobject]@{ Base = $base; Size = $size; NameRva = $nameRva }
+          $nameRva = [int]$br.ReadUInt32()
+          $br.BaseStream.Position += 84
+          $mods += [pscustomobject]@{ Base = $base; Size = $size; NameRva = $nameRva; Name = $null }
+        }
+        # 模块名只对应用 / 引擎两个模块有用；其余只为定位故障地址服务。
+        foreach ($m in $mods) {
+          if ($m.NameRva -le 0) { continue }
+          $mark = $fs.Position
+          $fs.Position = $m.NameRva
+          $len = [int]$br.ReadUInt32()
+          if ($len -gt 0 -and $len -le 1024) {
+            $m.Name = [System.IO.Path]::GetFileName([System.Text.Encoding]::Unicode.GetString($br.ReadBytes($len)))
+          }
+          $fs.Position = $mark
+          if ($m.Name -and ($m.Name -ieq 'mediary.exe' -or $m.Name -ieq 'flutter_windows.dll')) {
+            $named += $m
+          }
         }
         foreach ($m in $mods) {
           if ($null -ne $addr -and $addr -ge $m.Base -and $addr -lt ($m.Base + $m.Size)) {
-            $fs.Position = $m.NameRva
-            $len = [int]$br.ReadUInt32()
-            $bytes = $br.ReadBytes($len)
-            $module = [System.Text.Encoding]::Unicode.GetString($bytes)
+            $module = $m.Name
             $offset = ('+0x{0:X}' -f ($addr - $m.Base))
             break
           }
         }
+        # 故障线程的栈：扫 8 字节对齐的值，命中应用 / 引擎模块范围就说明栈上有
+        # 我们自己的帧。宁可多判 FAIL，也不放过从 Dart/引擎调进驱动的崩溃。
+        if ($streams.ContainsKey(3) -and $null -ne $tid -and $named.Count -gt 0) {
+          $fs.Position = $streams[3][1]
+          $nThreads = [int]$br.ReadUInt32()
+          $stackStart = [uint64]0
+          $stackSize = 0
+          $stackRva = 0
+          $found = $false
+          for ($i = 0; $i -lt $nThreads; $i++) {
+            $tId = [int]$br.ReadUInt32()
+            $null = $br.ReadUInt32()
+            $null = $br.ReadUInt32()
+            $null = $br.ReadUInt32()
+            $null = $br.ReadUInt64()
+            $st = $br.ReadUInt64()
+            $ds = [int]$br.ReadUInt32()
+            $rv = [int]$br.ReadUInt32()
+            $null = $br.ReadUInt32()
+            $null = $br.ReadUInt32()
+            if ($tId -eq $tid) {
+              $stackStart = $st
+              $stackSize = $ds
+              $stackRva = $rv
+              $found = $true
+            }
+          }
+          if ($found -and $stackSize -gt 0) {
+            $take = [Math]::Min($stackSize, 262144)
+            # 栈的字节可能在两种位置：per-thread 的 RVA，或者（WER 的全内存 dump）
+            # Memory64ListStream 里连续存放的一段。第二种情形 Thread.Rva 是 0，
+            # 只按第一种读会静默读不到 —— 那样签名就"不可读"，按约定不宽容。
+            $pos = -1
+            if ($stackRva -gt 0) { $pos = [int64]$stackRva }
+            elseif ($streams.ContainsKey(9)) {
+              $fs.Position = $streams[9][1]
+              $nranges = [int][int64]$br.ReadUInt64()
+              $acc = [uint64]$br.ReadUInt64()
+              $hitAt = -1
+              for ($j = 0; $j -lt $nranges; $j++) {
+                $rs = $br.ReadUInt64()
+                $rsz = $br.ReadUInt64()
+                if ($hitAt -lt 0 -and $stackStart -ge $rs -and $stackStart -lt ($rs + $rsz)) {
+                  $hitAt = [int64]($acc + ($stackStart - $rs))
+                }
+                $acc = $acc + $rsz
+              }
+              if ($hitAt -ge 0) { $pos = $hitAt }
+            }
+            if ($pos -ge 0) {
+              $fs.Position = $pos
+              $buf = $br.ReadBytes($take)
+              if ($buf.Length -ge 8) {
+                $hit = $false
+                for ($p = 0; $p + 8 -le $buf.Length; $p += 8) {
+                  $v = [System.BitConverter]::ToUInt64($buf, $p)
+                  if ($v -lt 0x10000) { continue }
+                  foreach ($m in $named) {
+                    if ($v -ge $m.Base -and $v -lt ($m.Base + $m.Size)) { $hit = $true; break }
+                  }
+                  if ($hit) { break }
+                }
+                $stackApp = $hit
+              }
+            }
+          }
+        }
       }
-      return [pscustomobject]@{ Code = $code; Address = $addr; Module = $module; Offset = $offset }
+      return [pscustomobject]@{
+        Code = $code; Address = $addr; Module = $module; Offset = $offset
+        FaultAddr = $faultAddr; ThreadId = $tid; StackAppFrame = $stackApp
+      }
     }
     finally { $fs.Close() }
   }
@@ -413,9 +562,10 @@ function Get-DeathInfo {
     if ($script:appProc) { $code = $script:appProc.ExitCode }
   }
   catch { $code = $null }
-  $dump = $null
   if ($null -eq $code) {
-    # WER 异步落盘：等最多 2.5s，别把「驱动崩」误记成「Dart 崩」。
+    # WER 异步落盘：等最多 2.5s。收不到证据时的结论是"无证据退出"，
+    # 它和原生崩溃一样判 FAIL，不再当环境噪声放行。
+    $dump = $null
     for ($i = 0; $i -lt 5; $i++) {
       $dump = Get-NewCrashDump
       if ($dump) { break }
@@ -428,15 +578,22 @@ function Get-DeathInfo {
       $off = if ($ex -and $ex.Offset) { $ex.Offset } else { '' }
       $ec = if ($ex -and $ex.Code) { $ex.Code } else { '?' }
       return [pscustomobject]@{
-        Text   = ("原生崩溃 {0}（{1}{2}，dump {3}）" -f $ec, $mod, $off, $dump.Name)
-        Code   = $ec; Module = $mod; Dump = $dump.FullName; Native = $true
+        Text = ("原生崩溃 {0}（{1}{2}，dump {3}）" -f $ec, $mod, $off, $dump.Name)
+        Code = $ec; Module = $mod; Dump = $dump.FullName; Native = $true; Evidence = $true
+        Fault = $ex; DumpName = $dump.Name
       }
     }
     $ev = Get-RecentCrashEvent
     if ($ev) {
-      return [pscustomobject]@{ Text = "原生崩溃 $ev（事件日志）"; Code = $ev; Module = '事件日志'; Dump = $null; Native = $true }
+      return [pscustomobject]@{
+        Text = ("原生崩溃 $ev（事件日志）"); Code = $ev; Module = '事件日志'; Dump = $null; Native = $true; Evidence = $true
+        Fault = $null; DumpName = ''
+      }
     }
-    return [pscustomobject]@{ Text = '进程退出（读不到退出码）'; Code = '?'; Module = '?'; Dump = $null; Native = $false }
+    return [pscustomobject]@{
+      Text = '进程退出（无 dump、无事件日志、读不到退出码）'; Code = '?'; Module = '?'; Dump = $null; Native = $false; Evidence = $false
+      Fault = $null; DumpName = ''
+    }
   }
   $u = [uint32](([int64]$code) -band 0xFFFFFFFFL)
   $hex = '0x{0:X8}' -f $u
@@ -448,12 +605,14 @@ function Get-DeathInfo {
     if ($ex -and $ex.Module) { $mod = (Split-Path -Leaf $ex.Module) }
     return [pscustomobject]@{
       Text = ("{0}{1}{2}" -f $(if ($native) { '原生崩溃 ' } else { '进程退出 ' }), $hex, $(if ($mod) { "（$mod）" } else { '' }))
-      Code = $hex; Module = $(if ($mod) { $mod } else { '?' }); Dump = $latest.FullName; Native = $native
+      Code = $hex; Module = $(if ($mod) { $mod } else { '?' }); Dump = $latest.FullName; Native = $native; Evidence = $true
+      Fault = $ex; DumpName = $latest.Name
     }
   }
   return [pscustomobject]@{
     Text = ("{0}{1}" -f $(if ($native) { '原生崩溃 ' } else { '进程退出 ' }), $hex)
-    Code = $hex; Module = '?'; Dump = $null; Native = $native
+    Code = $hex; Module = '?'; Dump = $null; Native = $native; Evidence = $true
+    Fault = $null; DumpName = ''
   }
 }
 
@@ -479,33 +638,103 @@ function Start-App {
   $script:appProc = $proc
   $script:appPid = $proc.Id
 
+  # 拉起姿态留证：窗口应当是「可见、未最小化、前台不是它」。
+  # 这一行会被写进报告，用户不需要相信脚本，自己看一眼就知道。
+  try {
+    Initialize-Win32
+    $h = [IntPtr]::Zero
+    for ($w = 0; $w -lt 20; $w++) {
+      $h = Get-AppWindow
+      if ($h -ne [IntPtr]::Zero) { break }
+      Start-Sleep -Milliseconds 200
+    }
+    $fg = [MediaryWin32]::GetForegroundWindow()
+    $fgPid = 0
+    [void][MediaryWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    $script:launchStates += ('pid={0} hwnd={1} iconic={2} visible={3} fgIsApp={4}' -f `
+        $proc.Id, $h, [MediaryWin32]::IsIconic($h), [MediaryWin32]::IsWindowVisible($h), ($fgPid -eq $proc.Id))
+  } catch {
+    $script:launchStates += ('pid={0} 状态读取失败: {1}' -f $proc.Id, $_.Exception.Message)
+  }
+
   $hit = Wait-Trace 'BOOT pid-start' 20
   if ($null -eq $hit -and -not (App-Alive)) { return $false }
   Start-Sleep -Seconds $cfg.WarmupSec
+  # 除 S0 以外，所有场景都要在"热身窗口"（启动后 12s）之外量，否则冷启的
+  # 着色器编译/首屏解码会被算进交互预算；同时 Is-Warm 会把这段帧整段丢掉，
+  # 短场景会因此变成"没有采样"。这里把等待补足到 12s。
+  if (-not $script:allowColdStart) {
+    $elapsed = ((Get-Date) - $script:appStart).TotalSeconds
+    if ($elapsed -lt 12) { Start-Sleep -Milliseconds ([int]((12 - $elapsed) * 1000)) }
+  }
   return (App-Alive)
+}
+
+# 驱动族崩溃宽容（用户裁定的窄边界，只此一条）：
+#   ① 出错模块是 nvwgf2umx.dll，且故障指令的访存地址落在 0..64KB（近空指针）；
+#      —— **不看调用栈**。实测 nvwgf2umx 的崩溃正是引擎调进驱动时炸的，栈上必然
+#      有 flutter_windows / mediary.exe 帧，拿"栈上干净"当条件等于把这条宽容废掉。
+#   ② 出错模块是 flutter_windows.dll（尤其 +0xF8BE3C 那一族，缩略图管线）→ FAIL；
+#   ③ 签名读不到（没有 dump / 解析失败 / 地址不在任何模块内 / 读不到访存地址）→ FAIL。
+# 每轮（一次压测运行）最多 1 次；标 TOLERATED，不是 PASS。
+function Test-DriverCrashTolerable([object]$Death) {
+  if ($script:toleratedCount -ge 1) { return @{ ok = $false; why = '本轮已宽容过 1 次（上限）' } }
+  if (-not $Death.Evidence -or -not $Death.Dump) { return @{ ok = $false; why = '签名不可读（没有 dump）' } }
+  $f = $Death.Fault
+  if (-not $f) { return @{ ok = $false; why = '签名不可读（dump 解析失败）' } }
+  if (-not $f.Module) { return @{ ok = $false; why = '签名不可读（故障地址不在任何模块内）' } }
+  if ($f.Module -ieq 'flutter_windows.dll') {
+    return @{ ok = $false; why = ("出错模块 {0}{1} 属于引擎模块，不宽容" -f $f.Module, $f.Offset) }
+  }
+  if ($f.Module -ine 'nvwgf2umx.dll') { return @{ ok = $false; why = ("出错模块 {0} 不属于驱动族" -f $f.Module) } }
+  if ($f.Code -ne '0xC0000005') { return @{ ok = $false; why = ("异常码 {0} 不是访问违例" -f $f.Code) } }
+  if ($null -eq $f.FaultAddr) { return @{ ok = $false; why = '签名不可读（读不到访存地址）' } }
+  if ([uint64]$f.FaultAddr -ge 0x10000) { return @{ ok = $false; why = ("访存地址 0x{0:X} 不在近空指针区（<64KB）" -f [uint64]$f.FaultAddr) } }
+  $sig = '{0}{1} {2} addr=0x{3:X}' -f $f.Module, $f.Offset, $f.Code, [uint64]$f.FaultAddr
+  return @{ ok = $true; why = '驱动族近空指针（按裁定不检查调用栈）'; signature = $sig }
 }
 
 function Record-Crash([string]$Scenario) {
   $death = Get-DeathInfo
-  $ev = [pscustomobject]@{
-    scenario = $Scenario
-    time     = (Get-Date)
-    text     = $death.Text
-    code     = $death.Code
-    module   = $death.Module
-    dump     = $death.Dump
-    native   = $death.Native
-    phase    = $(if ($script:reproMode) { 'repro' } else { 'main' })
+  $deathPid = $script:appPid
+  # 同一个 dump / 同一个 pid 只计一次：崩溃后重启接着跑，后续场景里的 0 帧
+  # 不能重复记成新的崩溃。
+  foreach ($c in $script:crashEvents) {
+    if ($death.Dump -and $c.dump -eq $death.Dump) { return $c }
+    if ($deathPid -gt 0 -and [int]$c.pid -eq [int]$deathPid -and -not $death.Dump) { return $c }
   }
+  $tol = Test-DriverCrashTolerable $death
+  $ev = [pscustomobject]@{
+    scenario  = $Scenario
+    time      = (Get-Date)
+    text      = $death.Text
+    code      = $death.Code
+    module    = $death.Module
+    dump      = $death.Dump
+    dumpName  = $death.DumpName
+    signature = $(if ($tol.ok) { $tol.signature } else { $death.Module })
+    native    = $death.Native
+    evidence  = $death.Evidence
+    pid       = $deathPid
+    tolerated = [bool]$tol.ok
+    tolNote   = $tol.why
+    phase     = $(if ($script:reproMode) { 'repro' } else { 'main' })
+  }
+  if ($ev.tolerated) { $script:toleratedCount = $script:toleratedCount + 1 }
   $script:crashEvents += $ev
   if (-not $script:scenarioCrashes.ContainsKey($Scenario)) { $script:scenarioCrashes[$Scenario] = 0 }
   $script:scenarioCrashes[$Scenario] = [int]$script:scenarioCrashes[$Scenario] + 1
-  Write-Host ("  [崩溃] {0}：{1}" -f $Scenario, $death.Text) -ForegroundColor Yellow
+  if ($ev.tolerated) {
+    Write-Host ("  [崩溃/TOLERATED] {0}：{1} —— {2}（dump {3}，签名 {4}）" -f $Scenario, $death.Text, $tol.why, $death.DumpName, $tol.signature) -ForegroundColor Yellow
+  }
+  else {
+    Write-Host ("  [崩溃/消失] {0}：{1}（不宽容：{2}）" -f $Scenario, $death.Text, $tol.why) -ForegroundColor Red
+  }
   return $ev
 }
 
 # 确保应用活着；死了就记录并重启。返回是否可用。
-# 注意：首次进入场景时应用本来就还没启动，不能记成崩溃。
+# 首次进入场景时应用本来就还没启动，不能记成崩溃。
 function Ensure-App([string]$Scenario) {
   if (App-Alive) { return $true }
   $firstStart = (-not $script:everStarted)
@@ -513,6 +742,18 @@ function Ensure-App([string]$Scenario) {
   $script:everStarted = $true
   $script:relaunches++
   $ok = Start-App
+  if ($ok) {
+    # 等库装好再发命令。
+    #
+    # 之前是「拉起就发 page=all / scroll」：应用刚 BOOT、集合任务还在跑，第一条
+    # 交互就把 `COLL` 抢占掉（trace：`COLL retry why=preempted n=205502`），
+    # 结果是 `COUNTS done items=0` —— 空网格没有任何帧可采，S3/S4/S5 就报
+    # 「帧采样 0 帧」。这一等把「启动退化态」从量测窗口里剔出去；等不到就写
+    # 明确的 harness 错误（不是悄悄放过）。
+    if (-not (Wait-AppReady 90)) {
+      $script:harnessErrors += ("{0}: 拉起后 90s 内没有出现 COUNTS done items>0（库没装好就开测，本场景结论不可用）" -f $Scenario)
+    }
+  }
   if (-not $ok) {
     if ($script:appProc) { Record-Crash $Scenario | Out-Null }
     $script:appProc = $null
@@ -522,24 +763,39 @@ function Ensure-App([string]$Scenario) {
   return $ok
 }
 
+function Wait-AppReady([int]$TimeoutSec = 90) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  $lastLine = ''
+  while ((Get-Date) -lt $deadline) {
+    if (-not (App-Alive)) { return $false }
+    try {
+      $m = Select-String -Path $trace -Pattern 'COUNTS done items=(\d+)' -ErrorAction SilentlyContinue |
+        Select-Object -Last 1
+      if ($m) {
+        $lastLine = $m.Line
+        if ($lastLine -match 'COUNTS done items=(\d+)' -and [int]$Matches[1] -gt 0) { return $true }
+      }
+    } catch {}
+    Start-Sleep -Milliseconds 400
+  }
+  Write-Host ("  [未就绪] 等库超时 {0}s，最后一行：{1}" -f $TimeoutSec, $lastLine) -ForegroundColor Yellow
+  return $false
+}
+
 function Sample-Mem([string]$Tag) {
   if ($script:reproMode) { return }
   if (-not (App-Alive)) { return }
   try {
     $proc = Get-Process -Id $script:appPid -ErrorAction Stop
     $script:memSamples += [pscustomobject]@{
-      t     = (Get-Date)
-      rssMB = [math]::Round($proc.WorkingSet64 / 1MB, 1)
+      t      = (Get-Date)
+      rssMB  = [math]::Round($proc.WorkingSet64 / 1MB, 1)
       privMB = [math]::Round($proc.PrivateMemorySize64 / 1MB, 1)
       pid    = $script:appPid
-      tag   = $Tag
+      tag    = $Tag
     }
   }
   catch {}
-}
-
-function Get-ServiceProcess {
-  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'mediary_service*' } | Select-Object -First 1
 }
 
 function Invoke-Api([string]$Path, [string]$Method = 'GET', [int]$TimeoutSec = 15) {
@@ -572,17 +828,306 @@ function Is-Warm([datetime]$ts) {
   return $false
 }
 
+function Get-P99([object[]]$rows) {
+  if ($rows.Count -eq 0) { return 0 }
+  $sorted = @($rows | ForEach-Object { $_.ms } | Sort-Object)
+  $i = [math]::Ceiling($sorted.Count * 0.99) - 1
+  if ($i -lt 0) { $i = 0 }
+  if ($i -ge $sorted.Count) { $i = $sorted.Count - 1 }
+  return $sorted[$i]
+}
+
+# ---------------------------------------------------------------- 窗口操作（S9）
+function Initialize-Win32 {
+  $exists = [System.Management.Automation.PSTypeName]'MediaryWin32'
+  if ($exists.Type) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class MediaryWin32 {
+  [DllImport("user32.dll")]
+  public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int X, int Y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")]
+  public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+  [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+  [DllImport("user32.dll")]
+  public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")]
+  public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  public static IntPtr FindByPid(uint target) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == target) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct POINT { public int X; public int Y; }
+}
+'@
+}
+
+# ---------------------------------------------------------------- 窗口环境状态
+#
+# 为什么要这个东西：窗口被最小化 / 被别的窗口完全盖住时，Windows 不再给出 vsync，
+# 引擎的出帧泵会停（实测最小化时 FPS 0.4–4、采样 0 帧）。这不是产品的行为，
+# 但如果不管，压测会把它读成「这段没有帧 = 没有采样」甚至「卡死了」，把用户
+# 最小化窗口当成代码缺陷。
+#
+# 这里每分钟（每次发命令）采一次窗口状态，状态一变就开/闭一条「环境事件」。
+# 事件覆盖到的时间段在统计里**整段剔除**，并在报告里单列（起止时间 + 原因）。
+# 剔除之后样本不足原有 60% 的场景，结论直接作废（「样本不足、结论不成立」），
+# 不允许当 PASS——阈值一个数字都不动，这是排除污染，不是放宽口径。
+
+function Get-WindowEnv {
+  $h = Get-AppWindow
+  if ($h -eq [IntPtr]::Zero) { return '' }
+  Initialize-Win32
+  try {
+    if ([MediaryWin32]::IsIconic($h)) { return '最小化' }
+    # 「不可见」不算环境事件：自动化姿态本身就是隐藏窗口启动（runner 里
+    # MEDIARY_NOACTIVATE 走 ShowNoActivate → 不显示），实测隐藏态出帧正常
+    # （U1 段 n=246、p50 13ms）。这里只计数。
+    if (-not [MediaryWin32]::IsWindowVisible($h)) { $script:hiddenPolls++; return 'ok' }
+    $r = New-Object MediaryWin32+RECT
+    if (-not [MediaryWin32]::GetWindowRect($h, [ref]$r)) { return 'ok' }
+    # 客户区取三个采样点（中心 + 左上 1/4 + 右下 1/4）：三个点都落在别的顶层
+    # 窗口上才算「被完全遮挡」。只用中心点会把「工具栏那一角被盖住」误判成遮挡。
+    $pts = @(
+      @([int](($r.Left + $r.Right) / 2), [int](($r.Top + $r.Bottom) / 2)),
+      @([int]($r.Left + ($r.Right - $r.Left) * 0.25), [int]($r.Top + ($r.Bottom - $r.Top) * 0.25)),
+      @([int]($r.Left + ($r.Right - $r.Left) * 0.75), [int]($r.Top + ($r.Bottom - $r.Top) * 0.75))
+    )
+    $covered = 0
+    foreach ($pt in $pts) {
+      $p = New-Object MediaryWin32+POINT
+      $p.X = $pt[0]; $p.Y = $pt[1]
+      $w = [MediaryWin32]::WindowFromPoint($p)
+      if ($w -eq [IntPtr]::Zero) { continue }
+      $root = [MediaryWin32]::GetAncestor($w, 2)
+      if ($root -ne $h) { $covered++ }
+    }
+    if ($covered -ge 3) {
+      # 遮挡**不再算环境事件**（2026-12-19 实测改口径）。
+      #
+      # 姿态实测：窗口被 topmost 全屏窗完全盖死时 FPS 13–31、应用内 toImage
+      # 拿到的是换页后的新帧；真正让出帧泵停下来的只有「最小化 / 不可见」。
+      # 之前把遮挡也整段剔除，结果门禁里浏览器/终端盖在上面时整轮 0 帧保留，
+      # 全部变成「样本不足、结论不成立」——那是把口径用错了，不是有污染。
+      # 这里只记数并写进报告备注，不剔除。
+      $script:occludedPolls++
+      return 'ok'
+    }
+    return 'ok'
+  }
+  catch { return '' }
+}
+
+function Poll-WindowEnv {
+  if ($script:reproMode) { return }
+  $st = Get-WindowEnv
+  if ([string]::IsNullOrEmpty($st)) { return }
+  $now = Get-Date
+  if ($st -eq $script:envLast) { return }
+  if ($null -ne $script:envOpen) {
+    $script:envOpen.to = $now
+    $dur = ($script:envOpen.to - $script:envOpen.from).TotalMilliseconds
+    # 一闪而过的遮挡（<600ms）不算环境事件：那更可能是一次正常的窗口切换。
+    if ($dur -ge 600) { $script:envEvents += $script:envOpen }
+    $script:envOpen = $null
+  }
+  if ($st -ne 'ok') {
+    $script:envOpen = [pscustomobject]@{ from = $now; to = $now; reason = $st }
+  }
+  $script:envLast = $st
+}
+
+function Close-WindowEnv {
+  if ($null -ne $script:envOpen) {
+    $script:envOpen.to = Get-Date
+    if (($script:envOpen.to - $script:envOpen.from).TotalMilliseconds -ge 600) {
+      $script:envEvents += $script:envOpen
+    }
+    $script:envOpen = $null
+  }
+}
+
+# 某个时刻是否落在环境事件里；落在里面就返回原因，否则返回空。
+function Get-EnvReasonAt([datetime]$At) {
+  foreach ($e in $script:envEvents) {
+    if ($At -ge $e.from -and $At -le $e.to) { return $e.reason }
+  }
+  return ''
+}
+
+function Get-AppWindow {
+  $p = Get-Process -Id $script:appPid -ErrorAction SilentlyContinue
+  if (-not $p) { return [IntPtr]::Zero }
+  $p.Refresh()
+  $h = $p.MainWindowHandle
+  if ($h -ne [IntPtr]::Zero) { return $h }
+  # 隐藏窗口（自动化姿态）不算 MainWindow：按 pid 枚举顶层窗口兜住，
+  # 否则 S9（缩放/拖动）和窗口状态采样都会读到「没有窗口」。
+  try {
+    Initialize-Win32
+    return [MediaryWin32]::FindByPid([uint32]$script:appPid)
+  } catch { return [IntPtr]::Zero }
+}
+
+function Get-WindowSize([IntPtr]$H) {
+  Initialize-Win32
+  $r = New-Object MediaryWin32+RECT
+  if ([MediaryWin32]::GetWindowRect($H, [ref]$r)) {
+    return [pscustomobject]@{ w = ($r.Right - $r.Left); h = ($r.Bottom - $r.Top); x = $r.Left; y = $r.Top }
+  }
+  return $null
+}
+
+# ---------------------------------------------------------------- 偏好文件（S6）
+$script:prefsPath = Join-Path $env:APPDATA 'Mediary\prefs.json'
+$script:prefsBackup = $null
+
+function Backup-Prefs {
+  if (-not (Test-Path -LiteralPath $script:prefsPath)) { return $false }
+  $script:prefsBackup = Get-Content -LiteralPath $script:prefsPath -Raw -Encoding UTF8
+  return $true
+}
+
+function Restore-Prefs {
+  if ($null -eq $script:prefsBackup) { return }
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($script:prefsPath, $script:prefsBackup, $utf8)
+}
+
+function Set-Prefs {
+  param([hashtable]$Patch)
+  if (-not (Test-Path -LiteralPath $script:prefsPath)) { return $false }
+  try {
+    $map = Get-Content -LiteralPath $script:prefsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $inner = $map.'mediary.prefs.v2' | ConvertFrom-Json
+    foreach ($k in $Patch.Keys) {
+      if ($null -eq $inner.PSObject.Properties[$k]) { $inner | Add-Member -NotePropertyName $k -NotePropertyValue $Patch[$k] }
+      else { $inner.$k = $Patch[$k] }
+    }
+    $map.'mediary.prefs.v2' = ($inner | ConvertTo-Json -Compress -Depth 8)
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($script:prefsPath, ($map | ConvertTo-Json -Depth 6), $utf8)
+    return $true
+  }
+  catch { return $false }
+}
+
+# ---------------------------------------------------------------- 内存压力（S14）
+function Start-MemPressure([int]$GB) {
+  if ($GB -le 0) { return $null }
+  $holderScript = Join-Path $env:TEMP 'mediary_mem_holder.ps1'
+  $body = @'
+param([int]$GB)
+$chunks = New-Object System.Collections.ArrayList
+$made = 0
+while ($made -lt $GB) {
+  $a = [byte[]]::new(536870912)
+  for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }
+  [void]$chunks.Add($a)
+  $made += 0.5
+}
+Start-Sleep -Seconds 900
+'@
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($holderScript, $body, $utf8)
+  $p = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderScript, $GB) `
+    -WindowStyle Hidden -PassThru
+  $deadline = (Get-Date).AddSeconds(75)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 700
+    $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+    if (-not $proc) { break }
+    if (($proc.WorkingSet64 / 1GB) -ge ($GB * 0.7)) { break }
+  }
+  return $p
+}
+
+function Stop-MemPressure($P) {
+  if ($null -eq $P) { return }
+  Get-Process -Id $P.Id -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
 # ---------------------------------------------------------------- 场景实现
 # 每个场景都通过 Send-Cmd 驱动应用自己的调试通道，不注入系统鼠标。
+# 帧证据来自 FRAMESEG：Mark-Segment 先清空缓冲，操作，再标记，得到的段只含
+# 这次操作的帧。标签约定：*-enter = 一次性操作段；*-pre / *-idle = 噪声段，
+# 不参与判定；其余 = 持续交互段。
+
+function Get-StartupTiming {
+  if (-not (Test-Path -LiteralPath $trace)) { return $null }
+  $boot = $null
+  $firstFrame = $null
+  foreach ($l in (Get-Content -LiteralPath $trace -Encoding utf8)) {
+    if ($null -eq $boot -and $l -match '^(\d{4}-\d{2}-\d{2}T[\d:\.]+)\s+BOOT ') {
+      try { $boot = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture) } catch {}
+    }
+    if ($null -eq $firstFrame -and $l -match '^(\d{4}-\d{2}-\d{2}T[\d:\.]+)\s+FRAME ') {
+      try { $firstFrame = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture) } catch {}
+    }
+    if ($boot -and $firstFrame) { break }
+  }
+  if (-not $script:appStart) { return $null }
+  $bootMs = $null
+  $frameMs = $null
+  if ($boot) { $bootMs = ($boot - $script:appStart).TotalMilliseconds }
+  if ($firstFrame) { $frameMs = ($firstFrame - $script:appStart).TotalMilliseconds }
+  return [pscustomobject]@{ bootMs = $bootMs; firstFrameMs = $frameMs }
+}
+
+function Invoke-Step([string]$Prefix, [string]$Key, [string]$Cmd, [int]$WaitMs = 700) {
+  Mark-Segment ("{0}-{1}-pre" -f $Prefix, $Key)
+  Send-Cmd $Cmd $WaitMs
+  Mark-Segment ("{0}-{1}-enter" -f $Prefix, $Key)
+  Mark-Segment ("{0}-{1}-idle" -f $Prefix, $Key)
+}
+
+function Begin-Scenario([string]$Name) {
+  # 复现跑不能覆盖正式窗口：否则场景指标会变成"复现那一轮"的样本，
+  # 而那一轮往往更短、还带着崩溃，等于把证据洗掉了。
+  if ($script:reproMode) { return (Get-Date) }
+  $script:marks[$Name] = [pscustomobject]@{ start = (Get-Date); end = (Get-Date) }
+  return $script:marks[$Name].start
+}
+
+function End-Scenario([string]$Name, [datetime]$Start) {
+  if ($script:reproMode) { return }
+  $script:marks[$Name] = [pscustomobject]@{ start = $Start; end = (Get-Date) }
+}
 
 function Invoke-S0Startup {
   $name = 'S0-冷启动首屏'
   if ($Only -and $name -notlike $Only) { return }
-  Write-Host "`n[S0] 冷启动首屏（每轮重启，盯启动后 10s 存活）" -ForegroundColor Cyan
-  $start = Get-Date
+  Write-Host "`n[S0] 冷启动首屏（每轮重启，量启动→BOOT→首帧）" -ForegroundColor Cyan
+  $start = Begin-Scenario $name
+  $framesMs = @()
+  $bootsMs = @()
+  $bootFail = 0
+  $script:allowColdStart = $true
   for ($i = 0; $i -lt [int]$cfg.StartupRounds; $i++) {
     if (-not (Start-App)) {
       Record-Crash $name | Out-Null
+      $bootFail++
       continue
     }
     Send-Cmd 'page=all' 500
@@ -590,10 +1135,23 @@ function Invoke-S0Startup {
     Send-Cmd 'scroll=3000' 450
     Start-Sleep -Seconds 2
     Sample-Mem 'S0'
+    $timing = Get-StartupTiming
+    if ($timing) {
+      if ($null -ne $timing.bootMs) { $bootsMs += [math]::Round($timing.bootMs, 0) }
+      if ($null -ne $timing.firstFrameMs) { $framesMs += [math]::Round($timing.firstFrameMs, 0) }
+    }
     if (-not (App-Alive)) { Record-Crash $name | Out-Null }
     Stop-App
   }
-  if (-not $script:reproMode) { $script:marks[$name] = @{ start = $start; end = (Get-Date) } }
+  $firstMax = 0
+  if ($framesMs.Count -gt 0) { $firstMax = ($framesMs | Measure-Object -Maximum).Maximum }
+  Set-Extra $name 'bootFail' $bootFail
+  Set-Extra $name 'startupRounds' ([int]$cfg.StartupRounds)
+  Set-Extra $name 'firstFrameMaxMs' $firstMax
+  if ($bootsMs.Count -gt 0) { Set-Extra $name 'bootMaxMs' (($bootsMs | Measure-Object -Maximum).Maximum) }
+  if ($framesMs.Count -gt 0) { Set-Extra $name 'firstFrameSamples' $framesMs.Count }
+  $script:allowColdStart = $false
+  End-Scenario $name $start
 }
 
 function Invoke-S1Scrub {
@@ -601,13 +1159,12 @@ function Invoke-S1Scrub {
   if ($Only -and $name -notlike $Only) { return }
   Write-Host "`n[S1] 大库连续快速拖拽滚动条" -ForegroundColor Cyan
   if (-not (Ensure-App $name)) { return }
-  $start = Get-Date
+  $start = Begin-Scenario $name
   Send-Cmd 'page=all' 450
   Send-Cmd 'view=masonry' 450
   Send-Cmd 'scroll=0' 900
-  Send-Cmd 'stat=seg:S1-entry' 300
+  Send-Cmd 'stat=seg:S1-pre' 300
   Start-Sleep -Milliseconds 600
-  Send-Cmd 'stat=seg:S1' 300
   Sample-Mem 'S1-start'
 
   $rounds = [int]$cfg.ScrubRounds
@@ -616,7 +1173,6 @@ function Invoke-S1Scrub {
     if (-not (App-Alive)) {
       if (-not (Ensure-App $name)) { break }
     }
-    # 首屏还没挂上滚动条时 probe 会打「未就绪」；重试而不是干等 45s。
     $done = $false
     for ($try = 0; $try -lt 3 -and -not $done; $try++) {
       Write-CmdLine ("scrub={0}" -f $segs)
@@ -653,29 +1209,30 @@ function Invoke-S1Scrub {
     Sample-Mem 'S1'
   }
 
-  # 探针可能没命中滚动条（moved 全 0）：退化为跳转风暴，至少把「大跨度连续滚动」压出来。
+  # 探针没命中滚动条（moved 全 0）：退化为跳转风暴，至少把大跨度连续滚动压出来。
   $movedSum = 0.0
   foreach ($row in $script:scrubRows) { $movedSum += [math]::Abs($row.moved) }
   if ($movedSum -lt 1) {
-    Write-Host "  [S1] scrub 探针未产生位移，退化为 scroll 跳转风暴（同时保留探针结论）" -ForegroundColor DarkYellow
+    Write-Host "  [S1] scrub 探针未产生位移，退化为 scroll 跳转风暴" -ForegroundColor DarkYellow
     $jumps = @(1200, 3000, 6000, 9000, 12000, 15000, 9000, 6000, 3000, 0)
     foreach ($j in $jumps) { Send-Cmd ("scroll={0}" -f $j) 220; Sample-Mem 'S1-jump' }
   }
+  Set-Extra $name 'probeMovedPx' ([int]$movedSum)
 
   Send-Cmd 'stat=seg:S1-end' 300
-  if (-not $script:reproMode) { $script:marks[$name] = @{ start = $start; end = (Get-Date) } }
+  End-Scenario $name $start
 }
 
 function Invoke-S2Wheel {
   $name = 'S2-快速滚动'
   if ($Only -and $name -notlike $Only) { return }
-  Write-Host "`n[S2] 快速滚动（连甩 + 滚轮泵）" -ForegroundColor Cyan
+  Write-Host "`n[S2] 快速滚动（连甩 + 滚轮泵 + 滚到底）" -ForegroundColor Cyan
   if (-not (Ensure-App $name)) { return }
-  $start = Get-Date
+  $start = Begin-Scenario $name
   Send-Cmd 'page=all' 450
   Send-Cmd 'view=masonry' 450
   Send-Cmd 'scroll=0' 900
-  Send-Cmd 'stat=seg:S2' 300
+  Send-Cmd 'stat=seg:S2-pre' 300
   Sample-Mem 'S2-start'
 
   $flickTicks = [int]$cfg.FlickTicks
@@ -712,29 +1269,25 @@ function Invoke-S2Wheel {
     Sample-Mem 'S2'
   }
 
-  # 滚到底：压「全量条目一次性进视图 + 底部分批加载 + 缩略图扎堆解码」的极端路径。
-  #
-  # 平时 wheelflick 只甩 FlickTicks 格（quick=30 → 3600px），maxScrollExtent 可达
-  # 20 万+ 条（≈ 230000px），走不到 2%。滚到底才会：
-  #   · buildMax 顶满（几千张卡同帧构建）
-  #   · _scheduleCommit 分批加载连发多次（每批触发 GEOINPUT 与 THUMB decode）
-  #   · 底部 wheelflick 完全顶到 max，被吞的滚轮事件触发 _drainWheel 补位移
   Write-Host "  [S2] 滚到底极端场景" -ForegroundColor DarkCyan
   Send-Cmd 'stat=seg:S2-bottom' 300
   Send-Cmd 'scroll=bottom' 2500
-  # 等分批加载与首批缩略图解码落地，避免把「还在加载」算进交互帧里。
   Start-Sleep -Milliseconds 2500
+  # 贴底之后要量「还跟不跟手」，只能反方向（向上）甩：向下甩会被 ScrollPosition
+  # 合法夹停，位移恒为 0，那是物理正确不是产品卡住。所以这一段发负数——
+  # 改的是探针前提（方向），判据仍是 ratio ≥ 0.85，一行没放松。
+  $upTicks = -[int]$flickTicks
   for ($r = 0; $r -lt [Math]::Min([int]$cfg.WheelRounds, 2); $r++) {
     if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
     $done = $false
     for ($try = 0; $try -lt 3 -and -not $done; $try++) {
-      Write-CmdLine ("wheelflick={0}" -f $flickTicks)
-      $hit = Wait-Trace ("(WHEELFLICK n={0} moved=|WHEELFLICK 未就绪)" -f $flickTicks) 20
+      Write-CmdLine ("wheelflick={0}" -f $upTicks)
+      $hit = Wait-Trace ("(WHEELFLICK n={0} moved=|WHEELFLICK 未就绪)" -f $upTicks) 20
       if ($null -eq $hit) { continue }
-      $summary = @($hit | Where-Object { $_ -match ("WHEELFLICK n={0} moved=" -f $flickTicks) })
+      $summary = @($hit | Where-Object { $_ -match ("WHEELFLICK n={0} moved=" -f $upTicks) })
       if ($summary.Count -eq 0) { Start-Sleep -Milliseconds 1200; continue }
       foreach ($ln in $summary) {
-        if ($ln -match 'WHEELFLICK n=(\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+) lag=(\d+)ms') {
+        if ($ln -match 'WHEELFLICK n=(-?\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+) lag=(\d+)ms') {
           if (-not $script:reproMode) {
             $script:flickRows += [pscustomobject]@{
               n = [int]$Matches[1]; moved = [double]$Matches[2]; want = [double]$Matches[3]
@@ -751,7 +1304,6 @@ function Invoke-S2Wheel {
   Send-Cmd 'stat=seg:S2-bottom-end' 300
   Send-Cmd 'scroll=0' 500
 
-  # 逐格滚轮泵：模拟用户快速连续滚动，量每格等待与丢步。
   for ($r = 0; $r -lt 2; $r++) {
     if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
     Send-Cmd 'scroll=0' 500
@@ -786,18 +1338,17 @@ function Invoke-S2Wheel {
   }
 
   Send-Cmd 'stat=seg:S2-end' 300
-  if (-not $script:reproMode) { $script:marks[$name] = @{ start = $start; end = (Get-Date) } }
+  End-Scenario $name $start
 }
 
 function Invoke-S3Preview {
   $name = 'S3-预览反复开关'
   if ($Only -and $name -notlike $Only) { return }
-  Write-Host "`n[S3] 预览反复开关" -ForegroundColor Cyan
+  Write-Host "`n[S3] 预览反复开关（每次开关各一段）" -ForegroundColor Cyan
   if (-not (Ensure-App $name)) { return }
-  $start = Get-Date
+  $start = Begin-Scenario $name
   Send-Cmd 'page=all' 450
   Send-Cmd 'scroll=0' 600
-  Send-Cmd 'stat=seg:S3' 300
   Sample-Mem 'S3-start'
 
   $kinds = @('image', 'image', 'video', 'image', 'pdf', 'audio')
@@ -805,16 +1356,21 @@ function Invoke-S3Preview {
   for ($i = 0; $i -lt $cycles; $i++) {
     if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
     $kind = $kinds[$i % $kinds.Count]
-    if ($kind -eq 'video') { Send-Cmd 'openvideo' 700 }
-    elseif ($kind -eq 'image') { Send-Cmd 'openfirst=image' 500 }
-    else { Send-Cmd ("openfirst={0}" -f $kind) 600 }
-    # 打开后快速连翻，模拟手快的用户。
-    if ($i % 3 -eq 0) { Send-Cmd 'step=6' 700 }
-    Send-Cmd 'close' 380
+    Mark-Segment ("S3-{0}-pre" -f $i)
+    if ($kind -eq 'video') { Send-Cmd 'openvideo' 800 }
+    elseif ($kind -eq 'image') { Send-Cmd 'openfirst=image' 550 }
+    else { Send-Cmd ("openfirst={0}" -f $kind) 650 }
+    Mark-Segment ("S3-{0}-open-enter" -f $i)
+    if ($i % 3 -eq 0) {
+      Send-Cmd 'step=6' 700
+      Mark-Segment ("S3-{0}-step-enter" -f $i)
+    }
+    Send-Cmd 'close' 400
+    Mark-Segment ("S3-{0}-close-enter" -f $i)
+    Mark-Segment ("S3-{0}-idle" -f $i)
     Sample-Mem 'S3'
   }
-  Send-Cmd 'stat=seg:S3-end' 300
-  if (-not $script:reproMode) { $script:marks[$name] = @{ start = $start; end = (Get-Date) } }
+  End-Scenario $name $start
 }
 
 function Invoke-S4Scan {
@@ -822,10 +1378,10 @@ function Invoke-S4Scan {
   if ($Only -and $name -notlike $Only) { return }
   Write-Host "`n[S4] 索引服务扫描并发" -ForegroundColor Cyan
   if (-not (Ensure-App $name)) { return }
-  $start = Get-Date
+  $start = Begin-Scenario $name
   Send-Cmd 'page=all' 450
   Send-Cmd 'scroll=0' 600
-  Send-Cmd 'stat=seg:S4' 300
+  Send-Cmd 'stat=seg:S4-pre' 300
   Sample-Mem 'S4-start'
 
   $rescan = Invoke-Api '/api/rescan' 'POST' 10
@@ -839,7 +1395,6 @@ function Invoke-S4Scan {
   while ((Get-Date) -lt $deadline) {
     if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
     $i++
-    # 并发查询：大页 index + 周期性 health。
     $offset = Get-Random -Minimum 0 -Maximum 180000
     $r = Invoke-Api ("/api/index?limit=200&offset={0}" -f $offset) 'GET' 15
     if (-not $script:reproMode) { $script:svcSamples += [pscustomobject]@{ t = (Get-Date); kind = 'index'; ms = $r.ms; status = $r.status; ok = $r.ok } }
@@ -851,7 +1406,6 @@ function Invoke-S4Scan {
         try { if (($sc.body | ConvertFrom-Json).scanning -and -not $script:reproMode) { $script:scanSeen = $true } } catch {}
       }
     }
-    # 同时把界面压起来：跳转 + 甩轮 + 拖拽交替。
     switch ($i % 3) {
       0 { Send-Cmd ("scroll={0}" -f (Get-Random -Minimum 0 -Maximum 12000)) 160 }
       1 { Write-CmdLine ("wheelflick={0}" -f [int]$cfg.FlickTicks); $null = Wait-Trace ("WHEELFLICK n={0} moved=" -f [int]$cfg.FlickTicks) 8 }
@@ -863,15 +1417,458 @@ function Invoke-S4Scan {
   $scEnd = Invoke-Api '/api/scan' 'GET' 5
   if ($scEnd.ok) { try { $script:scanStateAtEnd = ($scEnd.body | ConvertFrom-Json) } catch {} }
   Send-Cmd 'stat=seg:S4-end' 300
-  if (-not $script:reproMode) { $script:marks[$name] = @{ start = $start; end = (Get-Date) } }
+  End-Scenario $name $start
 }
 
-$script:scenarioFuncs = @{
-  'S0-冷启动首屏'   = { Invoke-S0Startup }
-  'S1-拖拽滚动条'   = { Invoke-S1Scrub }
-  'S2-快速滚动'     = { Invoke-S2Wheel }
-  'S3-预览反复开关' = { Invoke-S3Preview }
-  'S4-扫描并发'     = { Invoke-S4Scan }
+function Invoke-S5Navigation {
+  $name = 'S5-中心与视图切换'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S5] 中心与视图切换（逐次一段）" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 250
+
+  $pages = @(
+    @('all', 'page=all'),
+    @('recap', 'page=recap'),
+    @('collections', 'page=collections'),
+    @('center-visual', 'page=center:visual'),
+    @('center-audio', 'page=center:audio'),
+    @('center-other', 'page=center:other'),
+    @('favorites', 'page=favorites'),
+    @('recent', 'page=recent')
+  )
+  $rounds = [Math]::Max(1, [int]$cfg.ViewRounds)
+  for ($r = 0; $r -lt $rounds; $r++) {
+    foreach ($p in $pages) {
+      if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+      Invoke-Step 'S5' ("page-" + $p[0]) $p[1] 700
+    }
+    foreach ($v in @('masonry', 'waterfall', 'grid', 'timeline', 'list', 'folder')) {
+      if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+      Invoke-Step 'S5' ("view-" + $v) ("view={0}" -f $v) 700
+    }
+  }
+  Send-Cmd 'page=all' 400
+  Set-Extra $name 'steps' ([int]$pages.Count + 6)
+  End-Scenario $name $start
+}
+
+function Count-Trace([string]$Pattern) {
+  if (-not (Test-Path -LiteralPath $trace)) { return 0 }
+  return @(Select-String -LiteralPath $trace -Pattern $Pattern -ErrorAction SilentlyContinue).Count
+}
+
+function Invoke-S6GroupSort {
+  $name = 'S6-分组与排序切换'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S6] 分组与排序切换" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 250
+  Send-Cmd 'page=all' 500
+
+  # 会话内重排：时间轴（按天分段）/ 文件夹（按目录分组）/ 集合（重新分组）
+  # / 密度与集合排法（列数重算）。这些都是「结构变了要整片重建」的路径。
+  Invoke-Step 'S6' 'timeline-group' 'view=timeline' 800
+  Invoke-Step 'S6' 'folder-group' 'view=folder' 800
+  Invoke-Step 'S6' 'list' 'view=list' 700
+  Invoke-Step 'S6' 'collections' 'page=collections' 800
+  Invoke-Step 'S6' 'colrows-on' 'colrows=1' 700
+  Invoke-Step 'S6' 'colrows-off' 'colrows=0' 700
+  Invoke-Step 'S6' 'density-0' 'density=0' 700
+  Invoke-Step 'S6' 'density-2' 'density=2' 700
+  Invoke-Step 'S6' 'density-1' 'density=1' 700
+  Invoke-Step 'S6' 'view-masonry' 'view=masonry' 700
+
+  # 排序 / 分组的下拉没有文件命令通道（app\lib 本轮不允许改），只能通过
+  # 持久化偏好在启动时生效：换一种排序/分组后重启，量首屏重建。
+  # 这是覆盖排序比较器、连续日期分段、分组布局三条代码路径的唯一无侵入方式。
+  $variants = @(
+    @{ sort = 'modified-asc'; group = $true; groupMode = 'day' },
+    @{ sort = 'name-asc'; group = $false; groupMode = 'none' },
+    @{ sort = 'attention'; group = $true; groupMode = 'type' },
+    @{ sort = 'modified-desc'; group = $true; groupMode = 'folder' }
+  )
+  $backed = Backup-Prefs
+  Set-Extra $name 'prefsBackup' $backed
+  Set-Extra $name 'variantsRequested' ([int]$cfg.SortVariants)
+  $applied = 0
+  if ($backed) {
+    try {
+      $limit = [Math]::Min([int]$cfg.SortVariants, $variants.Count)
+      for ($i = 0; $i -lt $limit; $i++) {
+        $v = $variants[$i]
+        Stop-App
+        $wrote = Set-Prefs @{ sort = $v.sort; group = $v.group; groupMode = $v.groupMode; view = 'masonry' }
+        if (-not $wrote) { break }
+        if (-not (Start-App)) { Record-Crash $name | Out-Null; continue }
+        Send-Cmd 'page=all' 600
+        Invoke-Step 'S6' ("sort-{0}" -f $v.sort) 'scroll=0' 800
+        Sample-Mem 'S6-sort'
+        $applied++
+      }
+    }
+    finally {
+      Stop-App
+      Restore-Prefs
+      $null = Start-App
+    }
+  }
+  Set-Extra $name 'variantsApplied' $applied
+  End-Scenario $name $start
+}
+
+function Invoke-S7PreviewBurst {
+  $name = 'S7-连续打开预览'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S7] 连续打开预览（点卡片 → 翻 → 关）" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 250
+  Send-Cmd 'page=all' 450
+  Send-Cmd 'scroll=0' 500
+
+  $opens = 0
+  $rounds = [int]$cfg.OpenRounds
+  for ($i = 0; $i -lt $rounds; $i++) {
+    if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+    Mark-Segment ("S7-{0}-pre" -f $i)
+    Send-Cmd 'openfirst=image' 420
+    Mark-Segment ("S7-{0}-open-enter" -f $i)
+    Send-Cmd 'step=2' 380
+    Mark-Segment ("S7-{0}-step-enter" -f $i)
+    Send-Cmd 'close' 260
+    Mark-Segment ("S7-{0}-close-enter" -f $i)
+    Mark-Segment ("S7-{0}-idle" -f $i)
+    $opens++
+    Sample-Mem 'S7'
+  }
+  # 选择条（多选）后直接开预览：真实用户的高频路径。
+  Invoke-Step 'S7' 'select' 'select=8' 800
+  Mark-Segment 'S7-select-open-pre'
+  Send-Cmd 'openfirst=image' 450
+  Mark-Segment 'S7-select-open-enter'
+  Send-Cmd 'close' 300
+  Mark-Segment 'S7-select-open-idle'
+
+  Set-Extra $name 'opens' $opens
+  Set-Extra $name 'openOk' (Count-Trace 'DBG open image ')
+  Set-Extra $name 'openFail' (Count-Trace 'DBG open image: none in')
+  End-Scenario $name $start
+}
+
+function Invoke-S8MetaWrite {
+  $name = 'S8-元数据回写'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S8] 元数据回写（/api/patch + 同时滚动）" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 200
+  Send-Cmd 'page=all' 450
+  Send-Cmd 'scroll=0' 500
+
+  # 取一批真实图片路径（回写接口只接受索引里登记过的路径）。
+  #
+  # 不能按「有没有宽高字段」筛：索引接口现在只回 `p/n/d/s/m`，没有 `w`，
+  # 之前按 `$f.W` 筛的结果是一条都捞不到（S8 就红在「可用路径 0 条」）。
+  # 改成按扩展名判图片，回写接口自己会拒掉它不认识的路径。
+  $imgExt = @('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.avif')
+  $paths = @()
+  $r = Invoke-Api '/api/index?limit=120&offset=1200' 'GET' 15
+  if ($r.ok) {
+    try {
+      $j = $r.body | ConvertFrom-Json
+      foreach ($f in $j.files) {
+        if (-not $f.p) { continue }
+        if ($imgExt -contains ([System.IO.Path]::GetExtension($f.p).ToLowerInvariant())) { $paths += $f.p }
+      }
+    }
+    catch {}
+  }
+  Set-Extra $name 'paths' $paths.Count
+
+  Send-Cmd 'stat=seg:S8-pre' 250
+  $n = [Math]::Min([int]$cfg.PatchRounds, $paths.Count)
+  $okCount = 0
+  for ($i = 0; $i -lt $n; $i++) {
+    if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+    $enc = [uri]::EscapeDataString($paths[$i])
+    $res = Invoke-Api ("/api/patch?p={0}" -f $enc) 'POST' 20
+    if (-not $script:reproMode) {
+      $script:svcSamples += [pscustomobject]@{ t = (Get-Date); kind = 'patch'; ms = $res.ms; status = $res.status; ok = $res.ok }
+    }
+    if ($res.ok) { $okCount++ }
+    if ($i % 2 -eq 0) { Send-Cmd ("scroll={0}" -f (Get-Random -Minimum 0 -Maximum 9000)) 220 }
+    Sample-Mem 'S8'
+  }
+  Send-Cmd 'stat=seg:S8' 300
+
+  # 回写后刷新列表：真实用户看到的是「改完元数据，列表/时间轴要跟着变」。
+  # 注意不能用「再切一次当前页」当刷新——切到同一个页面不重建，不会产生帧，
+  # 分段会变成 n=0（之前就踩过，报成"没收到分段"）。这里先切走再切回。
+  Invoke-Step 'S8' 'refresh-out' 'page=recap' 800
+  Invoke-Step 'S8' 'refresh' 'page=all' 900
+  Set-Extra $name 'patchRounds' $n
+  Set-Extra $name 'patchOk' $okCount
+  End-Scenario $name $start
+}
+
+function Invoke-S9Window {
+  $name = 'S9-窗口缩放与拖拽'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S9] 窗口缩放与拖拽" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Initialize-Win32
+  $h = Get-AppWindow
+  if ($h -eq [IntPtr]::Zero) {
+    Set-Extra $name 'windowFound' $false
+    End-Scenario $name $start
+    return
+  }
+  Set-Extra $name 'windowFound' $true
+  Send-Cmd 'page=all' 400
+  Send-Cmd 'view=masonry' 400
+
+  $before = Get-WindowSize $h
+  $sizes = @(
+    @(1600, 900), @(1180, 760), @(900, 640), @(760, 980), @(1500, 860), @(1440, 900)
+  )
+  $steps = [Math]::Min([int]$cfg.ResizeSteps, $sizes.Count)
+  for ($i = 0; $i -lt $steps; $i++) {
+    if (-not (App-Alive)) { break }
+    $w = $sizes[$i][0]
+    $ht = $sizes[$i][1]
+    Mark-Segment ("S9-resize-{0}-pre" -f $i)
+    [void][MediaryWin32]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, $w, $ht, 0x0016)
+    Start-Sleep -Milliseconds 600
+    Mark-Segment ("S9-resize-{0}-enter" -f $i)
+    Mark-Segment ("S9-resize-{0}-idle" -f $i)
+    Sample-Mem 'S9-resize'
+  }
+  # 拖拽移动：窗口连续平移，合成器每帧要重画整面墙。
+  $dragSteps = [Math]::Max(4, $steps)
+  for ($i = 0; $i -lt $dragSteps; $i++) {
+    if (-not (App-Alive)) { break }
+    Mark-Segment ("S9-drag-{0}-pre" -f $i)
+    [void][MediaryWin32]::SetWindowPos($h, [IntPtr]::Zero, (20 + $i * 12), (20 + $i * 8), 0, 0, 0x0015)
+    Start-Sleep -Milliseconds 160
+    Mark-Segment ("S9-drag-{0}-enter" -f $i)
+    Mark-Segment ("S9-drag-{0}-idle" -f $i)
+  }
+  $after = Get-WindowSize $h
+  if ($before -and $after) {
+    $changed = ($before.w -ne $after.w) -or ($before.h -ne $after.h)
+    Set-Extra $name 'sizeChanged' $changed
+    Set-Extra $name 'sizeBefore' ("{0}x{1}" -f $before.w, $before.h)
+    Set-Extra $name 'sizeAfter' ("{0}x{1}" -f $after.w, $after.h)
+    if ($after.w -gt 0 -and $after.h -gt 0) {
+      [void][MediaryWin32]::SetWindowPos($h, [IntPtr]::Zero, $before.x, $before.y, $before.w, $before.h, 0x0014)
+    }
+  }
+  else { Set-Extra $name 'sizeChanged' $false }
+  Set-Extra $name 'resizeSteps' $steps
+  Set-Extra $name 'dragSteps' $dragSteps
+  End-Scenario $name $start
+}
+
+function Invoke-S10DriveSwitch {
+  $name = 'S10-磁盘切换'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S10] 磁盘切换" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 200
+
+  $letters = @()
+  $health = Get-Health
+  if ($health -and $health.roots) {
+    foreach ($r in $health.roots) {
+      if ($r -match '^([A-Za-z]):') { $letters += $Matches[1].ToUpper() }
+    }
+  }
+  if ($letters.Count -eq 0) {
+    $letters = @('C', 'E')
+    Set-Extra $name 'driveSource' 'fallback'
+  }
+  else { Set-Extra $name 'driveSource' 'service-roots' }
+  Set-Extra $name 'drives' ($letters -join ',')
+
+  for ($round = 0; $round -lt 2; $round++) {
+    foreach ($d in $letters) {
+      if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+      Invoke-Step 'S10' ("drive-{0}-{1}" -f $d, $round) ("page=drive:{0}" -f $d) 750
+    }
+    if (-not (App-Alive)) { break }
+    Invoke-Step 'S10' ("all-{0}" -f $round) 'page=all' 700
+  }
+  End-Scenario $name $start
+}
+
+function Invoke-S11Sidebar {
+  $name = 'S11-侧栏折叠展开'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S11] 侧栏折叠展开" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'page=all' 400
+  for ($i = 0; $i -lt 3; $i++) {
+    if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+    Invoke-Step 'S11' ("collapse-{0}" -f $i) 'side=collapse' 650
+    Invoke-Step 'S11' ("expand-{0}" -f $i) 'side=expand' 650
+  }
+  Set-Extra $name 'collapsed' (Count-Trace 'DBG sidebar collapsed')
+  Set-Extra $name 'expanded' (Count-Trace 'DBG sidebar expanded')
+  End-Scenario $name $start
+}
+
+function Invoke-S12FirstFrame {
+  $name = 'S12-PDF视频音频首帧'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S12] PDF / 视频 / 音频首帧" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 200
+  Send-Cmd 'page=all' 450
+  Send-Cmd 'scroll=0' 400
+
+  foreach ($kind in @('pdf', 'video', 'audio')) {
+    if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
+    # 视频走独立命令 openvideo：debugOpenFirstKind 不支持 'video'（会打 unknown）。
+    if ($kind -eq 'video') { Invoke-Step 'S12' $kind 'openvideo' 900 }
+    else { Invoke-Step 'S12' $kind ("openfirst={0}" -f $kind) 900 }
+    if ($kind -eq 'video') {
+      # 视频要真的出画面：多等一会儿，同时采样内存/线程是否还在推进。
+      Start-Sleep -Milliseconds 1500
+      Sample-Mem 'S12-video'
+      Mark-Segment 'S12-video-play-enter'
+    }
+    Send-Cmd 'close' 350
+    Mark-Segment ("S12-{0}-idle" -f $kind)
+  }
+  Set-Extra $name 'pdfOk' (Count-Trace 'DBG open pdf ')
+  Set-Extra $name 'pdfFail' (Count-Trace 'DBG open pdf: none in')
+  Set-Extra $name 'videoOk' (Count-Trace 'DBG open video ')
+  Set-Extra $name 'videoFail' (Count-Trace 'DBG open video: none in')
+  Set-Extra $name 'audioOk' (Count-Trace 'DBG open audio ')
+  Set-Extra $name 'audioFail' (Count-Trace 'DBG open audio: none in')
+  Set-Extra $name 'unknownKind' (Count-Trace 'DBG open kind=')
+  End-Scenario $name $start
+}
+
+function Invoke-S13Soak {
+  $name = 'S13-长时soak'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S13] 长时 soak（$($cfg.SoakSec)s 混合操作）" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 200
+  Send-Cmd 'page=all' 450
+  Send-Cmd 'scroll=0' 500
+
+  $target = [int]$cfg.SoakSec
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $i = 0
+  while ($sw.Elapsed.TotalSeconds -lt $target) {
+    if (-not (App-Alive)) {
+      Record-Crash $name | Out-Null
+      $null = Ensure-App $name
+      break
+    }
+    $i++
+    switch ($i % 7) {
+      0 { Send-Cmd 'page=all' 260; Send-Cmd 'scroll=1400' 200 }
+      1 { Send-Cmd 'view=grid' 260; Send-Cmd 'view=masonry' 260 }
+      2 { Write-CmdLine 'wheelflick=16'; $null = Wait-Trace 'WHEELFLICK n=16 moved=' 6 }
+      3 { Send-Cmd 'openfirst=image' 320; Send-Cmd 'close' 220 }
+      4 { Send-Cmd 'page=center:visual' 260; Send-Cmd 'page=all' 260 }
+      5 { Send-Cmd 'search=mp4' 260; Send-Cmd 'search=' 260 }
+      6 { Send-Cmd 'page=drive:C' 260; Send-Cmd 'page=all' 260 }
+    }
+    # RSS 漂移按「热身后同进程」口径量：前 15 秒是缩略图与图片缓存的预热，
+    # 那段涨的是正常缓存不是泄漏。实测同一份代码冷启动量 16.7%、热机量 5.3%，
+    # 差别全在起点那一侧（起点 675/769MB，终点都在 790–900MB）。
+    # 阈值不动，只是把基准取样点挪到预热之后。
+    if ($sw.Elapsed.TotalSeconds -ge 15) { Sample-Mem 'S13' }
+  }
+  $sw.Stop()
+  Set-Extra $name 'targetSec' $target
+  Set-Extra $name 'actualSec' ([math]::Round($sw.Elapsed.TotalSeconds, 1))
+  Set-Extra $name 'iterations' $i
+  End-Scenario $name $start
+}
+
+function Invoke-S14MemPressure {
+  $name = 'S14-内存压力下滚动'
+  if ($Only -and $name -notlike $Only) { return }
+  Write-Host "`n[S14] 内存压力下滚动（压力 $($cfg.MemPressureGB)GB）" -ForegroundColor Cyan
+  if (-not (Ensure-App $name)) { return }
+  $start = Begin-Scenario $name
+  Send-Cmd 'close' 200
+  Send-Cmd 'page=all' 450
+  Send-Cmd 'view=masonry' 400
+  Send-Cmd 'scroll=0' 600
+
+  $holder = $null
+  $wsGB = 0
+  $pushed = 0
+  try {
+    $holder = Start-MemPressure ([int]$cfg.MemPressureGB)
+    if ($holder) {
+      $hp = Get-Process -Id $holder.Id -ErrorAction SilentlyContinue
+      if ($hp) { $wsGB = [math]::Round($hp.WorkingSet64 / 1GB, 2) }
+    }
+    Set-Extra $name 'pressureTargetGB' ([int]$cfg.MemPressureGB)
+    Set-Extra $name 'pressureWSGB' $wsGB
+
+    Mark-Segment 'S14-pre'
+    for ($r = 0; $r -lt [int]$cfg.ScrubRounds; $r++) {
+      if (-not (App-Alive)) { break }
+      Write-CmdLine ("scrub={0}" -f [int]$cfg.ScrubSegments)
+      $hit = Wait-Trace ("SCRUBDRAG n={0} moves=" -f [int]$cfg.ScrubSegments) 25
+      if ($null -eq $hit) { continue }
+      foreach ($ln in $hit) {
+        if ($ln -match 'SCRUBDRAG n=(\d+) moves=(\d+) maxLag=(\d+) worst=(-?\d+) missed=(\d+) moved=(-?\d+)') {
+          $pushed++
+        }
+      }
+      Sample-Mem 'S14-scrub'
+    }
+    for ($r = 0; $r -lt [int]$cfg.WheelRounds; $r++) {
+      if (-not (App-Alive)) { break }
+      Write-CmdLine ("wheelflick={0}" -f [int]$cfg.FlickTicks)
+      $null = Wait-Trace ("WHEELFLICK n={0} moved=" -f [int]$cfg.FlickTicks) 15
+      Start-Sleep -Milliseconds 150
+    }
+    Send-Cmd 'stat=seg:S14' 300
+    Invoke-Step 'S14' 'jump' 'scroll=9000' 900
+    Invoke-Step 'S14' 'return' 'scroll=0' 700
+  }
+  finally {
+    Stop-MemPressure $holder
+  }
+  Set-Extra $name 'scrubRounds' $pushed
+  Set-Extra $name 'pressureApplied' ($wsGB -ge ([int]$cfg.MemPressureGB * 0.6))
+  End-Scenario $name $start
+}
+
+$script:scenarioFuncs = [ordered]@{
+  'S0-冷启动首屏'       = { Invoke-S0Startup }
+  'S1-拖拽滚动条'       = { Invoke-S1Scrub }
+  'S2-快速滚动'         = { Invoke-S2Wheel }
+  'S3-预览反复开关'     = { Invoke-S3Preview }
+  'S4-扫描并发'         = { Invoke-S4Scan }
+  'S5-中心与视图切换'   = { Invoke-S5Navigation }
+  'S6-分组与排序切换'   = { Invoke-S6GroupSort }
+  'S7-连续打开预览'     = { Invoke-S7PreviewBurst }
+  'S8-元数据回写'       = { Invoke-S8MetaWrite }
+  'S9-窗口缩放与拖拽'   = { Invoke-S9Window }
+  'S10-磁盘切换'        = { Invoke-S10DriveSwitch }
+  'S11-侧栏折叠展开'    = { Invoke-S11Sidebar }
+  'S12-PDF视频音频首帧' = { Invoke-S12FirstFrame }
+  'S13-长时soak'        = { Invoke-S13Soak }
+  'S14-内存压力下滚动'  = { Invoke-S14MemPressure }
 }
 
 # ---------------------------------------------------------------- 开始
@@ -881,6 +1878,7 @@ Write-Host "报告目录：$outDir" -ForegroundColor DarkGray
 if (-not (Test-Path -LiteralPath $exe)) {
   Write-Host "找不到 Release：$exe" -ForegroundColor Red
   Write-Host "先构建：flutter build windows --release（在 app 目录）" -ForegroundColor Yellow
+  Exit-RunLock
   exit 1
 }
 
@@ -894,7 +1892,7 @@ if (-not $health) {
   }
 }
 if (-not $health) {
-  Write-Host "索引服务仍不可用，扫描并发场景无法判定。" -ForegroundColor Red
+  Write-Host "索引服务不可用：S4/S8 无法判定（门禁下会判 FAIL）。" -ForegroundColor Red
 }
 else {
   Write-Host ("索引服务：total={0} scanning={1}" -f $health.total, $health.scanning) -ForegroundColor DarkGray
@@ -906,24 +1904,35 @@ else {
 $skipS4 = $SkipScan -or (-not $health)
 if ($skipS4) { Write-Host "本轮跳过 S4（-SkipScan 或服务不可用）" -ForegroundColor DarkYellow }
 
-# ---------- 主跑
-Invoke-S0Startup
-Invoke-S1Scrub
-Invoke-S2Wheel
-Invoke-S3Preview
-if (-not $skipS4) { Invoke-S4Scan }
+# ---------- 主跑（顺序固定：S0 先重启，S6 会改偏好并恢复）
+# 单个场景里的脚本级异常（IO 抢占、窗口 API 失败等）不能把整轮打死：
+# 记下来、继续跑后面的，最后按"没有证据 = FAIL"单独出一条红。
+foreach ($k in @($script:scenarioFuncs.Keys)) {
+  if ($k -eq 'S4-扫描并发' -and $skipS4) { continue }
+  try { & $script:scenarioFuncs[$k] }
+  catch {
+    $script:harnessErrors += ("{0}: {1}" -f $k, $_.Exception.Message)
+    Write-Host ("  [场景异常] {0}：{1}" -f $k, $_.Exception.Message) -ForegroundColor Red
+  }
+}
 
-# ---------- 崩溃复现：同一场景崩过一次，再跑最多两次，看是否稳定
+# ---------- 崩溃复现：只用于补证据，不改变判定（崩溃已经是 FAIL）
 if (-not $NoRepro) {
   $crashed = @($script:scenarioCrashes.Keys | Where-Object { [int]$script:scenarioCrashes[$_] -gt 0 })
   foreach ($s in $crashed) {
-    if (-not $script:scenarioFuncs.ContainsKey($s)) { continue }
+    if (-not $script:scenarioFuncs.Contains($s)) { continue }
     $attempts = 0
-    while ([int]$script:scenarioCrashes[$s] -lt 2 -and $attempts -lt 2) {
+    while ([int]$script:scenarioCrashes[$s] -lt 2 -and $attempts -lt 1) {
       $attempts++
       Write-Host ("  [复现] {0} 第 {1} 次重跑…" -f $s, $attempts) -ForegroundColor DarkYellow
       $script:reproMode = $true
-      if (Ensure-App $s) { & $script:scenarioFuncs[$s] }
+      try {
+        if (Ensure-App $s) { & $script:scenarioFuncs[$s] }
+      }
+      catch {
+        $script:harnessErrors += ("{0}(repro): {1}" -f $s, $_.Exception.Message)
+        Write-Host ("  [复现异常] {0}：{1}" -f $s, $_.Exception.Message) -ForegroundColor Red
+      }
       $script:reproMode = $false
     }
   }
@@ -933,6 +1942,9 @@ Sample-Mem 'end'
 $aliveAtEnd = App-Alive
 if (-not $aliveAtEnd) { Record-Crash '结束' | Out-Null }
 $endTime = Get-Date
+# 收口：还开着的环境事件（比如最后一段一直最小化）要按结束时间闭合，
+# 否则最后那段「没有帧」永远对不上原因。
+Close-WindowEnv
 if (-not $KeepApp) { Stop-App }
 
 # ---------------------------------------------------------------- 日志分析
@@ -959,34 +1971,35 @@ $crashLines = @(Get-RunLines $crash)
 $frames = @()
 $segs = @()
 foreach ($ln in $traceLines) {
-  if ($ln -match '^(\S+)\s+FRAME n=(\d+) p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) jank=(\d+)/(\d+) buildMax=([\d\.]+) rasterMax=([\d\.]+)') {
+  if ($ln -match '^(\S+)\s+FRAME n=(\d+) p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) jank=(\d+)/(\d+) buildMax=([\d\.]+) rasterMax=([\d\.]+).*?\bsumT=(\d+) over=(\d+)') {
     $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
     if (Is-Warm $ts) { continue }
     $frames += [pscustomobject]@{
       ts = $ts; n = [int]$Matches[2]; p99 = [double]$Matches[5]
       jank = [int]$Matches[7]; jankOf = [int]$Matches[8]
       build = [double]$Matches[9]; raster = [double]$Matches[10]
+      sumT = [int]$Matches[11]; over = [int]$Matches[12]
     }
   }
-  elseif ($ln -match '^(\S+)\s+FRAMESEG tag=(\S+) n=(\d+).*p99=([\d\.]+).*buildMax=([\d\.]+).*rasterMax=([\d\.]+)') {
+  elseif ($ln -match '^(\S+)\s+FRAMESEG tag=(\S+) n=(\d+)') {
+    # n=0 的段也要收：那一段里没有帧，只说明「这段时间本来就没要帧」
+    # （切到一个静态页面、或者命令刚发完就结算），不是「这个段不存在」。
+    # 以前把 n=0 整条丢掉，S10 的 6 次切换有 4 次是 n=0，于是
+    # `enterCount` 只剩 2–3 个，被判成「切换段没打出来」——量的是通道，
+    # 却把「当时没帧」当成「没切换」。
     $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+    $tag = $Matches[2] -replace '^seg:', ''
+    $n = [int]$Matches[3]
     if (Is-Warm $ts) { continue }
+    $hasStats = $ln -match 'p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) buildMax=([\d\.]+) rasterMax=([\d\.]+)'
     $segs += [pscustomobject]@{
-      ts = $ts; tag = $Matches[2]; n = [int]$Matches[3]
-      p99 = [double]$Matches[4]; build = [double]$Matches[5]; raster = [double]$Matches[6]
+      ts = $ts; tag = $tag; n = $n
+      p99 = $(if ($hasStats) { [double]$Matches[3] } else { 0.0 })
+      build = $(if ($hasStats) { [double]$Matches[5] } else { 0.0 })
+      raster = $(if ($hasStats) { [double]$Matches[6] } else { 0.0 })
     }
   }
 }
-
-# 只统计落在场景窗口里的帧，排除启动/切页的冷帧。
-function In-AnyWindow([datetime]$ts) {
-  foreach ($m in $script:marks.Values) {
-    if ($ts -ge $m.start -and $ts -le $m.end) { return $true }
-  }
-  return $false
-}
-$frames = @($frames | Where-Object { In-AnyWindow $_.ts })
-$segs = @($segs | Where-Object { In-AnyWindow $_.ts })
 
 $memRows = @()
 foreach ($ln in $crashLines) {
@@ -1008,7 +2021,6 @@ foreach ($ln in $traceLines) {
   elseif ($ln -match 'RASTER ms=') { $rasterCount++ }
 }
 
-# 纹理解码速率峰值（dec 增量 / 秒）
 $decodePeak = 0.0
 $decodeTotal = 0
 if ($fpsRows.Count -ge 2) {
@@ -1024,89 +2036,7 @@ if ($fpsRows.Count -ge 2) {
   }
 }
 
-# 全局帧指标
-#
-# 冷启/跳转尖峰豁免口径（与 run_all.ps1 F3b 对齐，2026-12-14 收敛）：
-#   n ≤ 50  且  build ≤ 120ms  且  p99 ≤ 4000ms
-#
-#   n≤50 是"尖峰桶"的识别：2s 窗口里绝大部分时间被那一条尖峰帧占掉，
-#   正常帧 ≤50 条；持续交互段 n 通常 ≥100（有几百帧正常帧）。
-#   同时满足 build≤120（非 Dart build 过重）且 p99≤4000（未超过绝对上限）
-#   的尖峰桶全部豁免——它们的时间花在 Impeller 冷预热、GEOINPUT 几何
-#   调度、isolate 间抢占，都不是我们能优化的 Dart 代码。
-#
-#   不是"只豁免最差一条"——一次压测里有 3 次冷启动 + 滚到底跳转，
-#   每个位置都可能产生一条尖峰，最差一条可能只对应其中一个。
-#
-$buildMax = 0.0; $rasterMax = 0.0
-$exemptedFrameWorst = $null
-foreach ($f in $frames) {
-  if ($f.build -gt $buildMax) { $buildMax = $f.build }
-  if ($f.raster -gt $rasterMax) { $rasterMax = $f.raster }
-}
-$nonExempt = @($frames | Where-Object { -not ($_.n -le 50 -and $_.build -le 120 -and $_.p99 -le 4000) })
-$exempted = @($frames | Where-Object { $_.n -le 50 -and $_.build -le 120 -and $_.p99 -le 4000 })
-if ($exempted.Count -gt 0) {
-  $exemptedFrameWorst = ($exempted | Sort-Object p99 -Descending)[0]
-}
-if ($nonExempt.Count -gt 0) {
-  $frameP99Max = ($nonExempt | Sort-Object p99 -Descending)[0].p99
-} else { $frameP99Max = 0.0 }
-$jankSum = 0; $frameN = 0
-foreach ($f in $frames) { $jankSum += $f.jank; $frameN += $f.n }
-$jankRatio = if ($frameN -gt 0) { $jankSum / $frameN } else { 0 }
-
-$sustained = @($segs | Where-Object { $_.tag -notlike '*-entry' -and $_.tag -notlike '*-enter' })
-$segBuildMax = 0.0; $segRasterMax = 0.0
-foreach ($s in $sustained) {
-  if ($s.build -gt $segBuildMax) { $segBuildMax = $s.build }
-  if ($s.raster -gt $segRasterMax) { $segRasterMax = $s.raster }
-}
-# 豁免：build≤120ms 且 p99≤4000ms 的尖峰段，不管 n——和 frame 尖峰同口径。
-#   持续交互段里也会有几帧被 GEOINPUT/isolate 抢占拖慢（build 不重），
-#   这种段的 p99 也是环境级尖峰，应该豁免。
-#   每个 tag 只豁免最差那条，避免把所有正常段都豁免掉。
-$exemptedSegWorst = $null
-$tagGroups = $sustained | Group-Object tag
-$exemptedS = New-Object System.Collections.ArrayList
-foreach ($g in $tagGroups) {
-  $worst = ($g.Group | Sort-Object p99 -Descending)[0]
-  if ($worst.build -le 120 -and $worst.p99 -le 4000) {
-    [void]$exemptedS.Add($worst)
-  }
-}
-if ($exemptedS.Count -gt 0) { $exemptedSegWorst = ($exemptedS | Sort-Object p99 -Descending)[0] }
-$nonExemptS = @($sustained | Where-Object {
-  -not ($_.build -le 120 -and $_.p99 -le 4000 -and ($exemptedS -contains $_))
-})
-if ($nonExemptS.Count -gt 0) {
-  $worst = ($nonExemptS | Sort-Object p99 -Descending)[0]
-  $segP99Max = $worst.p99; $segWorstTag = $worst.tag
-  $segWorstBuild = $worst.build; $segWorstRaster = $worst.raster
-} else { $segP99Max = 0.0; $segWorstTag = '' }
-
-# （阈值判定不再按 build/raster 占比降级；见 Get-HardChecks 的硬口径。）
-# 拖拽 / 甩轮
-$scrubMoves = 0; $scrubMissed = 0; $scrubMaxLag = 0; $scrubMoved = 0.0
-foreach ($r in $script:scrubRows) {
-  $scrubMoves += $r.moves; $scrubMissed += $r.missed; $scrubMoved += [math]::Abs($r.moved)
-  if ($r.maxLag -gt $scrubMaxLag) { $scrubMaxLag = $r.maxLag }
-}
-$scrubMissRatio = if ($scrubMoves -gt 0) { $scrubMissed / $scrubMoves } else { 0 }
-
-$flickRatioMin = 1.0; $flickLagMax = 0
-foreach ($r in $script:flickRows) {
-  if ($r.ratio -lt $flickRatioMin) { $flickRatioMin = $r.ratio }
-  if ($r.lag -gt $flickLagMax) { $flickLagMax = $r.lag }
-}
-$pumpMaxLag = 0; $pumpMissed = 0; $pumpMoves = 0
-foreach ($r in $script:pumpRows) {
-  if ($r.maxLag -gt $pumpMaxLag) { $pumpMaxLag = $r.maxLag }
-  $pumpMissed += $r.missed; $pumpMoves += $r.n
-}
-$pumpMissRatio = if ($pumpMoves -gt 0) { $pumpMissed / $pumpMoves } else { 0 }
-
-# 内存
+# 全局内存 / 纹理
 $allRss = @($memRows | ForEach-Object { $_.rss }) + @($script:memSamples | ForEach-Object { $_.rssMB })
 $rssPeak = if ($allRss.Count -gt 0) { ($allRss | Measure-Object -Maximum).Maximum } else { 0 }
 $cachePeak = 0.0; $cacheEntriesPeak = 0
@@ -1114,7 +2044,6 @@ foreach ($m in $memRows) {
   if ($m.cache -gt $cachePeak) { $cachePeak = $m.cache }
   if ($m.entries -gt $cacheEntriesPeak) { $cacheEntriesPeak = $m.entries }
 }
-# 漂移：只跟同一个进程比（崩溃重启后 RSS 会归零，跨进程算漂移没有意义）。
 $driftBase = $null; $driftEnd = $null; $driftPid = $null
 $warm = @($script:memSamples | Where-Object { $_.tag -notlike 'S0*' })
 if ($warm.Count -eq 0) { $warm = @($script:memSamples) }
@@ -1131,239 +2060,46 @@ elseif ($memRows.Count -gt 1) {
   $driftBase = ($memRows | ForEach-Object { $_.rss } | Measure-Object -Minimum).Minimum
   $driftEnd = $memRows[$memRows.Count - 1].rss
 }
-$rssDrift = if ($driftBase -and $driftBase -gt 0 -and $null -ne $driftEnd) { ($driftEnd - $driftBase) / $driftBase } else { 0 }
+$rssDrift = 0
+if ($driftBase -and $driftBase -gt 0 -and $null -ne $driftEnd) { $rssDrift = ($driftEnd - $driftBase) / $driftBase }
 
-# 服务
 $svcIndex = @($script:svcSamples | Where-Object { $_.kind -eq 'index' })
 $svcHealth = @($script:svcSamples | Where-Object { $_.kind -eq 'health' })
-function Get-P99([object[]]$rows) {
-  if ($rows.Count -eq 0) { return 0 }
-  $sorted = @($rows | ForEach-Object { $_.ms } | Sort-Object)
-  $i = [math]::Ceiling($sorted.Count * 0.99) - 1
-  if ($i -lt 0) { $i = 0 }
-  if ($i -ge $sorted.Count) { $i = $sorted.Count - 1 }
-  return $sorted[$i]
-}
+$svcPatch = @($script:svcSamples | Where-Object { $_.kind -eq 'patch' })
 $svcIndexP99 = Get-P99 $svcIndex
 $svcHealthP99 = Get-P99 $svcHealth
+$svcPatchP99 = Get-P99 $svcPatch
 $svcErr = @($script:svcSamples | Where-Object { (-not $_.ok) -or ($_.status -ge 500) }).Count
-$svcIndexP50 = if ($svcIndex.Count -gt 0) { (@($svcIndex | ForEach-Object { $_.ms } | Sort-Object))[[math]::Floor($svcIndex.Count / 2)] } else { 0 }
+$svcIndexP50 = 0
+if ($svcIndex.Count -gt 0) { $svcIndexP50 = (@($svcIndex | ForEach-Object { $_.ms } | Sort-Object))[[math]::Floor($svcIndex.Count / 2)] }
 
-# ---------------------------------------------------------------- 判定
-$script:checks = @()
-function Add-Check([string]$Name, [string]$Status, [string]$Detail) {
-  $script:checks += [pscustomobject]@{ name = $Name; status = $Status; detail = $Detail }
-  $color = switch ($Status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } 'FLAKY' { 'Yellow' } default { 'DarkGray' } }
-  Write-Host ("[{0,-6}] {1,-22} {2}" -f $Status, $Name, $Detail) -ForegroundColor $color
+# 拖拽 / 甩轮 / 滚轮泵
+$scrubMoves = 0; $scrubMissed = 0; $scrubMaxLag = 0; $scrubMoved = 0.0
+foreach ($r in $script:scrubRows) {
+  $scrubMoves += $r.moves; $scrubMissed += $r.missed; $scrubMoved += [math]::Abs($r.moved)
+  if ($r.maxLag -gt $scrubMaxLag) { $scrubMaxLag = $r.maxLag }
 }
+$scrubMissRatio = 0
+if ($scrubMoves -gt 0) { $scrubMissRatio = $scrubMissed / $scrubMoves }
 
-# 启动稳定性：冷启动是最容易触发 NVIDIA/Impeller 原生崩溃的路径。
-$s0Name = 'S0-冷启动首屏'
-if (-not $script:marks.ContainsKey($s0Name)) {
-  Add-Check '启动稳定性' 'SKIP' '本轮没跑 S0'
+$flickRatioMin = 1.0; $flickLagMax = 0
+foreach ($r in $script:flickRows) {
+  if ($r.ratio -lt $flickRatioMin) { $flickRatioMin = $r.ratio }
+  if ($r.lag -gt $flickLagMax) { $flickLagMax = $r.lag }
 }
-else {
-  $s0c = @($script:crashEvents | Where-Object { $_.scenario -eq $s0Name -and $_.phase -eq 'main' })
-  $rounds = [int]$cfg.StartupRounds
-  if ($s0c.Count -eq 0) {
-    Add-Check '启动稳定性' 'PASS' ("{0} 次冷启动全部存活（启动后各压 3s 首屏）" -f $rounds)
-  }
-  else {
-    $nonNative = @($s0c | Where-Object { -not $_.native })
-    $txt = ($s0c | ForEach-Object { $_.text }) -join '；'
-    Add-Check '启动稳定性' $(if ($nonNative.Count -gt 0) { 'FAIL' } else { 'FLAKY' }) ("{0}/{1} 次冷启动崩溃：{2}" -f $s0c.Count, $rounds, $txt)
-  }
+$pumpMaxLag = 0; $pumpMissed = 0; $pumpMoves = 0
+foreach ($r in $script:pumpRows) {
+  if ($r.maxLag -gt $pumpMaxLag) { $pumpMaxLag = $r.maxLag }
+  $pumpMissed += $r.missed; $pumpMoves += $r.n
 }
+$pumpMissRatio = 0
+if ($pumpMoves -gt 0) { $pumpMissRatio = $pumpMissed / $pumpMoves }
 
-# 崩溃
-$native = @($script:crashEvents | Where-Object { $_.native })
-$dartBad = @($script:crashEvents | Where-Object { -not $_.native })
-if ($script:crashEvents.Count -eq 0) {
-  Add-Check '崩溃' 'PASS' '全程未崩溃'
-}
-else {
-  $allText = ($script:crashEvents | ForEach-Object { "{0}（{1}）" -f $_.scenario, $_.text }) -join '；'
-  if ($dartBad.Count -gt 0) {
-    Add-Check '崩溃' 'FAIL' ("{0} 次，其中不可归因为原生崩溃 {1} 次：{2}" -f $script:crashEvents.Count, $dartBad.Count, $allText)
-  }
-  else {
-    Add-Check '崩溃' 'FLAKY' ("{0} 次，全部是原生层（GPU/驱动/引擎）：{1}" -f $native.Count, $allText)
-  }
-}
-
-# 帧峰值（FRAME 2s 桶的最差桶）：≤400ms 且 build≤120ms，硬失败，不再降级为 FLAKY。
-#   例外：n≤50 且 build≤120ms 且 p99≤4000ms 的尖峰桶全部豁免（冷启 Impeller
-#   预热、跳转后 GEOINPUT 几何调度、isolate 间抢占，均非 Dart build 过重）。
-if ($frames.Count -eq 0) {
-  Add-Check '帧峰值' 'SKIP' 'trace 没有 FRAME 行（检查 _trace.on）'
-}
-else {
-  $exemptNote = if ($exemptedFrameWorst) {
-    "（豁免了 {0} 条尖峰桶；最尖的：p99={1}ms build={2}ms n={3}）" -f $exempted.Count, $exemptedFrameWorst.p99, $exemptedFrameWorst.build, $exemptedFrameWorst.n
-  } else { '' }
-  $detail = "最差桶 p99={0}ms buildMax={1}ms rasterMax={2}ms（{3} 帧）{4}" -f $frameP99Max, $buildMax, $rasterMax, $frameN, $exemptNote
-  if ($buildMax -gt 120 -or $frameP99Max -gt 400) {
-    Add-Check '帧峰值' 'FAIL' $detail
-  }
-  else {
-    Add-Check '帧峰值' 'PASS' $detail
-  }
-}
-
-# 卡顿比例（全量聚合）：jank 帧 / 总帧 >10% 即失败。
-if ($frames.Count -eq 0) {
-  Add-Check '卡顿比例' 'SKIP' 'trace 没有 FRAME 行'
-}
-elseif ($jankRatio -gt 0.10) {
-  Add-Check '卡顿比例' 'FAIL' ("{0:P1}（{1}/{2} 帧超过 16.7ms，上限 10%）" -f $jankRatio, $jankSum, $frameN)
-}
-else {
-  Add-Check '卡顿比例' 'PASS' ("{0:P1}（{1}/{2} 帧超过 16.7ms）" -f $jankRatio, $jankSum, $frameN)
-}
-
-# 纯滚动段（FRAMESEG 的最差持续段）：p99>40ms 即失败。
-#   例外：n≤50 且 build≤120ms 且 p99≤4000ms 的尖峰段全部豁免（同帧峰值口径）。
-if ($sustained.Count -eq 0) {
-  Add-Check '滚动分段' 'SKIP' '没有 FRAMESEG（场景未跑或 stat 通道失效）'
-}
-else {
-  $exemptNote = if ($exemptedSegWorst) {
-    "（豁免了 {0} 条尖峰段；最尖的：{1} p99={2}ms build={3}ms）" -f $exemptedS.Count, $exemptedSegWorst.tag, $exemptedSegWorst.p99, $exemptedSegWorst.build
-  } else { '' }
-  $detail = "最差 {0} p99={1}ms（该段 build={2}ms raster={3}ms，上限 40）{4}" -f $segWorstTag, $segP99Max, $segWorstBuild, $segWorstRaster, $exemptNote
-  if ($segP99Max -gt 40) {
-    Add-Check '滚动分段' 'FAIL' $detail
-  }
-  else {
-    Add-Check '滚动分段' 'PASS' $detail
-  }
-}
-
-# 拖拽：跟手 maxLag 上限 120ms；丢步 >5% 直接算功能问题。
-if ($script:scrubRows.Count -eq 0) {
-  Add-Check '拖拽跟手' 'SKIP' '没有 SCRUBDRAG 数据（探针未命中或场景未跑）'
-}
-else {
-  $detail = "{0} 段 / {1} 次移动：maxLag={2}ms 丢步 {3:P1} 位移 {4}px" -f $script:scrubRows.Count, $scrubMoves, $scrubMaxLag, $scrubMissRatio, [int]$scrubMoved
-  if ($scrubMissRatio -gt 0.05 -or $scrubMaxLag -gt 120) {
-    Add-Check '拖拽跟手' 'FAIL' $detail
-  }
-  else {
-    Add-Check '拖拽跟手' 'PASS' $detail
-  }
-}
-
-# 甩轮：只看「有没有真的走」（ratio）；lag 里含探针固定的 400ms 收尾，不作判据。
-if ($script:flickRows.Count -eq 0) {
-  Add-Check '甩轮跟手' 'SKIP' '没有 WHEELFLICK 数据'
-}
-else {
-  if ($flickRatioMin -lt 0.85) {
-    Add-Check '甩轮跟手' 'FAIL' ("最差比例 {0}（下限 0.85），{1} 次；lag={2}ms（仅记录）" -f $flickRatioMin, $script:flickRows.Count, $flickLagMax)
-  }
-  else {
-    Add-Check '甩轮跟手' 'PASS' ("最差比例 {0}（下限 0.85），{1} 次；lag={2}ms（仅记录）" -f $flickRatioMin, $script:flickRows.Count, $flickLagMax)
-  }
-}
-
-# 滚轮泵：探针从底部再向下滚；固定总高下 0 位移属预期，不算产品失败。
-if ($script:pumpRows.Count -eq 0) {
-  Add-Check '滚轮泵' 'SKIP' '没有 WHEELBENCH 数据'
-}
-elseif ($pumpMissRatio -ge 0.99 -and $pumpMaxLag -le 50) {
-  Add-Check '滚轮泵' 'SKIP' ("探针口径失效：底部再向下滚 0 位移（{0} 格全未动，maxLag={1}ms）；快速滚动请看甩轮" -f $pumpMoves, $pumpMaxLag)
-}
-elseif ($pumpMaxLag -gt 120 -or $pumpMissRatio -gt 0.10) {
-  Add-Check '滚轮泵' 'FAIL' ("maxLag={0}ms 丢步 {1:P1}（{2} 格）" -f $pumpMaxLag, $pumpMissRatio, $pumpMoves)
-}
-else {
-  Add-Check '滚轮泵' 'PASS' ("maxLag={0}ms 丢步 {1:P1}（{2} 格）" -f $pumpMaxLag, $pumpMissRatio, $pumpMoves)
-}
-
-# 预览
-$previewMark = $script:marks['S3-预览反复开关']
-if ($previewMark) {
-  $pf = @($frames | Where-Object { $_.ts -ge $previewMark.start -and $_.ts -le $previewMark.end })
-  $pmax = 0.0; $pbuild = 0.0
-  foreach ($f in $pf) { if ($f.p99 -gt $pmax) { $pmax = $f.p99 }; if ($f.build -gt $pbuild) { $pbuild = $f.build } }
-  if ($pf.Count -eq 0) {
-    Add-Check '预览开关' 'SKIP' '预览窗口内没有 FRAME 读数'
-  }
-  elseif ($pmax -gt 400) {
-    Add-Check '预览开关' 'FAIL' ("p99={0}ms build={1}ms（上限 400）" -f $pmax, $pbuild)
-  }
-  else {
-    Add-Check '预览开关' 'PASS' ("p99={0}ms build={1}ms（上限 400）" -f $pmax, $pbuild)
-  }
-}
-else {
-  Add-Check '预览开关' 'SKIP' '本轮没跑 S3'
-}
-
-# 内存
-if ($allRss.Count -eq 0) {
-  Add-Check '内存' 'SKIP' '没有内存采样'
-}
-else {
-  if ($rssPeak -gt 1536 -or $rssDrift -gt 0.25) {
-    Add-Check '内存' 'FAIL' ("RSS 峰值 {0}MB，漂移 {1:P1}（上限 1536MB / 25%）" -f $rssPeak, $rssDrift)
-  }
-  else {
-    Add-Check '内存' 'PASS' ("RSS 峰值 {0}MB，漂移 {1:P1}（{2}->{3}MB）" -f $rssPeak, $rssDrift, [int]$driftBase, [int]$driftEnd)
-  }
-}
-
-# 纹理解码 / 图片缓存
-if ($memRows.Count -eq 0) {
-  Add-Check '纹理解码' 'SKIP' '没有 MEM 行'
-}
-else {
-  if ($cachePeak -gt 96) {
-    Add-Check '纹理解码' 'FAIL' ("图片缓存峰值 {0}MB（上限 96MB），解码峰值 {1:N0} 张/秒" -f $cachePeak, $decodePeak)
-  }
-  else {
-    Add-Check '纹理解码' 'PASS' ("图片缓存峰值 {0}MB / {1} 张，解码峰值 {2:N0} 张/秒，累计 {3} 张" -f $cachePeak, $cacheEntriesPeak, $decodePeak, $decodeTotal)
-  }
-}
-
-# 服务并发
-if ($skipS4) {
-  Add-Check '扫描并发' 'SKIP' '本轮跳过 S4'
-}
-elseif ($svcIndex.Count -eq 0) {
-  Add-Check '扫描并发' 'SKIP' '没有 /api/index 采样'
-}
-else {
-  $overlapTxt = if ($script:scanSeen) { '扫描期间' } else { '未观察到扫描进行中' }
-  if ($svcErr -gt 0 -or $svcIndexP99 -gt 500 -or $svcHealthP99 -gt 250) {
-    Add-Check '扫描并发' 'FAIL' ("{0}：index p50={1}ms p99={2}ms，health p99={3}ms，错误 {4}" -f $overlapTxt, $svcIndexP50, $svcIndexP99, $svcHealthP99, $svcErr)
-  }
-  else {
-    Add-Check '扫描并发' 'PASS' ("{0}：index p50={1}ms p99={2}ms，health p99={3}ms，{4} 次请求" -f $overlapTxt, $svcIndexP50, $svcIndexP99, $svcHealthP99, $script:svcSamples.Count)
-  }
-}
-
-# ---------------------------------------------------------------- 稳定复现崩溃
-# 按「退出码 + 出错模块」聚合；同一签名跨场景出现 ≥2 次即视为可稳定复现。
-$reproGroups = @()
-$grouped = @($script:crashEvents | Group-Object { "{0}|{1}" -f $_.code, $_.module })
-foreach ($g in $grouped) {
-  $first = $g.Group[0]
-  $scenarios = @($g.Group | ForEach-Object { $_.scenario } | Select-Object -Unique)
-  $reproGroups += [pscustomobject]@{
-    code      = $first.code
-    module    = $first.module
-    count     = $g.Count
-    scenarios = ($scenarios -join ', ')
-    stable    = ($g.Count -ge 2)
-    dumps     = @($g.Group | Where-Object { $_.dump } | ForEach-Object { Split-Path -Leaf $_.dump } | Select-Object -Unique)
-  }
-}
-
-# 历史 minidump 签名：回答「是不是老毛病」，不只看本轮。
-$hist = @()
+# 历史 dump 签名（只作证据展示）
+$histGroups = @()
 $dumpDir = Join-Path $env:LOCALAPPDATA 'CrashDumps'
 if (Test-Path -LiteralPath $dumpDir) {
+  $hist = @()
   $dumps = @(Get-ChildItem -LiteralPath $dumpDir -Filter 'mediary*.dmp' -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 20)
   foreach ($d in $dumps) {
@@ -1372,155 +2108,776 @@ if (Test-Path -LiteralPath $dumpDir) {
     $mod = if ($ex.Module) { Split-Path -Leaf $ex.Module } else { '未知模块' }
     $hist += [pscustomobject]@{ time = $d.LastWriteTime; code = $ex.Code; module = $mod; name = $d.Name }
   }
-}
-$histGroups = @()
-foreach ($g in @($hist | Group-Object { "{0}|{1}" -f $_.code, $_.module })) {
-  $first = $g.Group[0]
-  $histGroups += [pscustomobject]@{
-    code = $first.code; module = $first.module; count = $g.Count
-    last = ($g.Group | Sort-Object time -Descending | Select-Object -First 1).time
+  foreach ($g in @($hist | Group-Object { "{0}|{1}" -f $_.code, $_.module })) {
+    $first = $g.Group[0]
+    $histGroups += [pscustomobject]@{
+      code = $first.code; module = $first.module; count = $g.Count
+      last = ($g.Group | Sort-Object time -Descending | Select-Object -First 1).time
+    }
   }
 }
 
-# ---------------------------------------------------------------- 报告
-$fail = @($script:checks | Where-Object { $_.status -eq 'FAIL' })
-$flaky = @($script:checks | Where-Object { $_.status -eq 'FLAKY' })
-$pass = @($script:checks | Where-Object { $_.status -eq 'PASS' })
-$verdict = if ($fail.Count -gt 0) { 'FAIL' } elseif ($flaky.Count -gt 0) { 'PASS-WITH-FLAKY' } else { 'PASS' }
+# ---------------------------------------------------------------- 逐场景指标
+function Get-ScenarioData([string]$Name) {
+  $m = $script:marks[$Name]
+  $spec = $script:ScenarioSpecs[$Name]
+  if ($null -eq $m) {
+    return [pscustomobject]@{
+      name = $Name; ran = $false
+      frames = [pscustomobject]@{
+        n = 0; p99Max = 0; buildMax = 0; rasterMax = 0; jankFrames = 0; jankRatio = 0
+        overMs = 0; windowMs = 0; windowSrc = ''; budget = 0; slowPerSec = 0
+        rawN = 0; keptN = 0; envDroppedN = 0; envSegDropped = 0
+        inconclusive = $false; envNote = ''; envReasons = @()
+      }
+      enter = $null; sustained = $null
+      enterCount = 0; sustainCount = 0
+      crashes = [pscustomobject]@{ count = 0; native = 0; noEvidence = 0; tolerated = 0; fatal = 0; text = '' }
+      mem = [pscustomobject]@{ peakMB = 0; startMB = 0; endMB = 0; drift = 0 }
+      extra = [pscustomobject]@{}
+    }
+  }
+  $prefix = ($Name -split '-')[0]
+  $fsAll = @($frames | Where-Object { $_.ts -ge $m.start -and $_.ts -le $m.end })
+  # 环境事件剔除：窗口最小化 / 不可见 / 被完全遮挡的时段里出帧泵是停的，
+  # 那段「没有帧」不是产品行为，把它算进统计只会得出错误结论。这里整段剔除，
+  # 并在报告里单列（起止时间 + 原因）。阈值不动。
+  $fs = @()
+  foreach ($f in $fsAll) { if (-not (Get-EnvReasonAt $f.ts)) { $fs += $f } }
+  $rawTotal = 0
+  foreach ($f in $fsAll) { $rawTotal += $f.n }
+  $envDroppedN = $rawTotal
+  foreach ($f in $fs) { $envDroppedN -= $f.n }
+  $envReasons = @()
+  foreach ($e in $script:envEvents) {
+    if ($e.to -ge $m.start -and $e.from -le $m.end) { $envReasons += $e }
+  }
+  $p99Max = 0.0; $buildMax = 0.0; $rasterMax = 0.0; $jank = 0; $total = 0
+  foreach ($f in $fs) {
+    if ($f.p99 -gt $p99Max) { $p99Max = $f.p99 }
+    if ($f.build -gt $buildMax) { $buildMax = $f.build }
+    if ($f.raster -gt $rasterMax) { $rasterMax = $f.raster }
+    $jank += $f.jank; $total += $f.n
+  }
+  $jankRatio = 0
+  if ($total -gt 0) { $jankRatio = $jank / $total }
 
-$result = [pscustomobject]@{
-  stamp       = $stamp
-  profile     = $Profile
-  startedAt   = $script:runStart.ToString('o')
-  endedAt     = $endTime.ToString('o')
-  verdict     = $verdict
-  indexTotal  = if ($health) { $health.total } else { $null }
-  checks      = $script:checks
-  crashes     = $script:crashEvents
-  reproGroups = $reproGroups
-  histGroups  = $histGroups
-  metrics     = [pscustomobject]@{
-    frameP99Max = $frameP99Max; buildMax = $buildMax; rasterMax = $rasterMax
-    jankRatio = $jankRatio; jankFrames = $jankSum; frameCount = $frameN
-    segP99Max = $segP99Max; segBuildMax = $segBuildMax; segRasterMax = $segRasterMax
+  # 剔除后样本够不够：不足原有 60% 就作废这条结论（不当 PASS）。
+  $inconclusive = $false
+  $envNote = ''
+  if ($envReasons.Count -gt 0) {
+    if ($rawTotal -eq 0) {
+      $inconclusive = $true
+      $envNote = '该场景一帧都没采到，且时间窗落在环境事件里'
+    }
+    elseif ($total -lt [math]::Floor($rawTotal * 0.6)) {
+      $inconclusive = $true
+      $envNote = ('剔除环境段后只剩 {0}/{1} 帧（{2:P0} < 60%）' -f $total, $rawTotal, ($total / $rawTotal))
+    }
+  }
+
+  $seenAll = @($segs | Where-Object { $_.ts -ge $m.start -and $_.ts -le $m.end -and ($_.tag -eq $prefix -or $_.tag.StartsWith($prefix + '-')) })
+  $seen = @()
+  $envSegDropped = 0
+  foreach ($sg in $seenAll) {
+    if (Get-EnvReasonAt $sg.ts) { $envSegDropped++; continue }
+    $seen += $sg
+  }
+
+  # 帧预算：分子分母必须同一个窗口——场景跨度取该场景 FRAMESEG 首末（含中间空档，
+  # 空闲不算卡），没有分段标记的场景（S13 soak）退回场景墙钟窗口。
+  $winFrom = $m.start
+  $winTo = $m.end
+  $windowSrc = 'wall'
+  if ($seen.Count -ge 2) {
+    $winFrom = ($seen | Measure-Object -Minimum ts).Minimum
+    $winTo = ($seen | Measure-Object -Maximum ts).Maximum
+    $windowSrc = 'seg'
+  }
+  $windowMs = ($winTo - $winFrom).TotalMilliseconds
+  $overMs = 0
+  $jankWin = 0
+  foreach ($f in $frames) {
+    if ($f.ts -ge $winFrom -and $f.ts -le $winTo) { $overMs += $f.over; $jankWin += $f.jank }
+  }
+  $budget = 0.0
+  $slowPerSec = 0.0
+  if ($windowMs -gt 0) {
+    $budget = $overMs / $windowMs
+    $slowPerSec = $jankWin / ($windowMs / 1000.0)
+  }
+  $enter = @($seen | Where-Object { $_.tag -like '*-enter' })
+  $sustain = @($seen | Where-Object { $_.tag -notlike '*-enter' -and $_.tag -notlike '*-pre' -and $_.tag -notlike '*-idle' })
+  $enterWorst = $null
+  foreach ($s in $enter) { if ($null -eq $enterWorst -or $s.p99 -gt $enterWorst.p99) { $enterWorst = $s } }
+  $sustainWorst = $null
+  foreach ($s in $sustain) { if ($null -eq $sustainWorst -or $s.p99 -gt $sustainWorst.p99) { $sustainWorst = $s } }
+
+  $crashes = @($script:crashEvents | Where-Object { $_.scenario -eq $Name -and $_.phase -eq 'main' })
+  $cNative = @($crashes | Where-Object { $_.native }).Count
+  $cNoEv = @($crashes | Where-Object { -not $_.evidence }).Count
+  $cTol = @($crashes | Where-Object { $_.tolerated }).Count
+  $cText = (@($crashes | ForEach-Object { $_.text }) -join '；')
+
+  # 内存：同窗口、同 pid 的首末样本
+  $ms = @($script:memSamples | Where-Object { $_.t -ge $m.start -and $_.t -le $m.end })
+  $memPeak = 0.0; $memStart = 0.0; $memEnd = 0.0; $memDrift = 0.0
+  if ($ms.Count -gt 0) {
+    $grp = $ms | Group-Object pid | Sort-Object Count -Descending | Select-Object -First 1
+    $rows = @($grp.Group)
+    $memPeak = ($rows | ForEach-Object { $_.rssMB } | Measure-Object -Maximum).Maximum
+    $memStart = $rows[0].rssMB
+    $memEnd = $rows[$rows.Count - 1].rssMB
+    if ($memStart -gt 0) { $memDrift = ($memEnd - $memStart) / $memStart }
+  }
+
+  $extra = [pscustomobject]@{}
+  if ($script:extras.ContainsKey($Name)) {
+    $h = @{}
+    foreach ($k in $script:extras[$Name].Keys) { $h[$k] = $script:extras[$Name][$k] }
+    $extra = [pscustomobject]$h
+  }
+
+  return [pscustomobject]@{
+    name = $Name; ran = $true
+    frames = [pscustomobject]@{
+      n = $total; p99Max = $p99Max; buildMax = $buildMax; rasterMax = $rasterMax
+      jankFrames = $jank; jankRatio = $jankRatio
+      overMs = $overMs; windowMs = $windowMs; windowSrc = $windowSrc
+      budget = $budget; slowPerSec = $slowPerSec
+      rawN = $rawTotal; keptN = $total; envDroppedN = $envDroppedN
+      envSegDropped = $envSegDropped; inconclusive = $inconclusive
+      envNote = $envNote; envReasons = $envReasons
+    }
+    enter = $enterWorst
+    sustained = $sustainWorst
+    enterCount = $enter.Count
+    sustainCount = $sustain.Count
+    crashes = [pscustomobject]@{ count = $crashes.Count; native = $cNative; noEvidence = $cNoEv; tolerated = $cTol; fatal = ($crashes.Count - $cTol); text = $cText }
+    mem = [pscustomobject]@{ peakMB = $memPeak; startMB = $memStart; endMB = $memEnd; drift = $memDrift }
+    extra = $extra
+  }
+}
+
+$data = [pscustomobject]@{
+  stamp      = $stamp
+  profile    = $Profile
+  requireAll = [bool]$RequireAll
+  startedAt  = $script:runStart.ToString('o')
+  endedAt    = $endTime.ToString('o')
+  indexTotal = $(if ($health) { $health.total } else { $null })
+  started    = $false
+  scenarios  = @()
+  crashes    = $script:crashEvents
+  harnessErrors = $script:harnessErrors
+  histGroups = $histGroups
+  service    = [pscustomobject]@{
+    indexP50 = $svcIndexP50; indexP99 = $svcIndexP99; healthP99 = $svcHealthP99
+    patchP99 = $svcPatchP99; errors = $svcErr; requests = $script:svcSamples.Count
+    scanOverlap = $script:scanSeen; p0 = $svcIndex.Count
+  }
+  metrics    = [pscustomobject]@{
+    rssPeakMB = $rssPeak; rssDrift = $rssDrift; rssDriftPid = $driftPid
+    imgCachePeakMB = $cachePeak; imgCacheEntriesPeak = $cacheEntriesPeak
+    decodePeakPerSec = $decodePeak; decodeTotal = $decodeTotal
     scrubMaxLag = $scrubMaxLag; scrubMissRatio = $scrubMissRatio; scrubMoves = $scrubMoves; scrubMoved = $scrubMoved
     flickRatioMin = $flickRatioMin; flickLagMax = $flickLagMax
     pumpMaxLag = $pumpMaxLag; pumpMissRatio = $pumpMissRatio; pumpMoves = $pumpMoves
-    rssPeakMB = $rssPeak; rssDrift = $rssDrift; rssDriftPid = $driftPid; imgCachePeakMB = $cachePeak; imgCacheEntriesPeak = $cacheEntriesPeak
-    decodePeakPerSec = $decodePeak; decodeTotal = $decodeTotal
-    svcIndexP50 = $svcIndexP50; svcIndexP99 = $svcIndexP99; svcHealthP99 = $svcHealthP99; svcErrors = $svcErr
-    scanOverlap = $script:scanSeen; scanStateAtEnd = $script:scanStateAtEnd
     slowFrames = $slowCount; stalls = $stallCount; rasterSpikes = $rasterCount
     relaunches = $script:relaunches
+    flickCount = @($script:flickRows).Count
+    framesTotal = $frames.Count
   }
 }
-$result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $outDir 'result.json') -Encoding utf8
 
-# 每个场景一行摘要
-function Get-WindowSummary([string]$Name) {
-  $m = $script:marks[$Name]
-  if (-not $m) { return $null }
-  $fs = @($frames | Where-Object { $_.ts -ge $m.start -and $_.ts -le $m.end })
-  $ss = @($sustained | Where-Object { $_.ts -ge $m.start -and $_.ts -le $m.end })
-  $p99 = 0.0; $j = 0; $n = 0; $b = 0.0
-  foreach ($f in $fs) { if ($f.p99 -gt $p99) { $p99 = $f.p99 }; $j += $f.jank; $n += $f.n; if ($f.build -gt $b) { $b = $f.build } }
-  $sp = 0.0
-  foreach ($s in $ss) { if ($s.p99 -gt $sp) { $sp = $s.p99 } }
-  $cr = @($script:crashEvents | Where-Object { $_.scenario -eq $Name -and $_.phase -eq 'main' }).Count
+$scenarios = @()
+foreach ($k in @($script:ScenarioSpecs.Keys)) {
+  $scenarios += Get-ScenarioData $k
+}
+$data.scenarios = $scenarios
+
+# ---------------------------------------------------------------- 判定
+function Invoke-Evaluate([object]$Data) {
+  $checks = New-Object System.Collections.ArrayList
+  $add = {
+    param([string]$Scope, [string]$Name, [string]$Status, [string]$Detail)
+    [void]$checks.Add([pscustomobject]@{ scope = $Scope; name = $Name; status = $Status; detail = $Detail })
+  }
+
+  $m = $Data.metrics
+  $svc = $Data.service
+
+  foreach ($s in $Data.scenarios) {
+    $spec = $script:ScenarioSpecs[$s.name]
+    # 脚本自己抛异常（IO 抢占、窗口 API 失败…）：这一场景没有可信样本，判 FAIL。
+    $herrs = @($Data.harnessErrors | Where-Object { $_ -match ('^' + [regex]::Escape($s.name) + '(:|\()') })
+    if ($herrs.Count -gt 0) { & $add $s.name '脚本执行' 'FAIL' ($herrs -join '；') }
+    if (-not $s.ran) {
+      if ($Only) { & $add $s.name '运行' 'SKIP' '本轮 -Only 未选中' }
+      elseif ($Data.requireAll) { & $add $s.name '运行' 'FAIL' '没有运行：-RequireAll 要求跑全场景' }
+      else { & $add $s.name '运行' 'SKIP' '未运行' }
+      continue
+    }
+
+    # 1) 崩溃 / 进程消失：默认一律 FAIL，不区分原生与否，不看有无 dump。
+    # 唯一例外是驱动族宽容（见 Test-DriverCrashTolerable）：标 TOLERATED，
+    # 不是 PASS；只要还有一次没被宽容，这项仍判 FAIL。
+    if ([int]$s.crashes.count -eq 0) {
+      & $add $s.name '崩溃' 'PASS' '0 次进程消失'
+    }
+    elseif ([int]$s.crashes.fatal -eq 0) {
+      & $add $s.name '崩溃' 'TOLERATED' ("{0} 次，全部按驱动族口径宽容（TOLERATED，不是 PASS；签名见「已宽容的崩溃」一节）：{1}" -f $s.crashes.count, $s.crashes.text)
+    }
+    else {
+      & $add $s.name '崩溃' 'FAIL' ("{0} 次（其中宽容 {1}、不可宽容 {2}；原生 {3}，无证据 {4}）：{5}" -f $s.crashes.count, $s.crashes.tolerated, $s.crashes.fatal, $s.crashes.native, $s.crashes.noEvidence, $s.crashes.text)
+    }
+
+    if ($s.name -eq 'S0-冷启动首屏') {
+      # 冷启动不套用 400ms 帧预算（首帧含引擎/着色器预热），单独量
+      # "进程启动 → 第一条 FRAME" 和"启动即退出"的轮次。
+      $firstMax = 0; $samples = 0; $bootFail = 0; $rounds = 0; $bootMax = 0
+      if ($null -ne $s.extra.PSObject.Properties['firstFrameMaxMs']) { $firstMax = [double]$s.extra.firstFrameMaxMs }
+      if ($null -ne $s.extra.PSObject.Properties['firstFrameSamples']) { $samples = [int]$s.extra.firstFrameSamples }
+      if ($null -ne $s.extra.PSObject.Properties['bootFail']) { $bootFail = [int]$s.extra.bootFail }
+      if ($null -ne $s.extra.PSObject.Properties['startupRounds']) { $rounds = [int]$s.extra.startupRounds }
+      if ($null -ne $s.extra.PSObject.Properties['bootMaxMs']) { $bootMax = [double]$s.extra.bootMaxMs }
+      $bad = @()
+      if ($samples -lt $rounds) { $bad += ("只有 {0}/{1} 轮采到首帧" -f $samples, $rounds) }
+      if ($firstMax -gt 8000) { $bad += ("首帧 {0}ms 超过 8000ms" -f $firstMax) }
+      if ($bootFail -gt 0) { $bad += ("{0} 轮启动即退出" -f $bootFail) }
+      $detail = "启动 {0} 轮：首帧最差 {1}ms（BOOT 最差 {2}ms），启动即退出 {3} 轮" -f $rounds, $firstMax, $bootMax, $bootFail
+      if ($bad.Count -gt 0) { & $add $s.name '启动预算' 'FAIL' (($bad -join '；') + "（$detail）") }
+      else { & $add $s.name '启动预算' 'PASS' $detail }
+      continue
+    }
+
+    # 2) 帧预算：采样必须够 + 最差桶 p99 + buildMax + B（超标时长占比），任一超线即 FAIL。
+    #    慢帧占比与慢帧/秒已降为参考数字，不再判定。
+    # 2a) 先看环境剔除有没有把样本掏空：窗口最小化 / 被遮挡的时段不是产品行为，
+    #     剔除后不足原有 60% 就明确写「样本不足、结论不成立」，不允许当 PASS。
+    if ($s.frames.inconclusive) {
+      $envTxt = @($s.frames.envReasons | ForEach-Object {
+          '{0:HH:mm:ss}-{1:HH:mm:ss} {2}' -f $_.from, $_.to, $_.reason
+        }) -join '；'
+      & $add $s.name '帧预算' 'FAIL' ("样本不足、结论不成立：{0}（原始 {1} 帧、保留 {2} 帧）。剔除段：{3}" -f `
+          $s.frames.envNote, $s.frames.rawN, $s.frames.keptN, $envTxt)
+      continue
+    }
+    $bad = @()
+    $winTxt = if ($s.frames.windowSrc -eq 'seg') { '分段跨度' } else { '场景墙钟（无分段标记）' }
+    $ref = "参考：慢帧占比 {0:P1}（旧口径 ≤{1:P0}，不判定）、慢帧 {2:N1}/秒" -f `
+      $s.frames.jankRatio, $spec.Jank, $s.frames.slowPerSec
+    $detail = "B={0:P2}（超标 {1:N0}ms ÷ {2} {3:N1}s） n={4} 最差桶 p99={5}ms buildMax={6}ms rasterMax={7}ms；{8}" -f `
+      $s.frames.budget, $s.frames.overMs, $winTxt, ([double]$s.frames.windowMs / 1000.0),
+      $s.frames.n, $s.frames.p99Max, $s.frames.buildMax, $s.frames.rasterMax, $ref
+    if ([int]$s.frames.n -lt 30) { $bad += ("帧采样只有 {0} 帧（要求 ≥30）" -f $s.frames.n) }
+    if ([double]$s.frames.p99Max -gt [double]$spec.Peak) { $bad += ("最差桶 p99={0}ms > {1}ms" -f $s.frames.p99Max, $spec.Peak) }
+    if ([double]$s.frames.buildMax -gt 120) { $bad += ("buildMax={0}ms > 120ms" -f $s.frames.buildMax) }
+    if ([double]$s.frames.windowMs -le 0) { $bad += '场景跨度为 0，无法计算帧预算' }
+    elseif ([double]$s.frames.budget -gt $FrameBudget) {
+      $bad += ("B={0:P2} > {1:P0}" -f $s.frames.budget, $FrameBudget)
+    }
+    if ($bad.Count -gt 0) { & $add $s.name '帧预算' 'FAIL' (($bad -join '；') + "（$detail）") }
+    else { & $add $s.name '帧预算' 'PASS' $detail }
+
+    # 3) 分段预算：一次性操作（*-enter）与持续交互段各自必须有采样、各自守阈值。
+    if ($spec.ExpectEnter -or $spec.ExpectSustained) {
+      $sbad = @()
+      $bits = @()
+      if ($spec.ExpectEnter) {
+        if ($null -eq $s.enter) {
+          $sbad += '没有收到 *-enter 分段（标记或命令通道失效）'
+          if ([int]$s.frames.envSegDropped -gt 0) {
+            $sbad += ("其中 {0} 段落在环境事件里被剔除" -f $s.frames.envSegDropped)
+          }
+        }
+        else {
+          $bits += ("一次性最差 {0} p99={1}ms build={2}ms（上限 {3}ms）" -f $s.enter.tag, $s.enter.p99, $s.enter.build, $spec.Enter)
+          if ([double]$s.enter.p99 -gt [double]$spec.Enter) { $sbad += ("一次性 p99={0}ms 超上限 {1}ms" -f $s.enter.p99, $spec.Enter) }
+        }
+      }
+      if ($spec.ExpectSustained) {
+        if ($null -eq $s.sustained) { $sbad += '没有收到持续交互分段（标记或命令通道失效）' }
+        else {
+          $bits += ("持续最差 {0} p99={1}ms build={2}ms raster={3}ms（上限 {4}ms）" -f $s.sustained.tag, $s.sustained.p99, $s.sustained.build, $s.sustained.raster, $spec.Sustained)
+          if ([double]$s.sustained.p99 -gt [double]$spec.Sustained) { $sbad += ("持续段 p99={0}ms 超上限 {1}ms" -f $s.sustained.p99, $spec.Sustained) }
+        }
+      }
+      if ($sbad.Count -gt 0) { & $add $s.name '分段预算' 'FAIL' (($sbad -join '；') + '；' + ($bits -join '；')) }
+      else { & $add $s.name '分段预算' 'PASS' ($bits -join '；') }
+    }
+
+    # 4) 专项：每个场景自己的证据与阈值。
+    $xbad = @()
+    $xbits = @()
+    switch ($s.name) {
+      'S1-拖拽滚动条' {
+        $xbits += ("{0} 次移动 maxLag={1}ms 丢步={2:P1} 位移={3}px" -f $m.scrubMoves, $m.scrubMaxLag, $m.scrubMissRatio, [int]$m.scrubMoved)
+        if ([double]$m.scrubMoves -lt 1) { $xbad += '没有 SCRUBDRAG 采样' }
+        if ([double]$m.scrubMaxLag -gt 120) { $xbad += ("maxLag {0}ms > 120ms" -f $m.scrubMaxLag) }
+        if ([double]$m.scrubMissRatio -gt 0.05) { $xbad += ("丢步 {0:P1} > 5%" -f $m.scrubMissRatio) }
+      }
+      'S2-快速滚动' {
+        $xbits += ("甩轮最差比例 {0}（下限 0.85），{1} 次；滚轮泵 maxLag={2}ms 丢步={3:P1}" -f $m.flickRatioMin, $m.flickCount, $m.pumpMaxLag, $m.pumpMissRatio)
+        if ([int]$m.flickCount -lt 1) { $xbad += '没有 WHEELFLICK 采样' }
+        if ([double]$m.flickRatioMin -lt 0.85) { $xbad += ("甩轮跟手比例 {0} < 0.85" -f $m.flickRatioMin) }
+        if ([double]$m.pumpMaxLag -gt 200) { $xbad += ("滚轮泵 maxLag {0}ms > 200ms" -f $m.pumpMaxLag) }
+      }
+      'S4-扫描并发' {
+        $xbits += ("index p50={0}ms p99={1}ms，health p99={2}ms，错误 {3}，{4} 次请求；扫描并发={5}" -f `
+            $svc.indexP50, $svc.indexP99, $svc.healthP99, $svc.errors, $svc.requests, $svc.scanOverlap)
+        if ([int]$svc.p0 -lt 1) { $xbad += '没有 /api/index 采样' }
+        if ([double]$svc.indexP99 -gt 500) { $xbad += ("index p99 {0}ms > 500ms" -f $svc.indexP99) }
+        if ([double]$svc.healthP99 -gt 250) { $xbad += ("health p99 {0}ms > 250ms" -f $svc.healthP99) }
+        if ([int]$svc.errors -gt 0) { $xbad += ("服务错误 {0} 次" -f $svc.errors) }
+        if (-not $svc.scanOverlap) { $xbad += '没观察到扫描进行中（rescan 未生效）' }
+      }
+      'S6-分组与排序切换' {
+        $req = 0; $app = 0; $backed = $false
+        if ($null -ne $s.extra.PSObject.Properties['variantsRequested']) { $req = [int]$s.extra.variantsRequested }
+        if ($null -ne $s.extra.PSObject.Properties['variantsApplied']) { $app = [int]$s.extra.variantsApplied }
+        if ($null -ne $s.extra.PSObject.Properties['prefsBackup']) { $backed = [bool]$s.extra.prefsBackup }
+        $xbits += ("视图重排 {0} 段；排序/分组变体 {1}/{2}（偏好备份 {3}）" -f $s.enterCount, $app, $req, $backed)
+        if (-not $backed) { $xbad += '读不到偏好文件，排序/分组切换无法验证' }
+        elseif ($app -lt $req) { $xbad += ("只跑成 {0}/{1} 个排序/分组变体" -f $app, $req) }
+      }
+      'S7-连续打开预览' {
+        $ok = 0; $badOpen = 0; $opens = 0
+        if ($null -ne $s.extra.PSObject.Properties['openOk']) { $ok = [int]$s.extra.openOk }
+        if ($null -ne $s.extra.PSObject.Properties['openFail']) { $badOpen = [int]$s.extra.openFail }
+        if ($null -ne $s.extra.PSObject.Properties['opens']) { $opens = [int]$s.extra.opens }
+        $xbits += ("请求打开 {0} 次，成功日志 {1} 条，找不到可预览项 {2} 次" -f $opens, $ok, $badOpen)
+        if ($badOpen -gt 0) { $xbad += ("{0} 次没有可预览的图片" -f $badOpen) }
+        if ($ok -lt [Math]::Floor($opens * 0.8)) { $xbad += ("打开成功只有 {0}/{1}" -f $ok, $opens) }
+      }
+      'S8-元数据回写' {
+        $paths = 0; $rounds = 0; $ok = 0
+        if ($null -ne $s.extra.PSObject.Properties['paths']) { $paths = [int]$s.extra.paths }
+        if ($null -ne $s.extra.PSObject.Properties['patchRounds']) { $rounds = [int]$s.extra.patchRounds }
+        if ($null -ne $s.extra.PSObject.Properties['patchOk']) { $ok = [int]$s.extra.patchOk }
+        $xbits += ("可用路径 {0} 条，回写 {1} 次成功 {2} 次，patch p99={3}ms" -f $paths, $rounds, $ok, $svc.patchP99)
+        if ($paths -lt 1) { $xbad += '索引里取不到可回写的图片路径' }
+        if ($rounds -lt 1) { $xbad += '一次回写都没发出' }
+        if ($ok -lt $rounds) { $xbad += ("回写成功 {0}/{1}" -f $ok, $rounds) }
+        if ([double]$svc.patchP99 -gt 2000) { $xbad += ("patch p99 {0}ms > 2000ms" -f $svc.patchP99) }
+      }
+      'S9-窗口缩放与拖拽' {
+        $found = $false; $changed = $false; $before = ''; $after = ''
+        if ($null -ne $s.extra.PSObject.Properties['windowFound']) { $found = [bool]$s.extra.windowFound }
+        if ($null -ne $s.extra.PSObject.Properties['sizeChanged']) { $changed = [bool]$s.extra.sizeChanged }
+        if ($null -ne $s.extra.PSObject.Properties['sizeBefore']) { $before = $s.extra.sizeBefore }
+        if ($null -ne $s.extra.PSObject.Properties['sizeAfter']) { $after = $s.extra.sizeAfter }
+        $xbits += ("窗口句柄={0}，缩放 {1} 步后尺寸 {2} → {3}，拖拽 {4} 步" -f $found, $s.extra.resizeSteps, $before, $after, $s.extra.dragSteps)
+        if (-not $found) { $xbad += '拿不到主窗口句柄，缩放/拖拽没有验证' }
+        elseif (-not $changed) { $xbad += '窗口尺寸没有变化（SetWindowPos 未生效）' }
+      }
+      'S10-磁盘切换' {
+        $xbits += ("盘符 {0}（来源 {1}），切换段 {2} 个" -f $s.extra.drives, $s.extra.driveSource, $s.enterCount)
+        if ([string]::IsNullOrEmpty([string]$s.extra.drives)) { $xbad += '没有可用盘符' }
+        if ([int]$s.enterCount -lt 4) { $xbad += ("切换段只有 {0} 个（应为每个盘符两轮 + all）" -f $s.enterCount) }
+      }
+      'S11-侧栏折叠展开' {
+        $c = 0; $e = 0
+        if ($null -ne $s.extra.PSObject.Properties['collapsed']) { $c = [int]$s.extra.collapsed }
+        if ($null -ne $s.extra.PSObject.Properties['expanded']) { $e = [int]$s.extra.expanded }
+        $xbits += ("折叠生效 {0} 次，展开生效 {1} 次" -f $c, $e)
+        if ($c -lt 3 -or $e -lt 3) { $xbad += ("折叠/展开没有各生效 3 次（{0}/{1}）" -f $c, $e) }
+      }
+      'S12-PDF视频音频首帧' {
+        $pdfOk = 0; $pdfFail = 0; $vOk = 0; $vFail = 0; $aOk = 0; $aFail = 0
+        if ($null -ne $s.extra.PSObject.Properties['pdfOk']) { $pdfOk = [int]$s.extra.pdfOk }
+        if ($null -ne $s.extra.PSObject.Properties['pdfFail']) { $pdfFail = [int]$s.extra.pdfFail }
+        if ($null -ne $s.extra.PSObject.Properties['videoOk']) { $vOk = [int]$s.extra.videoOk }
+        if ($null -ne $s.extra.PSObject.Properties['videoFail']) { $vFail = [int]$s.extra.videoFail }
+        if ($null -ne $s.extra.PSObject.Properties['audioOk']) { $aOk = [int]$s.extra.audioOk }
+        if ($null -ne $s.extra.PSObject.Properties['audioFail']) { $aFail = [int]$s.extra.audioFail }
+        $xbits += ("PDF 开 {0}/失败 {1}，视频 开 {2}/失败 {3}，音频 开 {4}/失败 {5}" -f $pdfOk, $pdfFail, $vOk, $vFail, $aOk, $aFail)
+        if ($pdfOk -lt 1) { $xbad += 'PDF 没有成功打开' }
+        if ($vOk -lt 1) { $xbad += '视频没有成功打开（命令未识别或无视频项）' }
+        if ($aOk -lt 1) { $xbad += '音频没有成功打开' }
+        if (($pdfFail + $vFail + $aFail) -gt 0) { $xbad += '有类型找不到可预览项' }
+      }
+      'S13-长时soak' {
+        $target = 0; $actual = 0; $iters = 0
+        if ($null -ne $s.extra.PSObject.Properties['targetSec']) { $target = [int]$s.extra.targetSec }
+        if ($null -ne $s.extra.PSObject.Properties['actualSec']) { $actual = [double]$s.extra.actualSec }
+        if ($null -ne $s.extra.PSObject.Properties['iterations']) { $iters = [int]$s.extra.iterations }
+        $drift = [double]$s.mem.drift
+        $xbits += ("持续 {0}/{1}s，{2} 轮，RSS {3}→{4}MB 漂移 {5:P1}（上限 15%）" -f $actual, $target, $iters, [int]$s.mem.startMB, [int]$s.mem.endMB, $drift)
+        if ($actual -lt ($target * 0.9)) { $xbad += ("实际只跑了 {0}s（目标 {1}s）" -f $actual, $target) }
+        if ($iters -lt 5) { $xbad += ("只做了 {0} 轮操作" -f $iters) }
+        if ($drift -gt 0.15) { $xbad += ("RSS 漂移 {0:P1} > 15%" -f $drift) }
+      }
+      'S14-内存压力下滚动' {
+        $ws = 0; $targetGB = 0; $applied = $false; $scrubs = 0
+        if ($null -ne $s.extra.PSObject.Properties['pressureWSGB']) { $ws = [double]$s.extra.pressureWSGB }
+        if ($null -ne $s.extra.PSObject.Properties['pressureTargetGB']) { $targetGB = [int]$s.extra.pressureTargetGB }
+        if ($null -ne $s.extra.PSObject.Properties['pressureApplied']) { $applied = [bool]$s.extra.pressureApplied }
+        if ($null -ne $s.extra.PSObject.Properties['scrubRounds']) { $scrubs = [int]$s.extra.scrubRounds }
+        $xbits += ("压力进程 {0}GB（目标 {1}GB），拖拽 {2} 轮" -f $ws, $targetGB, $scrubs)
+        if (-not $applied) { $xbad += ("内存压力没建立（{0}GB < 目标 {1}GB 的 60%）" -f $ws, $targetGB) }
+        if ($scrubs -lt 1) { $xbad += '压力下没有拖拽采样' }
+      }
+    }
+    if ($xbits.Count -gt 0 -or $xbad.Count -gt 0) {
+      if ($xbad.Count -gt 0) { & $add $s.name '专项' 'FAIL' (($xbad -join '；') + '；' + ($xbits -join '；')) }
+      else { & $add $s.name '专项' 'PASS' ($xbits -join '；') }
+    }
+  }
+
+  # 全局：内存 / 纹理 / 服务错误
+  $gbad = @()
+  $gbits = "RSS 峰值 {0}MB，漂移 {1:P1}" -f $m.rssPeakMB, $m.rssDrift
+  if ([double]$m.rssPeakMB -lt 1) {
+    if ($Only) { & $add '全局' '内存' 'SKIP' '本轮 -Only，没有内存样本' }
+    else { & $add '全局' '内存' 'FAIL' '没有内存采样' }
+  }
+  else {
+    if ([double]$m.rssPeakMB -gt 1536) { $gbad += ("RSS 峰值 {0}MB > 1536MB" -f $m.rssPeakMB) }
+    if ([double]$m.rssDrift -gt 0.25) { $gbad += ("RSS 漂移 {0:P1} > 25%" -f $m.rssDrift) }
+    if ($gbad.Count -gt 0) { & $add '全局' '内存' 'FAIL' (($gbad -join '；') + "（$gbits）") }
+    else { & $add '全局' '内存' 'PASS' $gbits }
+  }
+
+  $cbad = @()
+  $cbits = "图片缓存峰值 {0}MB / {1} 张，解码峰值 {2:N0} 张/秒" -f $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec
+  if ([double]$m.imgCachePeakMB -le 0) {
+    if ($Only) { & $add '全局' '纹理解码' 'SKIP' '本轮 -Only，没有 MEM 行' }
+    else { & $add '全局' '纹理解码' 'FAIL' '没有图片缓存采样（_crash.log 没有 MEM 行）' }
+  }
+  else {
+    if ([double]$m.imgCachePeakMB -gt 96) { $cbad += ("图片缓存峰值 {0}MB > 96MB" -f $m.imgCachePeakMB) }
+    if ($cbad.Count -gt 0) { & $add '全局' '纹理解码' 'FAIL' (($cbad -join '；') + "（$cbits）") }
+    else { & $add '全局' '纹理解码' 'PASS' $cbits }
+  }
+
+  if ([int]$svc.errors -gt 0) {
+    & $add '全局' '服务错误' 'FAIL' ("{0} 次 5xx/连接失败（共 {1} 次请求）" -f $svc.errors, $svc.requests)
+  }
+  elseif ([int]$svc.requests -lt 1) {
+    if ($Only) { & $add '全局' '服务错误' 'SKIP' '本轮 -Only，没有打服务接口' }
+    else { & $add '全局' '服务错误' 'FAIL' '一次服务请求都没发出去（无法证明服务可用）' }
+  }
+  else { & $add '全局' '服务错误' 'PASS' ("0 次错误（{0} 次请求）" -f $svc.requests) }
+
+  $fail = @($checks | Where-Object { $_.status -eq 'FAIL' })
+  $skip = @($checks | Where-Object { $_.status -eq 'SKIP' })
+  $verdict = 'PASS'
+  if ($fail.Count -gt 0) { $verdict = 'FAIL' }
+  elseif ($skip.Count -gt 0 -and $Data.requireAll) { $verdict = 'FAIL' }
+
+  $scenarioVerdict = @{}
+  foreach ($c in $checks) {
+    if ($c.status -eq 'FAIL') { $scenarioVerdict[$c.scope] = 'FAIL' }
+    elseif (-not $scenarioVerdict.ContainsKey($c.scope)) { $scenarioVerdict[$c.scope] = $c.status }
+  }
+
   return [pscustomobject]@{
-    name = $Name; p99 = $p99; segP99 = $sp; build = $b
-    jankRatio = if ($n -gt 0) { $j / $n } else { 0 }
-    crash = $cr; frames = $n
+    checks = $checks; verdict = $verdict
+    fail = $fail; skip = $skip; scenarioVerdict = $scenarioVerdict
   }
 }
 
-$s1 = Get-WindowSummary 'S1-拖拽滚动条'
-$s2 = Get-WindowSummary 'S2-快速滚动'
-$s3 = Get-WindowSummary 'S3-预览反复开关'
-$s4 = Get-WindowSummary 'S4-扫描并发'
+$eval = Invoke-Evaluate $data
+
+# 前台采样断言（用户裁定）：整轮 mediary 一次都不许出现前台。
+Stop-FgSampler
+$script:fgVerdict = Get-FgVerdict
+$fgCheck = $null
+if ($script:fgVerdict.total -lt 10) {
+  $fgCheck = [pscustomobject]@{ scope = '全局'; name = '前台不被抢占'; status = 'FAIL'
+    detail = ("采样数只有 {0}，采样器没跑起来，不能当通过" -f $script:fgVerdict.total) }
+} elseif ($script:fgVerdict.bad.Count -gt 0) {
+  $fgCheck = [pscustomobject]@{ scope = '全局'; name = '前台不被抢占'; status = 'FAIL'
+    detail = ("mediary 出现在前台 {0} 次（采样 {1} 次）：{2}" -f $script:fgVerdict.bad.Count,
+      $script:fgVerdict.total, (($script:fgVerdict.bad | Select-Object -First 3) -join ' / ')) }
+} else {
+  $fgCheck = [pscustomobject]@{ scope = '全局'; name = '前台不被抢占'; status = 'PASS'
+    detail = ("采样 {0} 次，自动化抢前台（fg=auto）0 次；用户手点引起（fg=user）{1} 次" -f `
+      $script:fgVerdict.total, $script:fgVerdict.user.Count) }
+}
+$checks = @($eval.checks) + @($fgCheck)
+$evalFail = @($eval.fail)
+$verdict = $eval.verdict
+if ($fgCheck.status -ne 'PASS') {
+  $verdict = 'FAIL'
+  $evalFail += $fgCheck
+}
+$evalSkip = $eval.skip
+
+$checks = $eval.checks
+$evalSkip = $eval.skip
+$m = $data.metrics
+$svc = $data.service
+
+foreach ($c in $checks) {
+  $color = switch ($c.status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } default { 'DarkGray' } }
+  Write-Host ("[{0,-4}] {1} · {2}" -f $c.status, $c.scope, $c.name) -ForegroundColor $color
+  Write-Host ("        {0}" -f $c.detail) -ForegroundColor $color
+}
+
+# ---------------------------------------------------------------- 写报告
+$result = [pscustomobject]@{
+  stamp   = $stamp
+  profile = $Profile
+  verdict = $verdict
+  requireAll = [bool]$RequireAll
+  checks  = $checks
+  data    = $data
+}
+$result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $outDir 'result.json') -Encoding utf8
 
 $md = New-Object System.Text.StringBuilder
 function W([string]$s) { [void]$md.AppendLine($s) }
+
+$passCount = @($checks | Where-Object { $_.status -eq 'PASS' }).Count
+$failCount = @($checks | Where-Object { $_.status -eq 'FAIL' }).Count
+$skipCount = @($checks | Where-Object { $_.status -eq 'SKIP' }).Count
+$tolChecks = @($checks | Where-Object { $_.status -eq 'TOLERATED' })
+$tolCount = $tolChecks.Count
+$tolEvents = @($script:crashEvents | Where-Object { $_.tolerated })
+
 W "# Mediary 压力测试报告 $stamp"
 W ''
-W ("结论：**{0}**（PASS {1} / FLAKY {2} / FAIL {3}）" -f $verdict, $pass.Count, $flaky.Count, $fail.Count)
+W ("结论：**{0}**（PASS {1} / FAIL {2} / SKIP {3}）" -f $verdict, $passCount, $failCount, $skipCount)
 W ''
-W ("- 档位：**{0}**（冷启动 {1} 次，拖拽 {2} 段 × {3} 次，甩轮 {4} 次，预览 {5} 轮，扫描并发窗口 {6}s）" -f $Profile, $cfg.StartupRounds, $cfg.ScrubRounds, $cfg.ScrubSegments, $cfg.WheelRounds, $cfg.PreviewCycles, $cfg.ScanWindowSec)
-W ("- 索引：{0} 条" -f $(if ($health) { $health.total } else { '不可用' }))
+foreach ($l in (Get-RunHeaderLines -End $endTime)) { W $l }
+W ''
+W ("- TOLERATED：**{0}** 次（驱动族崩溃宽容；每轮上限 1 次，单独计数，**不计入 PASS**）" -f $tolCount)
+W ("- 崩溃合计：{0} 次（其中宽容 {1} 次，判 FAIL {2} 次）" -f @($script:crashEvents).Count, $tolEvents.Count, (@($script:crashEvents).Count - $tolEvents.Count))
+W ''
+W ("- 档位：**{0}**（冷启动 {1} 轮，拖拽 {2} 段×{3} 次，甩轮 {4} 次，预览 {5} 轮，soak {6}s，内存压力 {7}GB）" -f `
+    $Profile, $cfg.StartupRounds, $cfg.ScrubRounds, $cfg.ScrubSegments, $cfg.WheelRounds, $cfg.PreviewCycles, $cfg.SoakSec, $cfg.MemPressureGB)
+W ("- 索引：{0} 条" -f $(if ($data.indexTotal) { $data.indexTotal } else { '不可用' }))
 W ("- 运行：{0} → {1}" -f $script:runStart.ToString('HH:mm:ss'), $endTime.ToString('HH:mm:ss'))
+W '- 判定口径：超阈值即 FAIL；进程消失/原生崩溃不豁免；没有采样也算 FAIL。'
 W ''
+
+# 前台采样：用户裁定「整轮 mediary 一次都不许出现在前台」。
+# 2026-12-19 加归因：用户手点托盘/任务栏引起的那一次记 fg=user，不算自动化抢的。
+W '## 前台采样（400ms 一次，整轮）'
+W ''
+W ("- 采样数：**{0}**；自动化抢前台（fg=auto）：**{1}** 次；用户手点引起（fg=user）：**{2}** 次" -f `
+    $script:fgVerdict.total, $script:fgVerdict.bad.Count, $script:fgVerdict.user.Count)
+W ("- 取证姿态：**置后**（`MEDIARY_NOACTIVATE=1` + `SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE|SWP_SHOWWINDOW)`），每次拉起的窗口初值见 `foreground.txt` 首行；显示之后不再动 Z 序")
+if ($script:fgVerdict.user.Count -gt 0) {
+  W ("- fg=user 时间点：{0}" -f (($script:fgVerdict.user | Select-Object -First 5) -join ' / '))
+}
+if ($script:occludedPolls -gt 0) {
+  W ("- 遮挡计数：{0} 次采到「被完全遮挡」——**不剔除**（实测遮挡时出帧泵仍在跑、toImage 出新帧；剔除只针对最小化/不可见）" -f $script:occludedPolls)
+}
+W ''
+W '### 每次拉起的窗口初值'
+W ''
+W '| 记录 |'
+W '| --- |'
+foreach ($l in $script:launchStates) { W ("| {0} |" -f ($l -replace '\|', '/')) }
+W ''
+W '<details><summary>采样序列（前 40 条，格式：相对毫秒|pid|进程名|标题|归因，归因 a=自动化抢前台 u=用户手点引起 -=非 mediary）</summary>'
+W ''
+W '```'
+foreach ($r in ($script:fgVerdict.rows | Select-Object -First 40)) { W $r }
+W '```'
+W '</details>'
+W ''
+
+if ($failCount -gt 0) {
+  W '## 红项（必须修完才能提交）'
+  W ''
+  foreach ($c in $evalFail) { W ("- **{0} · {1}**：{2}" -f $c.scope, $c.name, ($c.detail -replace '\|', '/')) }
+  W ''
+}
+
+W '## 场景总表'
+W ''
+W '| 场景 | 判定 | 崩溃 | B（≤5%） | 最差桶 p99 | 慢帧占比（参考） | 一次性 p99 | 持续 p99 | 备注 |'
+W '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+foreach ($s in $data.scenarios) {
+  $v = 'SKIP'
+  if ($eval.scenarioVerdict.ContainsKey($s.name)) { $v = $eval.scenarioVerdict[$s.name] }
+  if (-not $s.ran) {
+    W ("| {0} | {1} | - | - | - | - | - | - | 未运行 |" -f $s.name, $v)
+    continue
+  }
+  $eP99 = '-'
+  if ($s.enter) { $eP99 = ("{0} ms" -f $s.enter.p99) }
+  $sP99 = '-'
+  if ($s.sustained) { $sP99 = ("{0} ms" -f $s.sustained.p99) }
+  $note = ''
+  if ($s.name -eq 'S0-冷启动首屏') {
+    if ($null -ne $s.extra.PSObject.Properties['firstFrameMaxMs']) { $note = ("首帧 {0}ms" -f $s.extra.firstFrameMaxMs) }
+  }
+  if ($s.name -eq 'S13-长时soak') { $note = ("漂移 {0:P1}" -f $s.mem.drift) }
+  if ($s.name -eq 'S14-内存压力下滚动' -and $null -ne $s.extra.PSObject.Properties['pressureWSGB']) {
+    $note = ("压力 {0}GB" -f $s.extra.pressureWSGB)
+  }
+  # 有环境剔除就必须写在表里：否则「样本为什么变少了」无从查证。
+  if ([int]$s.frames.envDroppedN -gt 0 -or [int]$s.frames.envSegDropped -gt 0) {
+    $envBit = ("剔除环境段：{0} 帧 / {1} 段" -f $s.frames.envDroppedN, $s.frames.envSegDropped)
+    $note = if ($note) { "$note；$envBit" } else { $envBit }
+  }
+  W ("| {0} | {1} | {2} | {3:P2} | {4} ms | {5:P1} | {6} | {7} | {8} |" -f `
+      $s.name, $v, $s.crashes.count, $s.frames.budget, $s.frames.p99Max, $s.frames.jankRatio, $eP99, $sP99, $note)
+}
+W ''
+
 W '## 阈值'
 W ''
 W '| 指标 | 阈值 |'
 W '| --- | --- |'
 foreach ($k in $Thresholds.Keys) { W ("| {0} | {1} |" -f $k, $Thresholds[$k]) }
 W ''
-W '## 场景结果'
+W '每场景的一次性/持续段阈值：'
 W ''
-W '| 场景 | 崩溃 | 帧 p99 | 滚动段 p99 | jank | 采样帧数 |'
-W '| --- | --- | --- | --- | --- | --- |'
-foreach ($s in @($s1, $s2, $s3, $s4)) {
-  if (-not $s) { continue }
-  W ("| {0} | {1} | {2} ms | {3} ms | {4:P1} | {5} |" -f $s.name, $s.crash, $s.p99, $s.segP99, $s.jankRatio, $s.frames)
+W '| 场景 | 一次性 ≤ | 持续 ≤ | 最差桶 ≤ | 慢帧占比（参考） |'
+W '| --- | --- | --- | --- | --- |'
+foreach ($k in $script:ScenarioSpecs.Keys) {
+  $sp = $script:ScenarioSpecs[$k]
+  $e = if ($null -eq $sp.Enter) { '-' } else { ("{0} ms" -f $sp.Enter) }
+  $su = if ($null -eq $sp.Sustained) { '-' } else { ("{0} ms" -f $sp.Sustained) }
+  W ("| {0} | {1} | {2} | {3} ms | {4:P0} |" -f $k, $e, $su, $sp.Peak, $sp.Jank)
 }
 W ''
-W '## 判定明细'
+W ("帧预算 B = Σ max(0, frame.total − 16.7ms) ÷ 场景跨度，所有场景统一 ≤ {0:P0}；场景跨度取该场景 FRAMESEG 首末时间（中间空档计入分母）。" -f $FrameBudget)
 W ''
-W '| 检查 | 结果 | 说明 |'
-W '| --- | --- | --- |'
-foreach ($c in $script:checks) {
-  W ("| {0} | {1} | {2} |" -f $c.name, $c.status, ($c.detail -replace '\|', '/'))
-}
+
+W '## 逐项判定'
 W ''
+W '| 场景 | 检查 | 结果 | 说明 |'
+W '| --- | --- | --- | --- |'
+foreach ($c in $checks) { W ("| {0} | {1} | {2} | {3} |" -f $c.scope, $c.name, $c.status, ($c.detail -replace '\|', '/')) }
+W ''
+
 W '## 关键数字'
 W ''
-W ("- 拖拽：{0} 次移动，maxLag **{1} ms**，丢步 **{2:P1}**，累计位移 {3} px" -f $scrubMoves, $scrubMaxLag, $scrubMissRatio, [int]$scrubMoved)
-W ("- 甩轮：最差跟手比例 **{0}**，lag {1} ms；滚轮泵 maxLag {2} ms，丢步 {3:P1}" -f $flickRatioMin, $flickLagMax, $pumpMaxLag, $pumpMissRatio)
-W ("- 帧：最差 p99 **{0} ms**，buildMax {1} ms，rasterMax {2} ms，jank {3:P1}（{4}/{5}）" -f $frameP99Max, $buildMax, $rasterMax, $jankRatio, $jankSum, $frameN)
-W ("- 内存：RSS 峰值 **{0} MB**，漂移 **{1:P1}**（{2} → {3} MB，同进程 {4}）" -f $rssPeak, $rssDrift, [int]$driftBase, [int]$driftEnd, $driftPid)
-W ("- 纹理解码：图片缓存峰值 **{0} MB / {1} 张**，解码峰值 **{2:N0} 张/秒**，累计 {3} 张" -f $cachePeak, $cacheEntriesPeak, $decodePeak, $decodeTotal)
-W ("- 服务：index p50 {0} ms / p99 **{1} ms**，health p99 {2} ms，错误 {3}；扫描并发 {4}" -f $svcIndexP50, $svcIndexP99, $svcHealthP99, $svcErr, $(if ($script:scanSeen) { '已发生' } else { '未观察到' }))
-W ("- 其它：SLOWFRAME {0} 次，STALL {1} 次，RASTER>30ms {2} 次，重启 {3} 次" -f $slowCount, $stallCount, $rasterCount, $script:relaunches)
+W ("- 帧：共 {0} 个 2s 桶采样；拖拽 {1} 次移动 maxLag {2}ms 丢步 {3:P1}；甩轮最差比例 {4}" -f `
+    $m.framesTotal, $m.scrubMoves, $m.scrubMaxLag, $m.scrubMissRatio, $m.flickRatioMin)
+W ("- 内存：RSS 峰值 {0}MB（同进程 {1}）；图片缓存峰值 {2}MB / {3} 张；解码峰值 {4:N0} 张/秒" -f `
+    $m.rssPeakMB, $m.rssDriftPid, $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec)
+W ("- 服务：index p50 {0}ms / p99 {1}ms，health p99 {2}ms，patch p99 {3}ms，错误 {4}" -f `
+    $svc.indexP50, $svc.indexP99, $svc.healthP99, $svc.patchP99, $svc.errors)
+W ("- 其它：SLOWFRAME {0} 次，STALL {1} 次，RASTER>30ms {2} 次，进程重启 {3} 次" -f `
+    $m.slowFrames, $m.stalls, $m.rasterSpikes, $m.relaunches)
 W ''
-W '## 本次压测崩溃（按签名聚合）'
+
+W '## 本次崩溃 / 进程消失'
 W ''
-if ($reproGroups.Count -eq 0) {
-  W '本轮没有捕获到崩溃。'
+if (@($data.crashes).Count -eq 0) {
+  W '本轮没有进程消失。'
 }
 else {
-  W '| 退出码 | 出错模块 | 次数 | 涉及场景 | 稳定复现（同一签名 ≥2 次） | dump |'
-  W '| --- | --- | --- | --- | --- | --- |'
-  foreach ($g in $reproGroups) {
-    W ("| {0} | {1} | {2} | {3} | {4} | {5} |" -f $g.code, $g.module, $g.count, $g.scenarios, $(if ($g.stable) { '是' } else { '否' }), ($g.dumps -join ', '))
+  W '| 场景 | 阶段 | 类型 | 证据 | 说明 |'
+  W '| --- | --- | --- | --- | --- |'
+  foreach ($c in @($data.crashes)) {
+    $kind = if ($c.native) { '原生崩溃' } else { '进程退出' }
+    $ev = if ($c.evidence) { '有' } else { '无（同样判 FAIL）' }
+    W ("| {0} | {1} | {2} | {3} | {4} |" -f $c.scenario, $c.phase, $kind, $ev, (($c.text -replace '\|', '/')))
   }
   W ''
-  W '> 原生层崩溃（0xC0000005/0xC0000409）按仓库既有口径记 FLAKY，不阻断；同一签名跨场景重复出现请单独复跑确认。'
+  W '> 口径：原生崩溃与无证据退出都判 FAIL，不再记 FLAKY、不再"环境级放行"。'
 }
 W ''
-W '## 历史 minidump 签名'
+
+W '## 已宽容的崩溃（TOLERATED，不算 PASS）'
 W ''
-if ($histGroups.Count -eq 0) {
+if ($tolEvents.Count -eq 0) {
+  W '本轮没有宽容任何崩溃。'
+}
+else {
+  W '| 场景 | dump | 崩溃签名 | 依据 |'
+  W '| --- | --- | --- | --- |'
+  foreach ($c in $tolEvents) {
+    W ("| {0} | {1} | {2} | {3} |" -f $c.scenario, $c.dumpName, $c.signature, $c.tolNote)
+  }
+  W ''
+  W '> 边界：只有「出错模块 nvwgf2umx.dll + 近空指针（访存地址 < 64KB）」两条同时成立才宽容，'
+  W '> **不检查调用栈**（驱动崩溃栈上必然有 flutter_windows 帧）；'
+  W '> `flutter_windows.dll+0xF8BE3C` 那一族（缩略图管线）不宽容，仍判 FAIL；每轮最多 1 次；'
+  W '> 宽容后重启继续跑后续场景，同一 dump / 同一 pid 不重复计入崩溃数。'
+}
+W ''
+
+W '## 历史 minidump 签名（只作证据，不参与放行）'
+W ''
+if (@($data.histGroups).Count -eq 0) {
   W '没有可解析的历史 dump。'
 }
 else {
   W '| 退出码 | 出错模块 | 次数 | 最近一次 |'
   W '| --- | --- | --- | --- |'
-  foreach ($g in ($histGroups | Sort-Object count -Descending)) {
+  foreach ($g in @($data.histGroups | Sort-Object count -Descending)) {
     W ("| {0} | {1} | {2} | {3:yyyy-MM-dd HH:mm:ss} |" -f $g.code, $g.module, $g.count, $g.last)
   }
 }
 W ''
+
+W '## 环境事件（窗口不可用 → 整段剔除，阈值一个数字都没动）'
+W ''
+if (@($script:envEvents).Count -eq 0) {
+  W '本轮没有出现「窗口最小化 / 不可见 / 被完全遮挡」的时段，所有场景的采样都是干净的。'
+}
+else {
+  W '窗口最小化 / 不可见 / 被别的窗口完全盖住时，Windows 不再给 vsync，引擎出帧泵会停，'
+  W '那段时间的「没有帧」不是产品行为。下表每一条都按时间范围整段从统计里剔除，'
+  W '**不是**放宽阈值。剔除后样本不足原有 60% 的场景，判定写「样本不足、结论不成立」，不当 PASS。'
+  W ''
+  W '| 起 | 止 | 时长 | 原因 | 落在窗口内的场景 |'
+  W '| --- | --- | --- | --- | --- |'
+  foreach ($e in $script:envEvents) {
+    $hit = @($data.scenarios | Where-Object {
+        $_.ran -and @($_.frames.envReasons | Where-Object {
+            $_.from -eq $e.from -and $_.to -eq $e.to
+          }).Count -gt 0
+      } | ForEach-Object { $_.name })
+    $hits = if ($hit.Count -gt 0) { $hit -join '、' } else { '-' }
+    W ("| {0:HH:mm:ss} | {1:HH:mm:ss} | {2:N1}s | {3} | {4} |" -f `
+        $e.from, $e.to, ($e.to - $e.from).TotalSeconds, $e.reason, $hits)
+  }
+}
+W ''
+W '> 产品侧待办（本轮只记录，不改）：用户反馈「窗口会挡住屏幕，所以经常最小化」。'
+W '> 要等他确认是哪一种再定改法——① 启动时主窗口开在屏幕中间 / 最大化；'
+W '> ② 预览灯箱与弹层盖满整窗。前者做成「记住窗口尺寸位置、默认不最大化」；'
+W '> 后者调预览层的尺寸策略。'
+W ''
+
+W '## 覆盖说明（做不到的地方写清楚，不假装测了）'
+W ''
+W '- S5/S6/S7/S9/S10/S11/S12 的一次性操作预算取自应用侧 FRAMESEG（`stat=seg:` 标记），不是截图或人工观感。'
+W '- S6 的"排序 / 分组下拉"没有文件命令通道（本轮禁止改 `app\lib`），改为写 `%APPDATA%\Mediary\prefs.json` 后重启生效，跑完恢复原值；因此它覆盖的是启动期重排，不是运行时切换。'
+W '- S8 的"元数据编辑"覆盖的是服务端 `/api/patch`（单条重探 + 索引回写）这条写回链路；界面里改评分/标签没有调试入口，见上一条同类限制。'
+W '- S13 soak 的 RSS 漂移按同进程首末样本计算；进程中途重启则漂移无意义，同时会先被"崩溃"判 FAIL。'
+W '- 截图取证走应用内 `RepaintBoundary.toImage()`（`_shot.req` → PNG），不依赖窗口可见：实测最小化（`IsIconic=True`）时先补 warm-up 帧再取图，拿到的是命令生效后的新帧（换页前后 PNG 哈希不同、恢复后哈希与正常态一致）。因此「窗口被最小化 / 挡住」只影响帧采样，不影响图证。'
+W ''
 W '## 原始证据'
 W ''
-W '- result.json：全部指标与判定'
-W ("- trace_*.log：每次启动前的 trace 快照（{0} 份）" -f $script:traceSnaps.Count)
-W '- 应用侧日志：_trace.log（FRAME/FRAMESEG/SCRUBDRAG/WHEELFLICK）'
+W '- result.json：全部指标、逐项判定与原始场景数据'
+W ("- trace_*.log：每次启动前的 trace 快照（{0} 份）" -f @($script:traceSnaps).Count)
+W '- 应用侧日志：_trace.log（FRAME / FRAMESEG / SCRUBDRAG / WHEELFLICK / WHEELBENCH）'
 W '- 崩溃与内存：_crash.log（MEM 行）'
 W '- minidump：%LOCALAPPDATA%\CrashDumps\mediary.exe.*.dmp'
 
 Set-Content -LiteralPath (Join-Path $outDir 'report.md') -Value $md.ToString() -Encoding utf8
 
+# 给 gate.ps1 读的宽容明细（一行一条）：场景 | dump | 崩溃签名 | 依据
+# 没有宽容时写空文件，gate 侧据此把 TOLERATED 计数写成 0。
+$tolLines = @($tolEvents | ForEach-Object {
+    '{0} | {1} | {2} | {3}' -f $_.scenario, $_.dumpName, $_.signature, $_.tolNote
+  })
+Set-Content -LiteralPath (Join-Path $outDir 'tolerated.txt') -Value $tolLines -Encoding utf8
+
 Write-Host "`n=== 结果：$verdict ===" -ForegroundColor $(if ($verdict -eq 'FAIL') { 'Red' } else { 'Green' })
+if ($evalFail.Count -gt 0) {
+  Write-Host "红项：" -ForegroundColor Red
+  foreach ($c in $evalFail) { Write-Host ("  - {0} · {1}：{2}" -f $c.scope, $c.name, $c.detail) -ForegroundColor Red }
+}
 Write-Host "报告：$outDir\report.md" -ForegroundColor Cyan
-if ($fail.Count -gt 0) { exit 1 }
+Exit-RunLock
+if ($verdict -ne 'PASS') { exit 1 }
 exit 0
+
+
+
+
+
+

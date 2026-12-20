@@ -1,0 +1,25 @@
+#!/bin/sh
+# Mediary 推送门禁（硬关卡）
+#
+# 推送必须过全量：Release 重建 + 全部行为回归（RequireAll）+ 压测 full 档。
+# 提交档（gate.ps1 -Fast）只覆盖高频路径，不能拿来放行推送。
+#
+# pre-push 同样不接受 --no-verify 之外的降级：没有环境变量开关、没有"仅告警"分支，
+# 退出码非 0 直接拒绝推送。
+root=$(git rev-parse --show-toplevel)
+if command -v pwsh >/dev/null 2>&1; then
+  PS_BIN=pwsh
+  PS_ARGS="-NoProfile"
+else
+  PS_BIN=powershell
+  PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
+fi
+
+echo "[Mediary] pre-push: 跑全量门禁 test/gate.ps1 -Push ..."
+"$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Push
+code=$?
+if [ $code -ne 0 ]; then
+  echo "[Mediary] 推送门禁未通过（exit $code），推送已拒绝。"
+  exit $code
+fi
+exit 0

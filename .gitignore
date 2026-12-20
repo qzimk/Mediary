@@ -42,9 +42,27 @@ _trace.enabled
 # GPU 排查留档（对比脚本 + 截图 + 一次性报告）
 _gpu_ab/
 
+# 一次性运行日志（构建 / analyze / 压测的 .out、.err，不是源码）
+/_*.out
+/_*.err
+/app/_*.err
+/service/_*.err
+/service/_*.out
+
+# 取证截图（posture_* 窗口姿态实验 / shot_* 手工截图 / repro_* 复现图）
+/posture_*.png
+/shot_*.png
+/repro_*.png
+
+# 崩溃取证留档（dump 分析脚本与报告，体积大且一次性）
+_crash_forensics/
+
 # 编辑器/系统
 .vscode/
 .idea/
 .trae/
 Thumbs.db
 desktop.ini
+# 单飞锁（test\runlock.ps1 的运行时文件，不入库）
+.run.lock
+.run.lock.info

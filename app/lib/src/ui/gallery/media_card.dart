@@ -1,4 +1,4 @@
-/// 卡片：悬停上浮、选中框、名字层与角标
+﻿/// 卡片：悬停上浮、选中框、名字层与角标
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
@@ -9,7 +9,8 @@ class MediaCard extends StatefulWidget {
     required this.lib,
     required this.thumbs,
     required this.item,
-    required this.items,
+    this.items = const <MediaItem>[],
+    this.itemsOf,
     required this.onOpen,
     this.onAspect,
     this.square = false,
@@ -19,6 +20,17 @@ class MediaCard extends StatefulWidget {
   final ThumbEngine thumbs;
   final MediaItem item;
   final List<MediaItem> items;
+
+  /// 「点选时当作整个视图的那一份顺序表」的取值器。
+  ///
+  /// 网格（[VirtualGrid]）用它替代 [items]：顺序表每次重排都是新的一份实例，
+  /// 直接当构造参数传进来，就等于「列表换了 → 卡片必须重建」，一帧几十张卡
+  /// 全被标脏。做成读字段的闭包之后，点击那一刻读到的永远是最新顺序，而
+  /// 卡片实例本身可以一直复用（见 `virtual_grid.dart` 的 `_cardCache`）。
+  final List<MediaItem> Function()? itemsOf;
+
+  /// 当前顺序表：优先取 [itemsOf]，没有就退回构造时传进来的 [items]。
+  List<MediaItem> get listNow => itemsOf?.call() ?? items;
   final void Function(MediaItem) onOpen;
   final VoidCallback? onAspect;
   final bool square;
@@ -91,7 +103,7 @@ class _MediaCardState extends State<MediaCard> {
             perfSelect(() {
               widget.lib.select(
                 item,
-                list: widget.items,
+                list: widget.listNow,
                 toggle: keys.isControlPressed || keys.isMetaPressed,
                 range: keys.isShiftPressed,
               );
@@ -108,7 +120,7 @@ class _MediaCardState extends State<MediaCard> {
           // Web 内核里不解发，详见 context_menu.dart 的说明。
           child: RightClickRegion(
             onRightClick: (at) {
-              widget.lib.select(item, list: widget.items);
+              widget.lib.select(item, list: widget.listNow);
               showFileMenu(
                 context,
                 widget.lib,
@@ -138,7 +150,22 @@ class _MediaCardState extends State<MediaCard> {
                     // 画面单独成层：悬停、选中、角标显隐都只改上面几层，
                     // 底下这张图不会被连带重画。鼠标扫过一屏卡片时，这条
                     // 隔离省掉的正是「整屏图片重画一遍」。
-                    RepaintBoundary(child: _visual()),
+                    RepaintBoundary(
+                      child: LayoutBuilder(builder: (context, c) {
+                        // 主网格的成品宽度由卡片自己在这里报（grid 面）：
+                        // 卡片实际多宽 × dpr 就是这张图要解出来的设备像素。
+                        // 只有主网格这一条路径决定 grid 面，胶片条 / 预览
+                        // 各报自己的面，互不覆盖。
+                        if (c.maxWidth > 0) {
+                          widget.thumbs.noteCardWidth(
+                            c.maxWidth,
+                            MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+                            surface: ThumbEngine.thumbSurfaceGrid,
+                          );
+                        }
+                        return _visual();
+                      }),
+                    ),
 
                     if (item.kind == MediaKind.video)
                       Center(
@@ -205,7 +232,10 @@ class _MediaCardState extends State<MediaCard> {
                               ),
                             ),
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
+                              // 卡片内边距：左右 12、底 8。与集合卡的 12/8 同一档，
+                              // 一屏里所有压在画面上的文字都从同一条边线起排。
+                              padding: const EdgeInsets.fromLTRB(
+                                  Insets.md, 0, Insets.md, Insets.sm),
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -283,7 +313,7 @@ class _MediaCardState extends State<MediaCard> {
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
                             onTap: () => widget.lib
-                                .select(item, list: widget.items, toggle: true),
+                                .select(item, list: widget.listNow, toggle: true),
                             child: Container(
                               width: 24,
                               height: 24,

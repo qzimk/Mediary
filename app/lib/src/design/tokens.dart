@@ -39,6 +39,20 @@ class Insets {
   static const double gutterBottom = x5l;
 }
 
+/// 可滚视图右侧的滚动区预留（R21）。
+///
+/// 以前文件视图只留页面留白 20：滚动条是浮层，画在右缘 24 命中区里，
+/// 那条 18 宽的横线会和最后一列卡片的右缘压在一起，看起来「内容被挤到
+/// 滚动条下面」。这里把「内容要让出的宽度」单独定成一个数，页面留白
+/// 照旧 20，内容右缘再让 12，滚动条就整体落在空白里。
+class ScrollGutter {
+  const ScrollGutter._();
+  /// 内容右缘要让出的宽度。
+  static const double visual = 12;
+  /// 滚动条的命中区宽度（贴着窗口右缘 2px 摆放）。
+  static const double hit = 24;
+}
+
 /// 行高节奏（照 Figma 的 .section-label / .document-row / .collection-row）。
 ///
 /// 这些不是「随手一个像素」，而是三种密度层次：目录行最矮（28），

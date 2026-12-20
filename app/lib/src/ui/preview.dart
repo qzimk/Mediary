@@ -1,21 +1,23 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../classify.dart';
-import '../design/shimmer.dart';
+import '../design/placeholder.dart';
 import '../design/tokens.dart';
 
 import '../library.dart';
 import '../models.dart';
+import '../perf/frames.dart';
 import '../perf/tasks.dart';
 import '../plat/dom.dart';
 import '../plat/files.dart';
@@ -28,6 +30,7 @@ import 'common.dart';
 import 'busy.dart';
 import 'meta_editor.dart';
 import 'resizable_pane.dart';
+import 'thumb_pace.dart';
 import 'viewer_surface.dart';
 
 /// ------------------------------------------------------------
@@ -84,6 +87,17 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   final ScrollController _strip = ScrollController();
 
+  /// 打开预览分几拍挂载：0 = 壳 + 当前这一张，1 = 再加胶片条，2 = 再加右栏。
+  ///
+  /// 以前打开预览的那一帧要把整棵树一次建完——舞台、胶片条里一格格的缩略图、
+  /// 右栏那二十来行元数据全在同一帧，实测单帧 build 236ms（S7 的红项）。
+  /// 现在第一帧只出「壳 + 当前这一张」，随后隔帧补上胶片条与右栏：观感只差
+  /// 两三帧（淡入本来就有 120ms），但每一帧的建树量都回到预算以内。
+  ///
+  /// 两处占位**不改布局**：右栏的 `Positioned` 宽度与胶片条那 96px 高度在
+  /// 第 0 拍就已经占住，晚挂的只是内容，图不会先大后小跳一下。
+  int _stage = 0;
+
   /// 右栏的开合与宽度都是跨会话偏好，和图库那侧的信息面板一样。
   bool _railOpen = true;
   double _railW = _railDefaultW;
@@ -100,6 +114,19 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
       _railW = savedW.clamp(_railMinW, _railMaxW);
     }
     _scheduleCenter();
+    _stageNext();
+  }
+
+  /// 一拍一拍补挂：每帧只加一棵子树，加完再排下一拍。
+  void _stageNext() {
+    if (!mounted || _stage >= 2) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _stage++);
+      // 胶片条刚挂上：这一刻才有滚动体，居中要重新排一次。
+      if (_stage == 1) _scheduleCenter();
+      _stageNext();
+    });
   }
 
   @override
@@ -209,6 +236,10 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('preview', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final item = _item;
     // 右栏展开时占「把手 + 面板」两份宽度；收起时整块不建，图立刻长回来。
     final railW = _railOpen ? _railW.clamp(_railMinW, _railLimit(context)) : 0.0;
@@ -225,21 +256,25 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             right: 0,
             bottom: 0,
             width: railW + ResizablePane.kHandleW,
-            child: ResizablePane(
-              width: railW,
-              minW: _railMinW,
-              maxW: _railLimit(context),
-              onGhost: (w) => _railGhost.value = w,
-              onCommit: _commitRailW,
-              onRestore: () => _commitRailW(_railDefaultW),
-              child: _MetaRail(
-                lib: widget.lib,
-                item: item,
-                onClose: widget.onClose,
-                onToggle: _toggleRail,
-                onEdit: () => _editMeta(item),
-              ),
-            ),
+            // 第 0 拍只铺一块和右栏同色的底色：宽度已经占住，图不会因此变宽，
+            // 随后一帧再把真正的内容挂上来。
+            child: _stage >= 2
+                ? ResizablePane(
+                    width: railW,
+                    minW: _railMinW,
+                    maxW: _railLimit(context),
+                    onGhost: (w) => _railGhost.value = w,
+                    onCommit: _commitRailW,
+                    onRestore: () => _commitRailW(_railDefaultW),
+                    child: _MetaRail(
+                      lib: widget.lib,
+                      item: item,
+                      onClose: widget.onClose,
+                      onToggle: _toggleRail,
+                      onEdit: () => _editMeta(item),
+                    ),
+                  )
+                : const ColoredBox(color: Color(0xD90B0C0E)),
           )
         else
           Positioned(
@@ -295,12 +330,25 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           right: inset,
           bottom: 0,
           height: _stripH,
+          // 胶片条第 1 拍才挂：96px 的高度这里一直占着，底部提示行不会跳动。
           child: Column(
-            children: [
+            children: _stage >= 1 ? <Widget>[
               Expanded(
                 child: ListView.builder(
                   controller: _strip,
                   scrollDirection: Axis.horizontal,
+                  // 每格宽度是写死的 66（58 的方块 + 8 的间距），必须告诉列表。
+                  //
+                  // 不给 `itemExtent` 时，SliverList 不知道后面每格多宽，只能靠
+                  // 「已布局那几格的平均宽度」去估总长度。胶片条一开就 animateTo
+                  // 到第 1697 格（约 11 万像素），估算结果又很大，于是列表在动画
+                  // 的头几帧里从第 0 格开始**一格一格往前铺**去够那个位置——
+                  // 实测单帧新建 500–740 个缩略图组件，整段时间里铺掉了上千格。
+                  // 这些格子全部会去请求缩略图、注册滚动信号，在预览打开那几帧
+                  // 制造出「UI 线程帧外被占住 100ms+」（`wait=171ms`）和
+                  // `build=131ms` 的峰值，正是 S12 打开段超标的来源。
+                  // 给了固定宽度之后跳转是精确的，只建视口里那十几格。
+                  itemExtent: _cellW,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
                   itemCount: widget.list.length,
                   itemBuilder: (context, i) {
@@ -386,7 +434,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   ],
                 ),
               ),
-            ],
+            ] : const <Widget>[],
           ),
         ),
         // 拖右栏时的虚拟边：只画线，不改宽度、不重排任何东西。
@@ -467,7 +515,11 @@ class _StripThumbState extends State<_StripThumb> {
         gaplessPlayback: true,
       );
     }
-    return MiniThumb(item: item, thumbs: widget.thumbs, fit: BoxFit.cover);
+    return MiniThumb(
+        item: item,
+        thumbs: widget.thumbs,
+        fit: BoxFit.cover,
+        surface: ThumbEngine.thumbSurfaceStrip);
   }
 }
 
@@ -492,6 +544,10 @@ class _MetaRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('rail', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final fav = lib.isFav(item);
     final rows = <List<String>>[
       ['格式', '${item.kind.label} · ${item.ext.toUpperCase()}'],
@@ -709,13 +765,15 @@ class _Backdrop extends StatefulWidget {
 }
 
 class _BackdropState extends State<_Backdrop> {
-  late Future<ThumbResult> _future = widget.thumbs.request(widget.item);
+  late Future<ThumbResult> _future = widget.thumbs.request(widget.item,
+      surface: ThumbEngine.thumbSurfacePreview);
 
   @override
   void didUpdateWidget(covariant _Backdrop old) {
     super.didUpdateWidget(old);
     if (old.item.id != widget.item.id) {
-      _future = widget.thumbs.request(widget.item);
+      _future = widget.thumbs.request(widget.item,
+          surface: ThumbEngine.thumbSurfacePreview);
     }
   }
 
@@ -783,11 +841,13 @@ class _OvButton extends StatelessWidget {
           padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 10),
           constraints: BoxConstraints(minWidth: label == null ? 30 : 0),
           decoration: BoxDecoration(
+            // 灯箱里的控件压在任意画面上，本来就靠一层半透明填充立住；
+            // 原来还叠了一条常态描边 + active 时的琥珀底（0x33E8B473）——
+            // 一个按钮三种信号。状态只用填充深浅表达。
             color: active
-                ? const Color(0x33E8B473)
+                ? const Color(0x3DFFFFFF)
                 : (hover ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF)),
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: active ? Pal.accentLine : const Color(0x1AFFFFFF)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -850,9 +910,13 @@ class PreviewStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('stage', () => _stage(context));
+  }
+
+  Widget _stage(BuildContext context) {
     switch (item.kind) {
       case MediaKind.image:
-        return _ImageStage(item: item);
+        return _ImageStage(item: item, thumbs: thumbs);
       case MediaKind.svg:
         return _SvgStage(item: item);
       case MediaKind.video:
@@ -892,9 +956,8 @@ class PreviewStage extends StatelessWidget {
 ///    秒是真秒，不是编出来的百分比——这台机器上没有字节进度可读，
 ///    任何「64%」都是假动作。**唯一诚实的不确定态就是一句不断变化的等时**。
 ///
-/// 动效复用 [Shimmer]（卡片占位同一套扫光、同一条全局时钟）：停手就停表，
-/// 不会为了一个装饰把 GPU 顶在满帧；系统开了「减少动画」时它自动退成静态
-/// 底色，占位本身仍然是可见的。
+/// 动效复用 [Placeholder]（卡片占位同一套单色中性面）：占位不带任何按帧推进的
+/// 装饰，静止时不产生 Ticker；深浅只跟索引里的平均明度走，不按文件名取色。
 ///
 /// 进场 / 结束各写一行 trace（`PREVLOAD start` / `PREVLOAD end ms=`），
 /// 于是「这段等了多久」是能取证的，而不是只能凭眼睛说「感觉很慢」。
@@ -995,21 +1058,32 @@ class _LoadStageState extends State<_LoadStage> {
     return Center(
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints box) {
+          final availH = box.maxHeight.isFinite ? box.maxHeight : 420;
           final maxW = (box.maxWidth.isFinite ? box.maxWidth : 640) * 0.34;
-          final maxH = (box.maxHeight.isFinite ? box.maxHeight : 420) * 0.44;
           final aspect = _aspectOf(widget.item);
+          // 回执那两行（阶段 + 细节）与间距先占坑，占位块只能用剩下的高度。
+          // 舞台被压矮的时候（预览面板只剩 165 高就是这样）旧写法按「至少一页
+          // 行 120」画，120 + 58 > 164，直接溢出 15px，回执被挤出画面——那正好
+          // 违反这块东西存在的理由。
+          final reserve = 18.0 + 19.0 + 7.0 + 14.0 + (_stuck ? 24.0 : 0.0);
+          final room = math.max<double>(40.0, availH - reserve);
           var w = maxW.clamp(150.0, 360.0);
           var h = w / aspect;
-          if (h > maxH) {
-            h = maxH;
+          // 高度三道上限：占位自身宽高比、舞台的 44%、扣掉回执之后剩下的。
+          final capH = math.min<double>(availH * 0.44, room);
+          if (h > capH) {
+            h = capH;
             w = (h * aspect).clamp(120.0, 360.0);
           }
+          // 文本占位至少画一页行，但同样不能越过剩下那块高度。
+          final skelH =
+              widget.lines ? math.min<double>(math.max<double>(h, 120.0), room) : h;
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               widget.lines
-                  ? _SkeletonLines(width: math.min(w * 1.3, box.maxWidth.isFinite ? box.maxWidth : w * 1.3), height: math.max(h, 120))
-                  : _PulseBox(width: w, height: h),
+                  ? _SkeletonLines(width: math.min(w * 1.3, box.maxWidth.isFinite ? box.maxWidth : w * 1.3), height: skelH, item: widget.item)
+                  : _PulseBox(width: w, height: h, item: widget.item),
               const SizedBox(height: 18),
               Text(
                 widget.phase,
@@ -1024,7 +1098,7 @@ class _LoadStageState extends State<_LoadStage> {
                 const SizedBox(height: 10),
                 Text(
                   '还没有回来 · Esc 关掉重开，或用系统程序打开',
-                  style: const TextStyle(fontSize: 10, color: Color(0x99E8B473)),
+                  style: const TextStyle(fontSize: 10, color: Pal.text),
                 ),
               ],
             ],
@@ -1035,12 +1109,14 @@ class _LoadStageState extends State<_LoadStage> {
   }
 }
 
-/// 一块会扫光的占位。尺寸必须由调用方给死——「占位」和「塌陷」的区别就在这里。
+/// 一块静态占位。尺寸必须由调用方给死——「占位」和「塌陷」的区别就在这里；
+/// 深浅取自条目明度（见 [Placeholder]），不扫光、不呼吸、不起任何 Ticker。
 class _PulseBox extends StatelessWidget {
-  const _PulseBox({required this.width, required this.height});
+  const _PulseBox({required this.width, required this.height, this.item});
 
   final double width;
   final double height;
+  final MediaItem? item;
 
   @override
   Widget build(BuildContext context) {
@@ -1049,11 +1125,10 @@ class _PulseBox extends StatelessWidget {
       height: height,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: const Color(0xFF10141A),
         borderRadius: BorderRadius.circular(Radii.card),
-        border: Border.all(color: const Color(0x14FFFFFF)),
       ),
-      child: const Shimmer(highlight: Color(0x1AFFFFFF)),
+      // 单色中性面，不再套一层渐变 + 一条 1px 描边。
+      child: MediaPlaceholder(item: item),
     );
   }
 }
@@ -1061,48 +1136,59 @@ class _PulseBox extends StatelessWidget {
 /// 文本类占位：按「一页行」画。行宽是一组固定的不等宽值，
 /// 顺序一致，所以同一份文件每次打开看到的是同一个形状，不会闪。
 class _SkeletonLines extends StatelessWidget {
-  const _SkeletonLines({required this.width, required this.height});
+  const _SkeletonLines({required this.width, required this.height, this.item});
 
   final double width;
   final double height;
+  final MediaItem? item;
 
   static const List<double> _w = <double>[0.94, 0.72, 0.88, 0.61, 0.9, 0.78, 0.84, 0.5, 0.92, 0.66, 0.8, 0.42];
 
   @override
   Widget build(BuildContext context) {
     // 行数按可用高度算，保证不溢出：溢出的占位比没有占位更难看。
-    final n = (height / 18).floor().clamp(3, _w.length);
+    // 上下各 Insets.md 的内边距也要扣掉，否则「height / 18」算出来的行数
+    // 再加上 24 的内边距会正好顶破这个 SizedBox。
+    final usable = height - Insets.md * 2;
+    final n = (usable / 18).floor().clamp(1, _w.length);
     return SizedBox(
       width: width,
       height: height,
       child: Stack(
+        fit: StackFit.expand,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < n; i++)
-                FractionallySizedBox(
-                  alignment: Alignment.centerLeft,
-                  widthFactor: _w[i],
-                  child: Container(
-                    height: 8,
-                    margin: const EdgeInsets.only(bottom: 10),
-                    decoration: BoxDecoration(
-                      color: const Color(0x0FFFFFFF),
-                      borderRadius: BorderRadius.circular(2),
+          // 底：单色中性面。以前这里把占位色块盖在字线上（Positioned.fill
+          // 放在 Column 之后），整块渐变压在最后，字线一条都看不见——
+          // 「文本占位」实际渲染出来只是一个渐变块。
+          MediaPlaceholder(item: item),
+          Padding(
+            padding: const EdgeInsets.all(Insets.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < n; i++)
+                  FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: _w[i],
+                    child: Container(
+                      height: 8,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0x1FFFFFFF),
+                        borderRadius: BorderRadius.circular(Radii.dot),
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
-          const Positioned.fill(child: IgnorePointer(child: Shimmer(highlight: Color(0x14FFFFFF)))),
         ],
       ),
     );
   }
 }
 
-/// 一条不定的细条：只有底色和同一套扫光，没有百分比。
+/// 一条不定的细条：只有底色，没有百分比，也不动。
 class _Bar extends StatelessWidget {
   const _Bar({required this.width});
 
@@ -1115,13 +1201,7 @@ class _Bar extends StatelessWidget {
       height: 3,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(2),
-        child: const Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(color: Color(0x1FFFFFFF)),
-            Shimmer(period: Duration(milliseconds: 1100), highlight: Color(0x66E8B473)),
-          ],
-        ),
+        child: const ColoredBox(color: Color(0x1FFFFFFF)),
       ),
     );
   }
@@ -1129,8 +1209,9 @@ class _Bar extends StatelessWidget {
 
 /* ---------------- image ---------------- */
 class _ImageStage extends StatefulWidget {
-  const _ImageStage({required this.item});
+  const _ImageStage({required this.item, required this.thumbs});
   final MediaItem item;
+  final ThumbEngine thumbs;
 
   @override
   State<_ImageStage> createState() => _ImageStageState();
@@ -1147,9 +1228,34 @@ class _ImageStageState extends State<_ImageStage> {
   /// 动图（gif/webp/apng）仍走原来的 `Image.memory`，否则动画会变静帧。
   Uint8List? _bytes;
 
+  /// 打开预览时先铺上去的缩略图（内存或磁盘缓存里**已有的那张**）。
+  ///
+  /// 只在 `_loading` 期间用，全图解码完成后连同 `_bytes` 一起换掉，
+  /// 最终画质仍是原图那一档。
+  Uint8List? _thumb;
+
   bool _loading = true;
   bool _started = false;
   int _token = 0;
+
+  /// 延迟解全图的定时器与它的等待闩：关闭预览时要能一并收掉。
+  Timer? _deferredTimer;
+  Completer<void>? _deferredGate;
+
+  /// 打开动画（`app/shell.dart` 里的 180ms 淡入）跑完再解全图：多留一点余量。
+  static const Duration _fullDelay = Duration(milliseconds: 200);
+
+  /// 分级清晰度：先解的「够看」宽度，以及停手后升清的等待。
+  ///
+  /// 为什么要分级：RSS 实测里 S3（预览反复开关）单场景峰值 +107.9MB、收尾仍留下
+  /// +69.2MB，而同一时刻 `imgCache` 只有 4MB——这些内存是**解码分配的页**，不是
+  /// 缓存的。每张全清图 1600×1067×4 ≈ 6.8MB，连开二十次就是 136MB 的分配量，
+  /// 释放了 VM 也不把页还给 OS。所以只能从「少分配」下手：
+  /// 打开时先按 [_stageW] 解一张（≈2.6MB）立刻上屏，用户停手 [_hiDelay] 之后
+  /// 再解一张全清的替换掉——同一时刻只有一张大图，分配量砍到四成左右。
+  static const int _stageW = 1100;
+  static const Duration _hiDelay = Duration(milliseconds: 500);
+  Timer? _hiTimer;
 
   /// 现在卡在哪一步。文案是真实阶段，不是「请稍候」。
   String _phase = '读取文件';
@@ -1174,28 +1280,119 @@ class _ImageStageState extends State<_ImageStage> {
     }
     if (!_started) {
       _started = true;
-      _load();
+      _open();
     }
+  }
+
+  /// 打开预览：这一帧只铺「已经有的缩略图」，全图解码推迟到淡入结束之后。
+  ///
+  /// 以前在 `didChangeDependencies` 里就直接发起「取原图字节 → 解整张全图」，
+  /// 于是**打开的那一帧**要等一次原图解码（实测 `pvLoad` 每轮 27 次 ≥20ms、
+  /// p50 32ms、max 68ms），淡入的第一帧就卡在那儿了。现在拆成两步：
+  ///
+  /// 1. 立刻上手：内存里已有的预览面缩略图（同步命中，直接赋值、不 setState，
+  ///    紧接着就是 build）；内存没有再查磁盘缓存（一跳异步读，比解原图便宜
+  ///    一个数量级）。
+  /// 2. 淡入跑完（[_fullDelay]）之后才走原来的 `pvLoad` 路径解全图，出来后
+  ///    照旧替换掉缩略图——最终画质一点没降。
+  ///
+  /// 两个延迟回调都带着「打开时那一条」的 id，用户连开/连关时对不上就直接
+  /// 放弃，不会留下悬空的解码任务。
+  void _open() {
+    final id = widget.item.id;
+    _thumb = widget.thumbs.peekBytes(widget.item,
+            surface: ThumbEngine.thumbSurfacePreview) ??
+        widget.thumbs.peekBytes(widget.item);
+    unawaited(_thumbFromDisk(id));
+    unawaited(_deferredLoad(id));
+  }
+
+  Future<void> _thumbFromDisk(String id) async {
+    if (_thumb != null) return;
+    final bytes = await widget.thumbs
+        .peekOrCached(widget.item, surface: ThumbEngine.thumbSurfacePreview);
+    if (!mounted || id != widget.item.id || _thumb != null || bytes == null) {
+      return;
+    }
+    await ThumbPace.awaitGap();
+    if (!mounted || id != widget.item.id || _thumb != null) return;
+    setState(() => _thumb = bytes);
+  }
+
+  Future<void> _deferredLoad(String id) async {
+    // 延迟解码的等待必须能取消：预览在淡入还没结束就被关掉（或换到下一张）
+    // 时，这个 200ms 的定时器会留在事件循环上——生产里只是白醒一次，但在
+    // `flutter_test` 里会直接报「A Timer is still pending」。
+    final gate = Completer<void>();
+    final previous = _deferredGate;
+    if (previous != null && !previous.isCompleted) previous.complete();
+    _deferredTimer?.cancel();
+    _deferredGate = gate;
+    _deferredTimer = Timer(_fullDelay, () {
+      if (!gate.isCompleted) gate.complete();
+    });
+    await gate.future;
+    _deferredTimer = null;
+    if (!mounted || id != widget.item.id) return;
+    await _load();
   }
 
   @override
   void dispose() {
     _token++; // 让还在飞的解码结果作废
-    _img?.dispose();
+    _hiTimer?.cancel();
+    _hiTimer = null;
+    _deferredTimer?.cancel();
+    _deferredTimer = null;
+    // 把等待中的那一跳放出来，让它走完 mounted 检查自己退出，不留悬挂 Future。
+    final gate = _deferredGate;
+    if (gate != null && !gate.isCompleted) gate.complete();
+    _deferredGate = null;
+    // 预览关掉的那一帧里，这张图可能还在被光栅引用：延后一帧再释放。
+    // 就地 `dispose()` 会把句柄从"最后一帧还在画"的引擎手里抽走，实测崩在
+    // `InternalFlutterGpu_Texture_InitializeFromImage`（0xC0000005）。
+    disposeImageAfterFrame(_img);
     _img = null;
+    _thumb = null;
     super.dispose();
   }
 
-  Future<void> _load() async {
+  /// 预览内存探针（开发期）。一次开预览实测抬约 17MB，而一张 1600px 位图只有
+  /// 6.8MB，差的那 10MB 落在哪必须拆开：`start`→`decoded` 是解码临时缓冲，
+  /// `decoded`→`shown` 是纹理上传/首帧绘制，`shown`→下一次 `start` 之间的回落
+  /// 差额就是「没还回去」的部分（含灯箱背后网格重新取图）。
+  /// trace 关闭时 `rssMB()` 返回 0 且不写日志，正式版零开销。
+  static void _pvMem(String stage) {
+    if (!traceEnabled) return;
+    traceLog('PVMEM stage=$stage rss=${rssMB().toStringAsFixed(1)}');
+  }
+
+  Future<void> _load({bool hi = false}) =>
+      traceSpanAsync(hi ? 'pvLoadHi' : 'pvLoad', () => _loadBody(hi: hi));
+
+  /// 停手升清：这半秒里用户换图/关预览，token 就对不上，直接放弃。
+  void _scheduleHighRes(int token) {
+    _hiTimer?.cancel();
+    _hiTimer = Timer(_hiDelay, () {
+      _hiTimer = null;
+      if (!mounted || token != _token) return;
+      unawaited(_load(hi: true));
+    });
+  }
+
+  Future<void> _loadBody({bool hi = false}) async {
     final token = ++_token;
     final item = widget.item;
+    // 全清目标宽度在闭包外算好：升清那一跳与第一跳共用同一个值。
+    final full = _wantWidth(item);
+    _pvMem(hi ? 'start-hi' : 'start');
     try {
       // 取字节 + 解码都算「用户正在等的活」，走焦点档：
       // 它是所有任务里唯一不排队的 —— 用户在预览里按「下一张」，等的是这一张，
       // 不该排在刚滚过去那一屏的卡片解码后面，更不该等构视图把 18.9 万条扫完。
       final (Uint8List bytes, ui.Image? image) =
           await TaskScheduler.instance.focus(() async {
-        final bytes = await _itemBytes(item);
+        final bytes = await traceSpanAsync('pvBytes', () => _itemBytes(item));
         // 字节到手、开始解码：阶段真的变了，就把文案也换掉。
         // 一个「正在读取」挂到图出来为止，用户没法判断是读盘慢还是解码慢。
         if (mounted && token == _token) {
@@ -1214,35 +1411,66 @@ class _ImageStageState extends State<_ImageStage> {
         // 只降不升：原图本来就只有 300px 宽，`targetWidth: 1600` 会让 Skia
         // 把它放大解成 1600px——白烧几 MB 内存，还会让底部百分比按放大后的
         // 尺寸算，一张小图显示成 36%。索引里有原始宽高，拿它封顶。
-        final want = _wantWidth(item);
-        final codec = await ui.instantiateImageCodec(bytes, targetWidth: want);
-        try {
-          final frame = await codec.getNextFrame();
-          // 方向交给引擎：解码链本身已经按 EXIF 0x0112 摆正了
-          // （实测 400×300 存像素 + orientation=6 的样张，解出来就是竖的
-          // 300×400）。这里以前又手动转了一次，结果多转 90°，样张上 "TOP"
-          // 跑到右下角倒着。所以只取原样，不再套 orientImage。
-          return (bytes, frame.image);
-        } finally {
-          codec.dispose();
-        }
+        // 第一跳只要「够看」：全清留到停手之后（见 [_stageW] 的说明）。
+        final want = hi ? full : math.min(full, _stageW);
+        // 解码这一段单独记账：它是预览打开路径上唯一按「原图像素」走的活，
+        // `getNextFrame` 回来的位图还要在光栅线程上传一次（1600px 宽 ≈ 10MB），
+        // 帧外的 55–85ms 到底是它还是别的东西，看这行的名字就知道。
+        final frame = await traceSpanAsync('pvDecode', () async {
+          final codec =
+              await ui.instantiateImageCodec(bytes, targetWidth: want);
+          try {
+            return await codec.getNextFrame();
+          } finally {
+            codec.dispose();
+          }
+        });
+        // 方向交给引擎：解码链本身已经按 EXIF 0x0112 摆正了
+        // （实测 400×300 存像素 + orientation=6 的样张，解出来就是竖的
+        // 300×400）。这里以前又手动转了一次，结果多转 90°，样张上 "TOP"
+        // 跑到右下角倒着。所以只取原样，不再套 orientImage。
+        _pvMem(hi ? 'decoded-hi' : 'decoded');
+        return (bytes, frame.image);
       });
       if (!mounted || token != _token) {
-        image?.dispose();
+        // 换图/关预览时正在飞的那一张：同样延后一帧，别抽走还在画的句柄。
+        disposeImageAfterFrame(image);
         return;
       }
       final old = _img;
+      // 全图落地也是一次纹理上传（实测 1600px 宽 ≈ 10MB）：和卡片入场共用
+      // 同一条时间闸（ui/thumb_pace.dart），撞在一起时让预览晚一点上屏。
+      await ThumbPace.awaitGap();
+      if (!mounted || token != _token) {
+        disposeImageAfterFrame(image);
+        return;
+      }
       setState(() {
         _img = image;
         _bytes = image == null ? bytes : null;
         _loading = false;
+        _thumb = null; // 全图到了：先顶上来的缩略图退休
       });
+      _pvMem('shown');
       if (old != null) {
-        // 等这一帧画完再放：旧图可能还在同一帧的绘制列表里。
-        WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+        // 旧图刚被 `RawImage` 画过，光栅线程可能还在按行拷它的像素——这时
+        // 就地 `dispose()` 就是把源内存还给系统、再让驱动去读它。只等一个 UI
+        // post-frame 不够：光栅是独立队列，能落后 UI 一两秒（见 ui/common.dart
+        // 的 `RasterFence`），所以统一过栅栏，等两帧光栅完成再放。
+        // 2026-12-19 记过一笔：改成 FrameTiming 栅栏后 S13 仍在 +0x7b86da 崩，
+        // 当时整批回退；那个偏移是另一条路径，和这里释放旧全图无关。
+        disposeImageAfterFrame(old);
       }
+      // 这一跳是「够看」版：排一次停手升清。全清那一跳落地后就不再排，
+      // 所以同一时刻最多只有一张大图在内存里。
+      if (!hi && image != null && full > _stageW) _scheduleHighRes(token);
     } catch (_) {
-      if (mounted && token == _token) setState(() => _loading = false);
+      if (mounted && token == _token) {
+        setState(() {
+          _loading = false;
+          _thumb = null;
+        });
+      }
     }
   }
 
@@ -1260,9 +1488,26 @@ class _ImageStageState extends State<_ImageStage> {
     return _targetW;
   }
 
+  /// 缩略图先顶上：观感是「这张图已经落在这儿了」，只是暂时糊一点。
+  ///
+  /// 480px 的成品按 `contain` 铺满，和后面全图的位置/比例一致（同一张图、
+  /// 同一个宽高比），替换时不会跳一下。
+  Widget _thumbStage(Uint8List bytes) {
+    return Center(
+      child: Image.memory(
+        bytes,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.low,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
+      final thumb = _thumb;
+      if (thumb != null) return _thumbStage(thumb);
       return _LoadStage(item: widget.item, phase: _phase);
     }
     final img = _img;
@@ -1537,7 +1782,10 @@ class _VideoStageState extends State<_VideoStage> {
       return;
     }
     try {
-      final player = Player(configuration: const PlayerConfiguration(title: 'Mediary'));
+      final player = traceCalc(
+          'video-open',
+          () => Player(
+              configuration: const PlayerConfiguration(title: 'Mediary')));
       _errSub = player.stream.error.listen((e) {
         if (mounted) setState(() => _error = e);
       });
@@ -1851,9 +2099,9 @@ class _VBtn extends StatelessWidget {
         padding: EdgeInsets.symmetric(horizontal: icon != null ? 6 : 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: strong ? const Color(0x33E8B473) : const Color(0x14FFFFFF),
+          // "strong"（主按钮）只靠一层更亮的填充表达；琥珀色和额外描边都去掉。
+          color: strong ? const Color(0x33FFFFFF) : const Color(0x14FFFFFF),
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: strong ? Pal.accentLine : const Color(0x1AFFFFFF)),
         ),
         child: icon != null
             ? Icon(icon, size: 17, color: enabled ? const Color(0xF2FFFFFF) : const Color(0x4DFFFFFF))
@@ -1912,6 +2160,18 @@ class _PdfStageState extends State<_PdfStage> {
 
   static const double _gap = 12;
   static const int _keepImages = 6;
+
+  /// PDF 页位图内存探针（开发期）。一页 1425×2015 是 11.5MB，渲染要经过
+  /// pdfium 的 RGBA 缓冲 → worker 拷贝 → 主 isolate 的 ImmutableBuffer →
+  /// `ui.Image` 四处，想知道这四处到底压出多少 RSS，只能在这两处各记一条。
+  /// trace 关闭时 `rssMB()` 返回 0 且不写日志，正式版零开销。
+  void _pvPdf(String stage, {int? i, int? px}) {
+    if (!traceEnabled) return;
+    final tail = StringBuffer(' pages=${_pages.length}');
+    if (i != null) tail.write(' i=$i');
+    if (px != null) tail.write(' px=$px');
+    traceLog('PVMEM stage=$stage rss=${rssMB().toStringAsFixed(1)}$tail');
+  }
 
   @override
   void initState() {
@@ -1999,10 +2259,13 @@ class _PdfStageState extends State<_PdfStage> {
   void dispose() {
     _gone = true;
     _scroll?.dispose();
+    _pvPdf('pdf-dispose-in');
     for (final img in _pages.values) {
-      img.dispose();
+      // 关闭预览时这些页图可能还在这一帧的绘制里：延后一帧再释放。
+      disposeImageAfterFrame(img);
     }
     _pages.clear();
+    _pvPdf('pdf-dispose-out');
     _doc?.dispose();
     if (_url != null) revokeObjectUrl(_url!);
     super.dispose();
@@ -2010,15 +2273,21 @@ class _PdfStageState extends State<_PdfStage> {
 
   /* ------------ 渲染队列 ------------ */
 
-  void _requestAround(int center) {
+  /// 只排当前页。
+  ///
+  /// 以前这里排「当前页前后各一两页」：打开一份 3 页 PDF 会在同一秒里渲三张
+  /// 1425×2015 的位图（约 34MB），UI 侧光是接收与解码就吃掉 S12 打开段
+  /// 553ms 超标量的大半。可见区其实只有第一页，后面两页是白准备的。
+  /// 现在谁被构建谁排自己（`_pageItem` 里也调这里），滚动到下一页时会照常
+  /// 渲染，用户看到的是「下一页先占位再出图」，和常见阅读器一致。
+  void _requestPage(int center) {
     final doc = _doc;
     if (doc == null) return;
-    for (var i = center - 1; i <= center + 2; i++) {
-      if (i < 0 || i >= doc.info.pageCount) continue;
-      if (_pages.containsKey(i) || _pending.contains(i)) continue;
-      _pending.add(i);
-      _queue.add(i);
-    }
+    final i = center;
+    if (i < 0 || i >= doc.info.pageCount) return;
+    if (_pages.containsKey(i) || _pending.contains(i)) return;
+    _pending.add(i);
+    _queue.add(i);
   }
 
   Future<void> _pump() async {
@@ -2036,13 +2305,25 @@ class _PdfStageState extends State<_PdfStage> {
           continue;
         }
         final sw = Stopwatch()..start();
-        final bmp = await doc.renderPage(i, width: math.max(400, _renderW).toDouble());
+        // 邻页等一帧再渲：打开 PDF 时一次要渲当前页 + 前后两页，三张
+        // 1425×2015 的位图挤在同一帧里落地，实测把 S12-pdf-enter 的 build
+        // 顶到 122ms（上限 120）。当前页先上屏，其余每帧补一张。
+        if (i != _current && _pages.containsKey(_current)) {
+          await SchedulerBinding.instance.endOfFrame;
+          if (_gone) break;
+        }
+        final bmp = await traceSpanAsync('pdfpage-render', () {
+          _pvPdf('pdf-render-in', i: i);
+          return doc.renderPage(i, width: math.max(400, _renderW).toDouble());
+        });
+        _pvPdf('pdf-render-out', i: i, px: bmp?.width);
         _pending.remove(i);
         if (_gone) break;
         if (bmp == null) continue;
         final img = await _decodePixels(bmp);
+        _pvPdf('pdf-decoded', i: i, px: img?.width);
         if (_gone) {
-          img?.dispose();
+          disposeImageAfterFrame(img);
           break;
         }
         if (img == null) continue;
@@ -2058,29 +2339,54 @@ class _PdfStageState extends State<_PdfStage> {
   }
 
   Future<ui.Image?> _decodePixels(PdfBitmap bmp) {
-    final c = Completer<ui.Image?>();
-    ui.decodeImageFromPixels(bmp.rgba, bmp.width, bmp.height, ui.PixelFormat.rgba8888,
-        (ui.Image img) {
-      if (!c.isCompleted) c.complete(img);
+    // 整段（收字节 → 建 ImmutableBuffer → 出帧）才是 UI 线程被占住的那段，
+    // 单独计时进 `SPAN`：S12 里「w=104 build=66」这种帧到底花在哪，只能靠它。
+    return traceSpanAsync('pdfpage-decode', () async {
+      // 走 `ImageDescriptor` 而不是 `decodeImageFromPixels`：后者会把
+      // 1425×2015（约 11.5MB RGBA）的转换压回 UI 线程。S12 打开 PDF 的实测
+      // 就是这一下——单帧 `wait=177ms build=122.3ms`，刚好越过 build 上限 120ms。
+      ui.ImmutableBuffer? buffer;
+      ui.ImageDescriptor? descriptor;
+      ui.Codec? codec;
+      try {
+        buffer = await ui.ImmutableBuffer.fromUint8List(bmp.rgba);
+        descriptor = ui.ImageDescriptor.raw(
+          buffer,
+          width: bmp.width,
+          height: bmp.height,
+          pixelFormat: ui.PixelFormat.rgba8888,
+        );
+        codec = await descriptor.instantiateCodec();
+        final frame = await codec.getNextFrame();
+        return frame.image;
+      } catch (_) {
+        return null;
+      } finally {
+        codec?.dispose();
+        descriptor?.dispose();
+        buffer?.dispose();
+      }
     });
-    return c.future;
   }
 
   void _trimPages() {
     while (_lru.length > _keepImages) {
       final key = _lru.removeAt(0);
-      _pages.remove(key)?.dispose();
+      // LRU 淘汰的页图很可能就是刚才那一帧画的：延后一帧再释放。
+      disposeImageAfterFrame(_pages.remove(key));
     }
   }
 
   void _dropPages() {
+    _pvPdf('pdf-drop-in');
     for (final img in _pages.values) {
-      img.dispose();
+      disposeImageAfterFrame(img);
     }
     _pages.clear();
     _lru.clear();
     _pending.clear();
     _queue.clear();
+    _pvPdf('pdf-drop-out');
   }
 
   void _onScroll() {
@@ -2100,7 +2406,7 @@ class _PdfStageState extends State<_PdfStage> {
       idx = i;
     }
     if (idx != _current) setState(() => _current = idx);
-    _requestAround(idx);
+    _requestPage(idx);
     _pump();
   }
 
@@ -2118,6 +2424,10 @@ class _PdfStageState extends State<_PdfStage> {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('pdfstage', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     if (_degraded) {
       return _DegradeStage(
         icon: Icons.picture_as_pdf,
@@ -2189,7 +2499,7 @@ class _PdfStageState extends State<_PdfStage> {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             if (_pages.isNotEmpty) setState(_dropPages);
-            _requestAround(_current);
+            _requestPage(_current);
             _pump();
           });
         }
@@ -2227,7 +2537,7 @@ class _PdfStageState extends State<_PdfStage> {
           'img=${img.width}x${img.height}');
     }
     if (img == null) {
-      _requestAround(i);
+      _requestPage(i);
       _pump();
       return Padding(
         padding: const EdgeInsets.only(bottom: _gap),
@@ -2370,7 +2680,7 @@ class _PdfPageBoxState extends State<_PdfPageBox> {
                   const SizedBox(height: 8),
                   const Text(
                     '这页还没回来 · 换页再回来看看，或用系统程序打开',
-                    style: TextStyle(fontSize: 10, color: Color(0x99E8B473)),
+                    style: TextStyle(fontSize: 10, color: Pal.text),
                   ),
                 ],
               ],
@@ -2550,7 +2860,8 @@ class _AudioStageState extends State<_AudioStage> {
         return;
       }
       _url = url;
-      final clip = openAudioClip(url, volume: _vol);
+      // 计时：首次建播放器是同步装载内核，慢在哪儿只能靠这条读数。
+      final clip = traceCalc('audio-open', () => openAudioClip(url, volume: _vol));
       if (clip == null) {
         if (mounted) setState(() => _dur = widget.item.duration ?? 0);
         return;
@@ -2620,17 +2931,10 @@ class _AudioStageState extends State<_AudioStage> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [
-                            tintFor(hueOf(item.name), saturation: 0.34, lightness: 0.26),
-                            tintFor(hueOf(item.name) + 28, saturation: 0.28, lightness: 0.12),
-                          ],
-                        ),
-                      ),
+                    // 无封面的音频在预览里也只是「没有画面」：给一档中性面 +
+                    // 一枚音符，不再按文件名哈希出一紫一红的渐变。
+                    const DecoratedBox(
+                      decoration: BoxDecoration(color: Pal.bg2),
                     ),
                     Center(
                       child: Container(
@@ -2668,7 +2972,7 @@ class _AudioStageState extends State<_AudioStage> {
               width: double.infinity,
               child: _boot
                   // 波形是从文件里真解出来的，还没解好就不画一条假的平线。
-                  ? const _PulseBox(width: double.infinity, height: 38)
+                  ? _PulseBox(width: double.infinity, height: 38, item: item)
                   : _Waveform(
                       peaks: item.peaks,
                       enabled: !_offline,
@@ -3270,7 +3574,7 @@ class _NativeMarkdownView extends StatelessWidget {
           padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
           child: Container(
             decoration: const BoxDecoration(
-              border: Border(left: BorderSide(color: Color(0xFFE8B473), width: 2)),
+              border: Border(left: BorderSide(color: Pal.lineStrong, width: 2)),
             ),
             padding: const EdgeInsets.only(left: 14),
             child: Column(
@@ -3404,7 +3708,7 @@ class _NativeMarkdownView extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.5,
-                          color: r == 0 ? const Color(0xFFE8B473) : const Color(0xFFDFE4EC),
+                          color: r == 0 ? Pal.accent2 : const Color(0xFFDFE4EC),
                         ),
                       ),
                     ),
@@ -3458,7 +3762,7 @@ class _NativeMarkdownView extends StatelessWidget {
             out.add(TextSpan(style: _inlineCode, children: [TextSpan(text: node.textContent)]));
           case 'a':
             out.add(TextSpan(
-              style: const TextStyle(color: Color(0xFFE8B473)),
+              style: const TextStyle(color: Pal.text2),
               children: _inline(node.children),
             ));
           case 'br':
@@ -3560,7 +3864,7 @@ class _MessageStage extends StatelessWidget {
               Text(
                 item.mismatch ?? '内容签名：${item.signature}',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 10, color: item.mismatch != null ? const Color(0xCCE8B473) : Colors.white.withValues(alpha: 0.35)),
+                style: TextStyle(fontSize: 10, color: item.mismatch != null ? Pal.text : Colors.white.withValues(alpha: 0.35)),
               ),
             ],
             const SizedBox(height: 16),

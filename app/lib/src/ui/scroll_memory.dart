@@ -308,16 +308,30 @@ class _ScrollMemoryState extends State<ScrollMemory> {
   /// 快速连续滚轮（一次「甩」）：同一帧内打入 [count] 格。
   ///
   /// 调用方负责先落到可滚位置；本探针从当前位置起量，不再擅自跳到底部。
-  /// 固定总高下每一甩都应产生 count×120 的实际位移，旧分页的底部增长豁免
+  /// 固定总高下每一甩都应产生 |count|×120 的实际位移，旧分页的底部增长豁免
   /// 不再适用于这里。
+  ///
+  /// [count] 为负表示**向上**甩。贴底时向下甩会被 `ScrollPosition` 合法夹停
+  /// （位移 0 不是掉帧也不是滚不动），要量「还在不在跟手」就得反方向甩。
   Future<void> _wheelFlick(int count) async {
+    final step = count.isNegative ? -120.0 : 120.0;
+    // ScrollMemory 已经 build（debugWheelFlick 已赋值），但子 Scrollable 可能还没
+    // attached controller——启动期切视图 / 等页面匹配就会出现这个窗口。最多等
+    // 2 秒（两次屏幕刷新），等不到再放弃，让 F6 判定至少有行可抓。
+    var waited = 0;
+    while (!_controller.hasClients && waited < 2000) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      waited += 100;
+      if (!mounted) return;
+    }
     if (!_controller.hasClients) {
-      traceLog('WHEELFLICK 未就绪：没有滚动客户端');
+      traceLog('WHEELFLICK 未就绪：等了 ${waited}ms 还是没有滚动客户端'
+          ' n=$count moved=0 want=${count.abs() * 120} ratio=0');
       return;
     }
     // 整页匹配（`viewLoading`）还没落地时，列表本身还没长齐，这一甩量的
     // 不是「触底补批跟不跟手」，而是「页面还没建完」。先等它落地（最多 3s）。
-    var waited = 0;
+    waited = 0;
     while (widget.lib.viewLoading && waited < 3000) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       waited += 100;
@@ -342,18 +356,18 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           ' max=${_controller.position.maxScrollExtent.round()}');
     }
     final t0 = DateTime.now();
-    for (var i = 0; i < count; i++) {
+    for (var i = 0; i < count.abs(); i++) {
       GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
         device: 1,
         position: at,
-        scrollDelta: const Offset(0, 120),
+        scrollDelta: Offset(0, step),
         kind: PointerDeviceKind.mouse,
       ));
     }
     await SchedulerBinding.instance.endOfFrame;
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final moved = _controller.offset - before;
-    final want = count * 120.0;
+    final want = count.abs() * 120.0;
     if (traceEnabled) {
       traceLog('WHEELFLICK 收尾 vis=${widget.lib.filteredLoaded}'
           '/${widget.lib.filteredTotal} loading=${widget.lib.viewLoading}'
@@ -362,7 +376,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           ' off=${_controller.offset.round()}');
     }
     traceLog('WHEELFLICK n=$count moved=${moved.round()} want=${want.round()}'
-        ' ratio=${(moved / want).toStringAsFixed(2)}'
+        ' ratio=${(moved.abs() / want).toStringAsFixed(2)}'
         ' lag=${DateTime.now().difference(t0).inMilliseconds}ms');
   }
 

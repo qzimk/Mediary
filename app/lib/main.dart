@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'src/centers.dart';
-import 'src/design/shimmer.dart';
 import 'src/design/tokens.dart';
 import 'src/library.dart';
 import 'src/models.dart';
@@ -15,12 +14,14 @@ import 'src/imps/local_service.dart';
 import 'src/perf.dart';
 import 'src/perf/frames.dart';
 import 'src/perf/tasks.dart';
+import 'src/perf/tex.dart';
 import 'src/theme.dart';
 import 'src/thumbs.dart';
 import 'src/plat/dom.dart';
 import 'src/plat/crash.dart';
 import 'src/plat/shot.dart';
 import 'src/plat/trace.dart';
+import 'src/plat/tray.dart';
 import 'src/ui/common.dart';
 import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
@@ -45,12 +46,19 @@ void main() {
   // 崩溃/内存取证先装：后面任何一步炸了都要留下线索。
   installCrashHandlers();
   installMemoryWatch();
-  // 任务调度器的两把闸：冷启动安静期（前 3 秒不出后台活、可见档只放 1 张）
+  // 退出取证：Dart 侧的退出请求在 `_MediaryAppState.didRequestAppExit` 里记
+  // （这个 Flutter 版本没有 `PlatformDispatcher.onExitRequested`，只有观察者
+  // 那个钩子）。原生侧四条路径各写一行 `_exit.log`，两边对时间戳即可指认。
+  // 任务调度器的两把闸：冷启动安静期（前 6 秒不出后台活、可见档只放 1 张）
   // 与内存压力档（RSS 超阈值就再降一档）。这两条不是"优化"，是止损——
   // 双击快捷方式启动后 4–8 秒内的闪退，事件日志落在 `nvwgf2umx.dll`
   // （NVIDIA 的 D3D11 用户态驱动），就是纹理上传过密把驱动送走。
   TaskScheduler.instance.rssProbe = currentRssBytes;
-  TaskScheduler.instance.boot(calmFor: const Duration(seconds: 3));
+  // 启动安静期：前 8 秒只跑焦点/交互档，可见档和后台档全停。
+  // family A（flutter_windows.dll memcpy src=FREE）高发在启动瞬间——
+  // 缩略图+Impeller+媒体内核多路纹理同时灌进光栅线程时驱动顶不住。
+  // 8 秒是"引擎稳定 + 首屏骨架画完 + 媒体内核不再乱抛纹理"的阈值。
+  TaskScheduler.instance.boot(calmFor: const Duration(seconds: 8));
   // 视频内核（media_kit → libmpv）必须在 runApp 之前起来：它会装载解码
   // 动态库、建 mpv 实例。放晚了第一段视频会白屏等它。
   MediaKit.ensureInitialized();
@@ -64,14 +72,33 @@ void main() {
   // 128MB 那档在这台机器上把显存/驱动压死了：滚动 1–2 秒后进程以
   // 0xC0000005（flutter_windows.dll / nvwgf2umx.dll 里）退出。压到
   // 240 张 / 64MB 后同一段滚动连跑 4 次全部存活，所以额度以稳定性为准。
+  //
+  // 2026-12-16 再收一档到 160 张 / 32MB：S5（中心与视图切换）里仍然会出
+  // 0–3 次 `flutter_windows.dll+0xF8BE3C`，同一族崩溃的落点一直是「同时
+  // 驻留的纹理张数」——切换视图时一屏新卡 + 集合封面 + 首页模块会把额度
+  // 顶满。32MB ≈ 24 张 640px 缩略图，够一屏用，不够两层页面同时铺满。
+  // 2026-12-19 反向验证（S13 A/B）：16MB/96 张这一档在本机把「淘汰」变成了
+  // 每帧都在发生的事——一张 640px 缩略图约 1.3MB，16MB 只够 12 张，而一屏
+  // 就要 20+ 张。框架淘汰时会 dispose 掉 `ui.Image` 的原生像素，而这张图可能
+  // 正好还在本帧的纹理上传队列里，于是 `Texture_InitializeFromImage` 读到
+  // 已归还的页（MEM_FREE）→ 0xC0000005。放宽额度让淘汰退到「两层页面都铺满
+  // 也只发生一次」的量级，先验证这条是不是主因。
   PaintingBinding.instance.imageCache
-    ..maximumSize = 240
-    ..maximumSizeBytes = 64 * 1024 * 1024;
+    ..maximumSize = 512
+    ..maximumSizeBytes = 192 * 1024 * 1024;
+  // 关于 `ImageCache` 淘汰：Flutter 的 ImageCache 只淘汰「非 live」条目，释放
+  // 由框架自己负责，而且没有 `onEvict` 钩子可挂（试过，`ImageCache` 没有这个
+  // setter）。我们**不去碰它**——在这里手动 dispose 反而会制造同一个
+  // use-after-free。自持的位图（预览图 / PDF 页图）统一走
+  // `disposeImageAfterFrame`，见 ui/common.dart。
   perfInstall();
   // 帧时间采样：只有 MEDIARY_TRACE=1 才开，每 2 秒往 _trace.log 写一行
   // `FRAME ...`。滚动 / 开合预览这类"卡不卡"的判断不能靠体感，要有
   // p50/p99/max 和 jank 比例才谈得上"优化完了"。
   FrameSampler.start();
+  // 纹理上传取证：每 2 秒一行 `TEXUP ...`，回答「光栅那些毫秒是不是花在
+  // 上传像素上」以及「同一张图有没有在被反复上传」。同样只在 trace 开着时启。
+  TexTrace.start();
   if (kTracePointer) {
     traceReset();
     traceLog('BOOT pid-start');
@@ -126,13 +153,23 @@ void main() {
         // （transientCallbackCount > 0），或者引擎自己按 vsync 空转
         // （transient=0 且没排帧）。这两个数就是判据。
         ' trans=${SchedulerBinding.instance.transientCallbackCount}'
-        ' sched=${SchedulerBinding.instance.hasScheduledFrame ? 1 : 0}'
-        ' shim=$shimmerLive',
+        ' sched=${SchedulerBinding.instance.hasScheduledFrame ? 1 : 0}',
       );
       frames = 0;
       _rootBuilds = 0;
       Library.notifyTicks = 0;
       lastBeat = now;
+    });
+    // 帧泵探针：每 2 秒把「调度层还愿不愿意出帧」摆出来。
+    //
+    // 压测里出现过「进程活着、命令照常执行、但整段 FRAMESEG n=0」。那种情况
+    // 先要分清是 `framesEnabled=false`（lifecycle 被置成 hidden）还是引擎
+    // 不再交付帧——两者的修法完全相反，没有这一行只能猜。
+    Timer.periodic(const Duration(seconds: 2), (_) {
+      final s = SchedulerBinding.instance;
+      traceLog('PROBE life=${s.lifecycleState} frames=${s.framesEnabled}'
+          ' sched=${s.hasScheduledFrame ? 1 : 0}'
+          ' trans=${s.transientCallbackCount}');
     });
     // 心跳：250ms 一次。若某一跳迟到很久，说明 UI 线程被同步任务堵住了。
     var last = DateTime.now();
@@ -140,10 +177,48 @@ void main() {
       final now = DateTime.now();
       final gap = now.difference(last).inMilliseconds;
       last = now;
-      if (gap > 600) traceLog('STALL ${gap}ms');
+      // 心跳本身就是「主 isolate 多久没跑完一个事件循环」的探针：复用它，
+      // 不新增定时器，也不改变被测行为。
+      //
+      // 注意标称周期就是 250ms：迟到量要减掉它，否则每一次正常心跳都会被记成
+      // 「250ms 没响应」。只有明显超过标称周期的才算真的被占住。
+      if (gap > 300) {
+        IsolateLedger.gap(gap, now.subtract(Duration(milliseconds: gap)), 250);
+      }
+      if (gap > 600) traceLog('STALL ${gap}ms phase=${tracePhase.isEmpty ? '-' : tracePhase}');
     });
   }
-  runApp(const ShotServer(child: MediaryApp()));
+  // 首帧之前就按窗口给 grid 面估一个成品宽度：第一屏的缩略图在卡片完成
+  // 布局之前就排队解码了，若那时还没有 grid 的值，整屏会按 480 生成一遍，
+  // 白解一遍再被后面的真实宽度换掉。这里只做估算（宁可偏大，不能偏小），
+  // 卡片真正布局之后会用它自己的实际宽度覆盖（见 `_MediaryAppState.initState`）。
+  runApp(const ShotServer(child: FrameProbe(child: MediaryApp())));
+  // 音频内核预热：首帧之后再建（见 `prewarmAudioEngine` 的注释）。早于首帧会
+  // 和首屏抢时间，晚到用户点开音频就等于没做——1.5 秒是「骨架已经铺上、用户
+  // 还没开始操作」的那段窗口。
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    Timer(const Duration(milliseconds: 1500), prewarmAudioEngine);
+  });
+}
+
+/// 用启动时的窗口尺寸估一个「主网格卡片会有多宽」。
+///
+/// 网格是 `rows/cols/square` 三种都按「可用宽度 ÷ 列数」定卡片宽；这里按
+/// 桌面默认密度（约 4–6 列）保守取「窗口宽的 0.22」，扣掉侧栏之后略偏大，
+/// 保证首屏解码宽度不低于显示宽度。夹在引擎的 [160,480] 区间。拿不到窗口
+/// （无 view）时才退回引擎默认 480。
+void _estimateGridTarget(ThumbEngine thumbs) {
+  final views = WidgetsBinding.instance.platformDispatcher.views;
+  if (views.isEmpty) return;
+  final view = views.first;
+  final dpr = view.devicePixelRatio;
+  final windowW = view.physicalSize.width / dpr;
+  if (!dpr.isFinite || dpr <= 0 || !windowW.isFinite || windowW < 200) return;
+  thumbs.noteCardWidth(
+    (windowW * 0.22).clamp(96.0, 480.0),
+    dpr.toDouble(),
+    surface: ThumbEngine.thumbSurfaceGrid,
+  );
 }
 
 /// 指针取证开关。跟随 [traceEnabled]：正式版默认关；需要复查时用
@@ -163,6 +238,11 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
   late final ThumbEngine thumbs;
   late final Library lib;
 
+  /// 退出取证：这个 Flutter 版本没有 `didRequestAppExit` / `AppExitResponse`
+  /// （编译直接报未定义），Dart 侧只能靠已有的 `LIFE <state>` 行——`detached`
+  /// 是引擎销毁前最后一拍。能让进程消失的原生路径各自写 `_exit.log`，
+  /// 两边对时间戳即可指认谁先动手。
+
   /// 取证用的手动焦点（`focus=on|off`）。正常路径上这里是 null。
   FocusHandle? _manualFocus;
 
@@ -172,6 +252,9 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     thumbs = ThumbEngine();
     lib = Library(thumbs);
+    // 首屏缩略图在卡片布局之前就要排队解码：先用窗口尺寸给 grid 面估一个
+    // 成品宽度，别让第一屏按 480 白解一遍。
+    _estimateGridTarget(thumbs);
     // A preview that disproves a file's classification must reach the counts.
     // Derived flips are data changes (grouping / centre / covers), so they go
     // through notifyDerived — plain notify no longer invalidates data caches.
@@ -269,6 +352,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           }
         } else if (line.startsWith('search=')) {
           lib.setQuery(line.substring(7));
+        } else if (line.startsWith('searchtext=')) {
+          // 回归通道：把文字写进搜索框本体（placeholder / 中文 / 中英混排），
+          // 用来量墨迹中心与壳的几何中线差多少。
+          Shell.debugSetSearchText?.call(line.substring(11));
         } else if (line.startsWith('select=')) {
           // 选中前 N 个：选择条是「有选中才出现」的组件，回归脚本要能
           // 不注入鼠标就把它调出来。
@@ -329,6 +416,26 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
     if (href.contains('demo=1')) {
       Future<void>.delayed(const Duration(milliseconds: 300), () => lib.loadDemo());
     }
+    // 托盘常驻：关窗只是收进托盘，真正退出走托盘菜单。菜单里的「暂停索引」
+    // 直接打服务端的暂停开关——索引是服务进程的活，界面只是个遥控器。
+    if (TrayBridge.supported) {
+      TrayBridge.attach();
+      TrayBridge.onPauseChanged = (paused) async {
+        final ok = await LocalService.setPaused(paused);
+        if (!ok) return;
+        lib.localPaused = paused;
+        lib.localScanning = paused ? false : lib.localScanning;
+        lib.toast(paused ? '索引已暂停' : '索引已恢复');
+        lib.notify();
+      };
+      unawaited(TrayBridge.setPaused(false));
+    }
+    // 盘符在线状态的低频轮询：拔盘 / 插盘 / 远程盘断连都不是需要毫秒级响应
+    // 的事，12 秒一次足够，而且不会把一个安静的界面变成一直在做 IO 的界面。
+    Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!mounted) return;
+      unawaited(lib.refreshDriveStates());
+    });
     if (kTracePointer) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final v = WidgetsBinding.instance.platformDispatcher.views.first;
@@ -348,6 +455,7 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
   /// 成因。停掉之后恢复时会自动接着干，用户看不到差别。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    traceLog('LIFE $state');
     switch (state) {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:

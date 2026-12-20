@@ -18,12 +18,17 @@ class StatusBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('statusbar', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     // 计数每秒都在变，等宽数字避免匹配数和本机总数把底栏文字推来推去。
     final numStyle = Tx.faint.copyWith(
         fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()]);
     return Container(
-      height: 28,
-      padding: const EdgeInsets.symmetric(horizontal: 22),
+      height: kStatusBarHeight,
+      // 左右 20 与页面 gutter 同宽：底栏第一行字和上面一列的卡片左缘对齐。
+      padding: const EdgeInsets.symmetric(horizontal: Insets.xl),
       decoration: const BoxDecoration(
         border: Border(top: BorderSide(color: Pal.line)),
         color: Color(0x04FFFFFF),
