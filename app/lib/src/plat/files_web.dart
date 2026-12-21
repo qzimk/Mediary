@@ -97,6 +97,12 @@ Future<web.FileList?> _pickRaw() {
   return completer.future;
 }
 
+/// 浏览器没有「随命令带进来的文件路径」这种东西，永远是普通启动。
+String? startupFileFromArgs(List<String> args) => null;
+
+/// 浏览器读不到任意磁盘路径，与 [startupFileFromArgs] 同一口径。
+Future<PickedFile?> localFileAt(String path) async => null;
+
 String? objectUrlFor(Uint8List bytes, String mime) {
   final blob = web.Blob(<JSAny>[bytes.toJS].toJS, web.BlobPropertyBag(type: mime));
   return web.URL.createObjectURL(blob);

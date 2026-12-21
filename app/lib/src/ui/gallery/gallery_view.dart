@@ -122,6 +122,14 @@ class GalleryView extends StatelessWidget {
     // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
     // 视口附近的内容，预览与多选也能直接使用完整的本地结果集。
     final allItems = lib.filteredForSelection();
+    if (lib.view == LibraryView.table) {
+      return scrolled((context, c) => TableView(
+          lib: lib,
+          thumbs: thumbs,
+          items: allItems,
+          onOpen: onOpen,
+          controller: c));
+    }
     if (lib.view == LibraryView.list) {
       return scrolled((context, c) => _ListView(
           lib: lib,

@@ -205,11 +205,13 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
     if (h > maxCardHeight) maxCardHeight = h;
   }
 
-  if (width >= 4 && count > 0) {
+  if (width >= 4) {
     for (var section = 0; section < sectionStarts.length; section++) {
       final start = sectionStarts[section];
       final length = sectionLengths[section];
-      if (length <= 0 || start < 0 || start + length > count) continue;
+      // 长度为 0 的段不是错误：文件夹视图里「收起来的那一段」就是这样，
+      // 内容为 0 但标题栏仍要占一行。所以只跳过越界的段，不跳过空段。
+      if (length < 0 || start < 0 || start + length > count) continue;
       final header = headerHeights[section];
       if (header > 0) {
         headerSection.add(section);

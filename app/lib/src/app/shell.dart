@@ -20,9 +20,18 @@ const double kSelectionBarHeight = 40;
 const double kNoticeMaxWidth = 480;
 
 class Shell extends StatefulWidget {
-  const Shell({super.key, required this.lib, required this.thumbs});
+  const Shell({
+    super.key,
+    required this.lib,
+    required this.thumbs,
+    this.initialFile,
+  });
   final Library lib;
   final ThumbEngine thumbs;
+
+  /// 启动参数里要打开的文件（绝对路径）。由 `main` 从命令行拿到后传进来，
+  /// 为空表示普通启动。见 [_ShellState.openPath]。
+  final String? initialFile;
 
   /// 取证钩子：见 [_ShellState.initState]。
   static void Function()? debugOpenFirstVideo;
@@ -105,6 +114,14 @@ class _ShellState extends State<Shell> {
 
   /// 打开这次预览时列表有没有整理完。翻页不变，关掉重开才重算。
   bool _previewPartial = false;
+
+  /// 这次预览的条目是「从系统递进来的、索引里还没有的」那一个。
+  ///
+  /// 这种事只发生在「打开方式」这条路上：文件可能比索引先到（刚下载完、
+  /// 在还没扫过的盘上）。这种会话没有上下文列表，也不能因为「库里查不到」
+  /// 就被 [_onLibraryChanged] 关掉——索引落定后由 [_adoptIndexedPreview]
+  /// 换成正常会话。
+  bool _previewPinned = false;
 
   /// 预览已经盖住图库：把图库从绘制树里摘掉。
   ///
@@ -218,6 +235,22 @@ class _ShellState extends State<Shell> {
             'partial=${_previewPartial ? 1 : 0} busy=${TaskScheduler.instance.focusBusy}');
       };
     }
+    // 系统「打开方式 / 双击文件」进来：路径由 `main` 从命令行取到。
+    // 放到首帧之后，免得预览入场和首屏骨架抢同一段启动时间。
+    final initial = widget.initialFile;
+    if (initial != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(openPath(initial));
+      });
+    }
+    // 已经在运行时又来一次「打开方式」：原生 runner 拦下第二实例，把这个
+    // 路径通过托盘通道递过来（见 `windows/runner/flutter_window.cpp`）。
+    // 先取一次暂存的：第二实例可能在 Dart 挂上处理器之前就到了。
+    TrayBridge.onOpenPath = (path) => openPath(path);
+    unawaited(TrayBridge.takePendingPath().then((path) {
+      if (!mounted || path == null || path.isEmpty) return;
+      unawaited(openPath(path));
+    }));
     // 侧栏形态是个跨会话的偏好：折叠过一次的人通常想一直折叠。
     // v2：默认改成窄条（Pixtale 那种只剩图标的一条）。默认值变了就得换键，
     // 否则老存档里的 'expanded' 会把它顶回去，用户以为没改。
@@ -273,7 +306,16 @@ class _ShellState extends State<Shell> {
     final session = _preview.value;
     if (session != null && session.list.isNotEmpty) {
       final stillValid = widget.lib.items.any((i) => i.id == session.item.id);
-      if (!stillValid) _closePreview();
+      if (!stillValid) {
+        // 从系统「打开方式」进来的条目可能比索引先到：索引一落定就换成正常
+        // 会话，在那之前保持开着——不能因为「库里暂时还没有」就把用户刚
+        // 打开的文件关掉。
+        if (_previewPinned) {
+          _adoptIndexedPreview(session);
+        } else {
+          _closePreview();
+        }
+      }
     }
     _scheduleRepaint();
   }
@@ -307,6 +349,69 @@ class _ShellState extends State<Shell> {
     });
   }
 
+  /// 打开一个「从系统递进来的文件路径」。
+  ///
+  /// 走的就是卡片点击那条 [_openPreview]：预览层只有一套，这里只决定条目从
+  /// 哪来。索引里有这个文件就用索引条目（能左右翻页、元数据齐全）；索引里还
+  /// 没有（刚下载完 / 盘还没扫过）就用磁盘上的这一个现场拼一条，能看，只是
+  /// 没有上下文列表。
+  Future<void> openPath(String raw) async {
+    if (raw.isEmpty) return;
+    final normalized = raw.replaceAll('\\', '/');
+    MediaItem? item;
+    for (final candidate in widget.lib.items) {
+      final abs = candidate.absPath;
+      if (abs != null && abs.replaceAll('\\', '/') == normalized) {
+        item = candidate;
+        break;
+      }
+    }
+    final pinned = item == null;
+    if (item == null) {
+      final file = await localFileAt(raw);
+      if (file == null) return;
+      final slash = normalized.lastIndexOf('/');
+      item = MediaItem(
+        sourceId: Library.localSourceId,
+        rel: normalized,
+        name: file.name,
+        dir: slash > 0 ? normalized.substring(0, slash) : '',
+        kind: kindForName(file.name),
+        size: file.size,
+        modified: file.lastModified,
+        createdAt: file.lastModified,
+        // absPath 给视频 / PDF 直接交给解码器；file 给图片 / 文本按字节读。
+        // 两条都不经过索引服务，所以「还没入索引」也能看。
+        absPath: raw,
+        file: file,
+      );
+    }
+    if (!mounted) return;
+    _previewPinned = pinned;
+    _openPreview(item);
+  }
+
+  /// 索引落定后，把「还没入索引时打开的那一条」换成正常会话。
+  ///
+  /// 找不到就什么都不做：文件可能确实不在索引范围里（比如在系统目录），
+  /// 那时保持当前这张能看的状态就行，不该把用户刚打开的东西关掉。
+  void _adoptIndexedPreview(PreviewSession session) {
+    MediaItem? hit;
+    for (final candidate in widget.lib.items) {
+      if (candidate.id == session.item.id) {
+        hit = candidate;
+        break;
+      }
+    }
+    if (hit == null) return;
+    _previewPinned = false;
+    final list = widget.lib.filteredForSelection();
+    final index = widget.lib.indexOfInView(hit);
+    widget.lib.markViewed(hit);
+    if (index < 0) return;
+    _preview.value = PreviewSession(list: list, index: index);
+  }
+
   void _openPreviewSync(MediaItem item) {
     // 连按空格 / 连点两下：关掉之后 200ms 内不重开，让那一下安静作废。
     // 不这么做的话，开—关—开会在灯箱上闪一下，像卡了一下。
@@ -332,6 +437,7 @@ class _ShellState extends State<Shell> {
   void _closePreview() => traceCalc('pvClose', () {
     if (_preview.value == null) return;
     _closedAt = DateTime.now();
+    _previewPinned = false;
     _preview.value = null;
     if (traceEnabled) {
       traceLog('PVMEM stage=close rss=${rssMB().toStringAsFixed(1)}');

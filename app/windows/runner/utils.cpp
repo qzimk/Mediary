@@ -41,6 +41,37 @@ std::vector<std::string> GetCommandLineArguments() {
   return command_line_arguments;
 }
 
+std::wstring Utf16FromUtf8(const std::string& utf8_string) {
+  if (utf8_string.empty()) {
+    return std::wstring();
+  }
+  int target_length = ::MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, utf8_string.data(),
+      static_cast<int>(utf8_string.size()), nullptr, 0);
+  if (target_length <= 0) {
+    return std::wstring();
+  }
+  std::wstring utf16_string(static_cast<size_t>(target_length), L'\0');
+  int converted_length = ::MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, utf8_string.data(),
+      static_cast<int>(utf8_string.size()), utf16_string.data(),
+      target_length);
+  if (converted_length == 0) {
+    return std::wstring();
+  }
+  return utf16_string;
+}
+
+std::string FirstFileArgument(const std::vector<std::string>& args) {
+  for (const std::string& arg : args) {
+    if (arg.empty() || arg[0] == '-') {
+      continue;
+    }
+    return arg;
+  }
+  return std::string();
+}
+
 bool AutomationNoActivate() {
   // 只看「有没有这一个变量」，不看值：脚本里置 1/true 都算，取消设置才算用户路径。
   return ::GetEnvironmentVariableW(L"MEDIARY_NOACTIVATE", nullptr, 0) > 0;

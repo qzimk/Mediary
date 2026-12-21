@@ -307,7 +307,9 @@ class _GroupHeader extends StatelessWidget {
       required this.count,
       required this.icon,
       this.sub,
-      this.partial = false});
+      this.partial = false,
+      this.collapsed = false,
+      this.onToggle});
   final String label;
   final int count;
   final IconData icon;
@@ -316,12 +318,30 @@ class _GroupHeader extends StatelessWidget {
   /// 当前只是已展开的一部分时，计数带「+」，避免把 119 误读成全部。
   final bool partial;
 
+  /// 这一段是否是收起的。
+  final bool collapsed;
+
+  /// 点标题栏折叠 / 展开。为空表示这一段不支持折叠（日期、类型分组等）。
+  final VoidCallback? onToggle;
+
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    final row = Padding(
       padding: const EdgeInsets.fromLTRB(2, 20, 2, 10),
       child: Row(
         children: [
+          // 折叠箭头放在最前：它是「这一行能点」的唯一提示，藏在名字后面
+          // 就等于没有。收起时朝右、展开时朝下，和树控件一个方向。
+          if (onToggle != null) ...[
+            AnimatedRotation(
+              turns: collapsed ? -0.25 : 0,
+              duration: Motion.layout,
+              curve: Motion.standard,
+              child: Icon(Icons.keyboard_arrow_down_rounded,
+                  size: 16, color: Pal.text3),
+            ),
+            const SizedBox(width: 2),
+          ],
           Icon(icon, size: 14, color: Pal.accent),
           const SizedBox(width: 7),
           // 分组名可以是整条文件夹路径，不设上限就会把右侧的计数和横线
@@ -355,6 +375,15 @@ class _GroupHeader extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(child: Container(height: 1, color: Pal.line)),
         ],
+      ),
+    );
+    if (onToggle == null) return row;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onToggle,
+        child: row,
       ),
     );
   }

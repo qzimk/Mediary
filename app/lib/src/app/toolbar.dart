@@ -286,6 +286,7 @@ class Toolbar extends StatelessWidget {
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.timeline, active: lib.view == LibraryView.timeline), active: lib.view == LibraryView.timeline, onTap: () => lib.setView(LibraryView.timeline), tooltip: '时间轴'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.folder, active: lib.view == LibraryView.folder), active: lib.view == LibraryView.folder, onTap: () => lib.setView(LibraryView.folder), tooltip: '文件夹'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.list, active: lib.view == LibraryView.list), active: lib.view == LibraryView.list, onTap: () => lib.setView(LibraryView.list), tooltip: '列表'),
+                _ViewButton(icon: _ViewGlyph(ViewGlyph.table, active: lib.view == LibraryView.table), active: lib.view == LibraryView.table, onTap: () => lib.setView(LibraryView.table), tooltip: '表格 · 可就地改元数据'),
               ],
             ),
           ),
@@ -432,7 +433,7 @@ class _ViewButtonState extends State<_ViewButton> {
   }
 }
 
-/// 视图图标的几何种类。六个图标全部手绘，不再混用 Material 图标。
+/// 视图图标的几何种类。七个图标全部手绘，不再混用 Material 图标。
 class ViewGlyph {
   const ViewGlyph._();
   static const waterfallCol = 0;
@@ -441,6 +442,7 @@ class ViewGlyph {
   static const timeline = 3;
   static const folder = 4;
   static const list = 5;
+  static const table = 6;
 }
 
 /// 视图图标：六个形态用同一套几何规格手绘。
@@ -564,6 +566,15 @@ class _ViewGlyph extends StatelessWidget {
           ),
         );
 
+      // 表格：描边的方格 + 表头横线 + 分栏竖线。
+      //
+      // 之前是「一块通栏表头 + 两行实心小方块」，13px 下跟时间轴（同样是
+      // 通栏表头 + 两排格子）几乎一模一样，两个图标并排只能靠数方块猜。
+      // 改成描边：别的图标都是实心块，只有这个用细线画格子，质地不同，
+      // 扫一眼就能分开。
+      case ViewGlyph.table:
+        return canvas(child: CustomPaint(painter: _TableGlyphPainter(c)));
+
       // 列表：三行「小图标 + 文本条」。
       default:
         return canvas(
@@ -624,4 +635,41 @@ class _BackArrow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 表格图标：15×15 的描边格子。
+///
+/// 描边 + 分隔线，而不是实心块：同一个工具栏里其余图标都是「实心块拼形状」，
+/// 只有表格用细线画格子，13px 下也能一眼分开（时间轴也是通栏表头加两排格子，
+/// 用实心画法必然撞车）。
+class _TableGlyphPainter extends CustomPainter {
+  const _TableGlyphPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Rect.fromLTWH(0.6, 0.6, size.width - 1.2, size.height - 1.2);
+    final frame = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(box, const Radius.circular(1.8)), frame);
+
+    final line = Paint()
+      ..color = color
+      ..strokeWidth = 1.0;
+    final headerY = box.top + box.height * 0.34;
+    canvas.drawLine(Offset(box.left, headerY), Offset(box.right, headerY), line);
+    for (final f in const [0.34, 0.67]) {
+      canvas.drawLine(Offset(box.left + box.width * f, headerY),
+          Offset(box.left + box.width * f, box.bottom), line);
+    }
+    canvas.drawLine(Offset(box.left + box.width * 0.34, box.top),
+        Offset(box.left + box.width * 0.34, headerY), line);
+  }
+
+  @override
+  bool shouldRepaint(_TableGlyphPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

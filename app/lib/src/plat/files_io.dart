@@ -128,6 +128,51 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write(
   }
 }
 
+/// 启动参数里那个「要打开的文件」。
+///
+/// 资源管理器「打开方式 / 双击」传进来的只有一个路径，形状不固定：可能带引号、
+/// 可能是相对路径、也可能 8.3 短名。这里只做一件事：挑出第一个**真实存在的
+/// 文件**并转成绝对路径；其余参数（`--xxx` 开关、空串）一律跳过。挑不出来就
+/// 返回 null，走普通启动。
+String? startupFileFromArgs(List<String> args) {
+  for (final raw in args) {
+    var path = raw.trim();
+    if (path.length >= 2 && path.startsWith('"') && path.endsWith('"')) {
+      path = path.substring(1, path.length - 1);
+    }
+    if (path.isEmpty || path.startsWith('-')) continue;
+    try {
+      if (!File(path).existsSync()) continue;
+      return File(path).absolute.path;
+    } catch (_) {
+      continue;
+    }
+  }
+  return null;
+}
+
+/// 把一个磁盘路径包成 [PickedFile]，让预览能直接读字节。
+///
+/// 用途只有一个：从系统「打开方式」进来、但这个文件还没进索引（刚下载完 /
+/// 在没扫过的盘上）。预览的字节读取本来就有两条来源，`file` 是其中不依赖
+/// 索引服务的那条；视频 / PDF 走 `absPath` 直接交给解码器，也不需要索引。
+Future<PickedFile?> localFileAt(String path) async {
+  try {
+    final f = File(path);
+    final stat = await f.stat();
+    if (stat.type != FileSystemEntityType.file) return null;
+    return _IoPickedFile(
+      f,
+      name: _baseName(path),
+      relativePath: path.replaceAll('\\', '/'),
+      size: stat.size,
+      lastModified: stat.modified,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 String? objectUrlFor(Uint8List bytes, String mime) => null;
 
 void revokeObjectUrl(String url) {}

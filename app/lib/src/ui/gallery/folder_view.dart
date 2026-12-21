@@ -6,7 +6,11 @@ part of '../gallery.dart';
 /// ------------------------------------------------------------
 /// folder: group by directory
 /// ------------------------------------------------------------
-class FolderView extends StatelessWidget {
+///
+/// 每个文件夹是一段，标题栏可以点开 / 收起（Windows 资源管理器的「手风琴」
+/// 那套手感）。收起的段把 items 清空后交给网格：布局里它只占一行标题的高度，
+/// 但标题必须留着——不然收起来就再也没有能点开的东西。
+class FolderView extends StatefulWidget {
   const FolderView({
     super.key,
     required this.lib,
@@ -15,6 +19,13 @@ class FolderView extends StatelessWidget {
     required this.onOpen,
     this.controller,
   });
+
+  /// 取证通道：按序号折叠 / 展开第 n 个文件夹。
+  ///
+  /// 「点标题收起」是鼠标事件，注入坐标会随侧栏宽度与 DPI 漂移；这条通道
+  /// 让回归脚本能直接验证「收起之后内容真的不在了、标题还在」。
+  static void Function(int index)? debugToggleIndex;
+
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -22,15 +33,85 @@ class FolderView extends StatelessWidget {
   final ScrollController? controller;
 
   @override
+  State<FolderView> createState() => _FolderViewState();
+}
+
+class _FolderViewState extends State<FolderView> {
+  final Set<String> _collapsed = <String>{};
+
+  List<GallerySection>? _sections;
+  List<MediaItem> _flattened = const [];
+  List<MediaItem>? _source;
+  int _stateRev = 0;
+  int _builtRev = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    FolderView.debugToggleIndex = _debugToggleIndex;
+  }
+
+  @override
+  void dispose() {
+    FolderView.debugToggleIndex = null;
+    super.dispose();
+  }
+
+  void _debugToggleIndex(int index) {
+    final sections = _sections;
+    if (sections == null || index < 0 || index >= sections.length) return;
+    _toggle(sections[index].label);
+  }
+
+  void _toggle(String label) {
+    setState(() {
+      if (!_collapsed.remove(label)) _collapsed.add(label);
+      _stateRev++;
+    });
+  }
+
+  /// 按目录分组。排序口径与之前后台分组（galleryGroupingFolder）一致：
+  /// 目录名升序，组内保持传入顺序——换实现不能让用户看到的顺序变一次。
+  void _plan() {
+    if (identical(_source, widget.items) && _builtRev == _stateRev) return;
+    final map = <String, List<MediaItem>>{};
+    for (final item in widget.items) {
+      final key = item.dir.isEmpty ? '根目录' : item.dir;
+      (map[key] ??= <MediaItem>[]).add(item);
+    }
+    final keys = map.keys.toList()..sort((a, b) => a.compareTo(b));
+    final sections = <GallerySection>[];
+    final flat = <MediaItem>[];
+    for (final k in keys) {
+      final group = map[k]!;
+      final collapsed = _collapsed.contains(k);
+      sections.add(GallerySection(
+        'folder',
+        k,
+        collapsed ? const <MediaItem>[] : group,
+        collapsed: collapsed,
+        total: group.length,
+      ));
+      if (!collapsed) flat.addAll(group);
+    }
+    _sections = sections;
+    _flattened = flat;
+    _source = widget.items;
+    _builtRev = _stateRev;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    _plan();
     return VirtualGrid(
-      lib: lib,
-      thumbs: thumbs,
-      grouping: galleryGroupingFolder,
-      items: items,
-      onOpen: onOpen,
+      lib: widget.lib,
+      thumbs: widget.thumbs,
+      sections: _sections,
+      items: _flattened,
+      onOpen: widget.onOpen,
       mode: GridMode.rows,
-      controller: controller,
+      controller: widget.controller,
+      onToggleSection: _toggle,
     );
   }
 }
@@ -77,14 +158,14 @@ class EmptyLibrary extends StatelessWidget {
                   size: 38, color: Pal.accent.withValues(alpha: 0.85)),
             ),
             const SizedBox(height: 22),
-            Text(noFiles ? '把任意文件夹变成你的媒体库' : '这里还没有内容', style: Tx.h1),
+            Text(noFiles ? '还没有接入任何驱动器' : '这里还没有内容', style: Tx.h1),
             const SizedBox(height: 10),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 430),
               child: Text(
                 noFiles
-                    ? '选一个目录，Mediary 会索引其中的图片、视频、音频、文档、代码与网页，直接以相册的方式铺开。原始文件不动、不复制，随时可以退出。'
-                    : '当前「${lib.pageTitle}」下没有可展示的文件。可以换个分类、清空筛选，或者为媒体库添加更多目录。',
+                    ? '接入一个本地盘、网络位置或远程存储桶，Mediary 会索引其中的图片、视频、音频、文档、代码与网页，直接以相册的方式铺开。原始文件不动、不复制，随时可以断开。'
+                    : '当前「${lib.pageTitle}」下没有可展示的文件。可以换个分类、清空筛选，或者接入更多驱动器。',
                 textAlign: TextAlign.center,
                 style: Tx.dim.copyWith(height: 1.9, color: Pal.text3),
               ),
@@ -106,7 +187,7 @@ class EmptyLibrary extends StatelessWidget {
               children: [
                 _PrimaryButton(
                   icon: Icons.folder_open,
-                  label: '添加文件夹',
+                  label: '添加驱动器',
                   onTap: lib.scanning ? null : () => lib.importFolder(),
                 ),
                 _GhostButton(

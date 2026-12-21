@@ -19,6 +19,7 @@ import 'src/theme.dart';
 import 'src/thumbs.dart';
 import 'src/plat/dom.dart';
 import 'src/plat/crash.dart';
+import 'src/plat/files.dart';
 import 'src/plat/shot.dart';
 import 'src/plat/trace.dart';
 import 'src/plat/tray.dart';
@@ -41,7 +42,7 @@ part 'src/app/status_bar.dart';
 /// 应用根组件每 2 秒被重建多少次。
 var _rootBuilds = 0;
 
-void main() {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   // 崩溃/内存取证先装：后面任何一步炸了都要留下线索。
   installCrashHandlers();
@@ -192,7 +193,12 @@ void main() {
   // 布局之前就排队解码了，若那时还没有 grid 的值，整屏会按 480 生成一遍，
   // 白解一遍再被后面的真实宽度换掉。这里只做估算（宁可偏大，不能偏小），
   // 卡片真正布局之后会用它自己的实际宽度覆盖（见 `_MediaryAppState.initState`）。
-  runApp(const ShotServer(child: FrameProbe(child: MediaryApp())));
+  // 从系统「打开方式 / 双击文件」进来时，路径由原生 runner 作为入口参数递进来。
+  // 有它就开机直接落到那个文件的预览（见 `_ShellState.openPath`），没有就是
+  // 普通启动。浏览器端这条永远是 null。
+  final startupFile = startupFileFromArgs(args);
+  runApp(ShotServer(
+      child: FrameProbe(child: MediaryApp(initialFile: startupFile))));
   // 音频内核预热：首帧之后再建（见 `prewarmAudioEngine` 的注释）。早于首帧会
   // 和首屏抢时间，晚到用户点开音频就等于没做——1.5 秒是「骨架已经铺上、用户
   // 还没开始操作」的那段窗口。
@@ -229,7 +235,11 @@ String _pt(PointerEvent e) =>
     '${e.position.dx.toStringAsFixed(0)},${e.position.dy.toStringAsFixed(0)}';
 
 class MediaryApp extends StatefulWidget {
-  const MediaryApp({super.key});
+  const MediaryApp({super.key, this.initialFile});
+
+  /// 启动参数里要打开的文件（绝对路径）。为空表示普通启动。
+  final String? initialFile;
+
   @override
   State<MediaryApp> createState() => _MediaryAppState();
 }
@@ -383,6 +393,18 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           for (final candidate in LibraryView.values) {
             if (candidate.name == v) lib.setView(candidate);
           }
+        } else if (line.startsWith('tedit=')) {
+          // 表格视图的「双击进编辑」是鼠标事件，注入双击的坐标会随 DPI、
+          // 侧栏宽度漂移（PostMessage 已经证明不可靠）。这条通道直接把
+          // 第一个可改的单元格切进编辑态，只用来取证，不改产品行为。
+          TableView.debugBeginEdit?.call(line.substring(6).trim());
+        } else if (line.startsWith('tsort=')) {
+          // 表格视图：按列排序一次（等价于点一下表头）。
+          TableView.debugSort?.call(line.substring(6).trim());
+        } else if (line.startsWith('fold=')) {
+          // 文件夹视图：按序号折叠 / 展开第 n 段（点标题是鼠标事件，同理）。
+          FolderView.debugToggleIndex
+              ?.call(int.tryParse(line.substring(5).trim()) ?? 0);
         } else if (line.startsWith('tl=')) {
           // 时间轴的「点开年月选择器 / 切到单日」没法用鼠标注入复现，
           // 走一条只在这个调试通道里存在的命令。
@@ -542,7 +564,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         behavior: HitTestBehavior.translucent,
         onPointerDown: (_) => TaskScheduler.instance.noteInteraction(),
         onPointerSignal: (_) => TaskScheduler.instance.noteInteraction(),
-        child: Shell(lib: lib, thumbs: thumbs),
+        child: Shell(
+            lib: lib, thumbs: thumbs, initialFile: widget.initialFile),
       );
 }
 

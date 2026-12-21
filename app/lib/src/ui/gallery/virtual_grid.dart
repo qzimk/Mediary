@@ -29,6 +29,7 @@ class VirtualGrid extends StatefulWidget {
     required this.onOpen,
     this.mode = GridMode.rows,
     this.controller,
+    this.onToggleSection,
   });
 
   final Library lib;
@@ -39,6 +40,9 @@ class VirtualGrid extends StatefulWidget {
   final void Function(MediaItem) onOpen;
   final GridMode mode;
   final ScrollController? controller;
+
+  /// 点标题栏折叠 / 展开这一段。为空表示这个视图不支持折叠。
+  final void Function(String label)? onToggleSection;
 
   @override
   State<VirtualGrid> createState() => _VirtualGridState();
@@ -374,7 +378,9 @@ class _VirtualGridState extends State<VirtualGrid> {
       final section = providedSections[s];
       starts[s] = cursor;
       lengths[s] = section.items.length;
-      headers[s] = section.type == 'none' || section.items.isEmpty
+      // 空段只在「没有分组」时不给标题。折叠起来的段也是空段，但它的标题
+      // 必须留着——那正是用户用来展开它的那一行。
+      headers[s] = section.type == 'none'
           ? 0
           : section.type == 'day'
               ? _dayHeaderH
@@ -894,8 +900,12 @@ class _VirtualGridState extends State<VirtualGrid> {
     }
     return _GroupHeader(
       label: section.label,
-      count: section.items.length,
+      count: section.count,
       partial: false,
+      collapsed: section.collapsed,
+      onToggle: widget.onToggleSection == null || section.type != 'folder'
+          ? null
+          : () => widget.onToggleSection!(section.label),
       icon: section.type == 'folder'
           ? Icons.folder_rounded
           : section.type == 'group'
@@ -903,13 +913,15 @@ class _VirtualGridState extends State<VirtualGrid> {
               : section.type == 'center'
                   ? _centerIcon(section.label)
                   : Icons.calendar_month_rounded,
-      sub: section.type == 'month'
-          ? '按月份浏览'
-          : section.type == 'group'
-              ? _groupHint(section.label)
-              : section.type == 'center'
-                  ? _centerHint(section.label)
-                  : _folderSub(section),
+      sub: section.collapsed
+          ? '已收起'
+          : section.type == 'month'
+              ? '按月份浏览'
+              : section.type == 'group'
+                  ? _groupHint(section.label)
+                  : section.type == 'center'
+                      ? _centerHint(section.label)
+                      : _folderSub(section),
     );
   }
 

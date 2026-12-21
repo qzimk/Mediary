@@ -189,6 +189,33 @@ function Import-Tolerated {
   Write-Host ("[TOLERATED] {0} 次驱动族崩溃被宽容（不是 PASS），已记入 _gate_audit.log：" -f $rows.Count) -ForegroundColor Yellow
   foreach ($r in $rows) { Write-Host ("  - {0}" -f $r) -ForegroundColor Yellow }
 }
+
+# 回归侧的「偶发」明细（run_all.ps1 写在 flaky.json 里）。
+#
+# 用户裁定（2026-12-21）：单测与回归断言首次失败后立即重试，最多 3 次；任一次
+# 通过就记「偶发」，必须在报告顶部单独成段，不许混在绿项里。性能预算（F3/F3b/
+# F4/F6、RSS 与漂移）与压测场景**不套**这一档——它们红了就是红。
+# 这里只认归档目录名是时间戳（run_all 的写法）的那份，stress-* 一律不读。
+$script:flakyRows = @()
+function Import-Flaky {
+  $reportsRoot = Join-Path $PSScriptRoot 'reports'
+  if (-not (Test-Path -LiteralPath $reportsRoot)) { return }
+  $dir = @(Get-ChildItem -LiteralPath $reportsRoot -Directory -Filter '2*' -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'result.json') } |
+    Sort-Object Name -Descending) | Select-Object -First 1
+  if (-not $dir) { return }
+  $f = Join-Path $dir.FullName 'flaky.json'
+  if (-not (Test-Path -LiteralPath $f)) { return }
+  $o = $null
+  try { $o = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return }
+  $rows = @($o.rows | Where-Object { $_ })
+  if ($rows.Count -eq 0) { return }
+  $script:flakyRows = $rows
+  Write-Host ("[偶发] {0} 项（首次失败、重试后通过；单列，不是 PASS）：" -f $rows.Count) -ForegroundColor Yellow
+  foreach ($r in $rows) {
+    Write-Host ("  - {0}（重试 {1} 次，连续 {2} 轮）：首次 {3}" -f $r.name, $r.retries, $r.streak, $r.first) -ForegroundColor Yellow
+  }
+}
 function Add-GateStep([string]$Name, [int]$Code) {
   [void]$gateLog.Add([pscustomobject]@{ name = $Name; code = $Code })
 }
@@ -205,6 +232,24 @@ function Write-GateReport([string]$Verdict, [string]$Note2) {
   [void]$sb.AppendLine(("- 档位：{0}" -f $(if ($full) { '全量（重建 + 全部回归 + 压测 full）' } else { '提交档（回归 C8* + 压测 gate）' })))
   foreach ($s in $gateLog) {
     [void]$sb.AppendLine(("- {0}：exit {1}" -f $s.name, $s.code))
+  }
+  [void]$sb.AppendLine('')
+  [void]$sb.AppendLine('## 偶发（单列，不是 PASS，也不是 FAIL）')
+  [void]$sb.AppendLine('')
+  if ($script:flakyRows.Count -eq 0) {
+    [void]$sb.AppendLine('- 本轮没有偶发项。')
+  }
+  else {
+    [void]$sb.AppendLine(("- 共 **{0}** 项：单测或回归断言首次失败、重试后通过（最多 3 次）。性能预算与压测场景不套这一档。" -f $script:flakyRows.Count))
+    foreach ($r in $script:flakyRows) {
+      [void]$sb.AppendLine(("  - `{0}`：重试 **{1}** 次后通过；连续 **{2}** 轮命中；首次失败原因：{3}" -f $r.name, $r.retries, $r.streak, $r.first))
+    }
+    $repeat = @($script:flakyRows | Where-Object { $_.streak -ge 2 })
+    if ($repeat.Count -gt 0) {
+      [void]$sb.AppendLine('')
+      [void]$sb.AppendLine(("- **连续多轮命中**：{0}。同一个用例连着几轮都在抖，别再当噪声看。" -f `
+          (($repeat | ForEach-Object { "{0}（连续 {1} 轮）" -f $_.name, $_.streak }) -join '；')))
+    }
   }
   if ($Note) {
     [void]$sb.AppendLine('')
@@ -243,6 +288,8 @@ Write-Host "`n--- 回归：run_all.ps1 $($regArgs -join ' ') ---" -ForegroundCol
 & $psExe @psArgs @regArgs
 $regCode = $LASTEXITCODE
 Add-GateStep '行为回归' $regCode
+# 不管回归红绿，都先把「偶发」搬进来：红的时候也要能看见"红的是哪条、有没有偶发项"。
+Import-Flaky
 if ($regCode -ne 0) {
   Write-Host "看最新报告：$PSScriptRoot\reports\ 里时间最新的那份 report.md" -ForegroundColor Yellow
   Exit-Gate 1 'FAIL' "行为回归 FAIL（exit $regCode）。看 test\reports\ 下时间最新的 report.md。"

@@ -65,6 +65,18 @@ bool FlutterWindow::OnCreate() {
           result->Success();
           return;
         }
+        if (method == "takePendingPath") {
+          // Dart 来取「它还没挂上处理器时收到的路径」。取完即清，只交付一次。
+          dart_ready_ = true;
+          std::string path = pending_open_path_;
+          pending_open_path_.clear();
+          if (path.empty()) {
+            result->Success();
+          } else {
+            result->Success(flutter::EncodableValue(path));
+          }
+          return;
+        }
         if (method == "hide") {
           LogExit("tray-hide-method");
           ShowWindow(GetHandle(), SW_HIDE);
@@ -108,6 +120,24 @@ void FlutterWindow::OnDestroy() {
     flutter_controller_ = nullptr;
   }
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::ForwardOpenPath(const std::wstring& path) {
+  if (path.empty()) {
+    return;
+  }
+  const std::string utf8 = Utf8FromUtf16(path.c_str());
+  if (utf8.empty()) {
+    return;
+  }
+  // Dart 那边「能收」的证据只有一次 `takePendingPath`（它在挂好方法处理器之后
+  // 才发这条）。在那之前到的路径必须先存着，否则这次「打开方式」就丢了。
+  if (tray_channel_ != nullptr && dart_ready_) {
+    tray_channel_->InvokeMethod(
+        "openPath", std::make_unique<flutter::EncodableValue>(utf8));
+    return;
+  }
+  pending_open_path_ = utf8;
 }
 
 void FlutterWindow::CreateTrayIcon() {
@@ -262,6 +292,26 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       LogExit("wm-endsession");
       SetQuitOnClose(true);
       break;
+    case WM_COPYDATA: {
+      // 第二实例带着文件来了（见 main.cpp）。路径只在这条消息处理期间有效，
+      // 必须当场拷走。
+      auto* data = reinterpret_cast<COPYDATASTRUCT*>(lparam);
+      if (data == nullptr || data->dwData != kOpenPathCopyData ||
+          data->lpData == nullptr || data->cbData < sizeof(wchar_t)) {
+        return 0;
+      }
+      std::wstring path(static_cast<const wchar_t*>(data->lpData),
+                        data->cbData / sizeof(wchar_t));
+      while (!path.empty() && path.back() == L'\0') {
+        path.pop_back();
+      }
+      ForwardOpenPath(path);
+      // 用户是在资源管理器里双击的，期待看到窗口；自动化姿态下不抢前台。
+      if (!AutomationNoActivate()) {
+        BringToFront();
+      }
+      return TRUE;
+    }
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

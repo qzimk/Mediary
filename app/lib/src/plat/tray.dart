@@ -6,8 +6,10 @@ import 'package:flutter/services.dart';
 /// 关窗 ≠ 退出：Windows runner 把 `WM_CLOSE` 拦下来改成隐藏窗口，真正退出
 /// 只有托盘的「退出」。这个通道就是两侧唯一的约定：
 ///
-/// - Dart → 原生：`setPaused`（让托盘菜单里的文案跟着变）、`hide`、`quit`；
-/// - 原生 → Dart：`pauseIndex` / `resumeIndex`（用户点了托盘菜单）、`show`。
+/// - Dart → 原生：`setPaused`（让托盘菜单里的文案跟着变）、`hide`、`quit`、
+///   `takePendingPath`；
+/// - 原生 → Dart：`pauseIndex` / `resumeIndex`（用户点了托盘菜单）、`show`、
+///   `openPath`（第二次「打开方式」：已有实例还活着，路径由原生转交）。
 ///
 /// 通道不存在时（web、跑测试、旧 runner）所有调用都安静地失败——托盘是
 /// 常驻的一层，不能因为它让主流程抛异常。
@@ -18,6 +20,9 @@ class TrayBridge {
 
   /// 用户从托盘菜单点了「暂停索引 / 恢复索引」。
   static Future<void> Function(bool paused)? onPauseChanged;
+
+  /// 系统又要求打开一个文件（第二实例被原生拦下后转交过来）。
+  static Future<void> Function(String path)? onOpenPath;
 
   static bool _attached = false;
 
@@ -32,11 +37,26 @@ class TrayBridge {
         case 'resumeIndex':
           await onPauseChanged?.call(false);
           return true;
+        case 'openPath':
+          final path = call.arguments;
+          if (path is String) await onOpenPath?.call(path);
+          return true;
         case 'show':
           return true;
       }
       return null;
     });
+  }
+
+  /// 取「Dart 还没挂上处理器时就被原生收下的那个路径」。
+  ///
+  /// 第二实例可能在启动的同一拍到达：原生只好先存着，等这里来取。取完即清。
+  static Future<String?> takePendingPath() async {
+    try {
+      return await _channel.invokeMethod<String>('takePendingPath');
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 把「索引是不是暂停着」同步给托盘菜单，菜单里的那一项据此改文案。

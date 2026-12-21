@@ -1438,19 +1438,23 @@ function Invoke-S5Navigation {
     @('favorites', 'page=favorites'),
     @('recent', 'page=recent')
   )
+  # 六个老视图 + 表格。表格是 0.1.0.2 新增的第七种排法，走的是同一套虚拟滚动
+  # 与「结构变了整片重建」的路径，必须和另外六种一样被切一次——只加覆盖，
+  # 阈值不动。
+  $views = @('masonry', 'waterfall', 'grid', 'timeline', 'list', 'folder', 'table')
   $rounds = [Math]::Max(1, [int]$cfg.ViewRounds)
   for ($r = 0; $r -lt $rounds; $r++) {
     foreach ($p in $pages) {
       if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
       Invoke-Step 'S5' ("page-" + $p[0]) $p[1] 700
     }
-    foreach ($v in @('masonry', 'waterfall', 'grid', 'timeline', 'list', 'folder')) {
+    foreach ($v in $views) {
       if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
       Invoke-Step 'S5' ("view-" + $v) ("view={0}" -f $v) 700
     }
   }
   Send-Cmd 'page=all' 400
-  Set-Extra $name 'steps' ([int]$pages.Count + 6)
+  Set-Extra $name 'steps' ([int]$pages.Count + $views.Count)
   End-Scenario $name $start
 }
 

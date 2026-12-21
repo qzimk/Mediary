@@ -34,8 +34,16 @@ class _ListView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final density = lib.density.clamp(0, 2);
-    final rowH = const [44.0, 56.0, 64.0][density];
-    final thumb = rowH - 14;
+    // 行高与上下内边距按密度档一起给，不能只给行高。
+    //
+    // 紧凑档原来是 44，上下各留 7 → 里面只剩 30；这一行要装的是「名字 15 +
+    // 间隙 2 + 路径 12.5」= 29.5，几乎顶满。选中时那个 1px 高亮框就贴着路径
+    // 文字的下缘，看着像没留白。这不是边线画错位置，是这一行真的装不下两行字
+    // 再加呼吸空间。所以紧凑档行高抬到 48、上下留 4（净高 40），标准 / 宽松
+    // 档也跟着各自收紧一点（7 / 9），三档的留白是递增的，节奏没变。
+    final rowH = const [48.0, 56.0, 64.0][density];
+    final padV = const [4.0, 7.0, 9.0][density];
+    final thumb = rowH - padV * 2 - 2;
     // 全量数据 + 固定行高：定位任意下标都是一次乘法，不累计前 N 行，
     // 也不因文档/媒体混排改变 maxScrollExtent。只构建视口附近的行。
     return ValueListenableBuilder<int>(
@@ -63,8 +71,7 @@ class _ListView extends StatelessWidget {
                 child: Container(
                   height: rowH,
                   margin: const EdgeInsets.only(bottom: 2),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: padV),
                   decoration: BoxDecoration(
                     color: selected
                         ? Pal.accentSoft
@@ -77,6 +84,18 @@ class _ListView extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
+                      // 多选勾选框固定在最左。列表视图的排序、定位都靠左边这一
+                      // 列对齐，勾选框如果跟缩略图叠在一起（网格卡的做法），
+                      // 一屏几十行就会读成「一列图标」而不是「一列可勾选的项」。
+                      // 常态给一圈淡框，悬停变亮——不是只在选中后才出现，否则
+                      // 用户要先知道它能点才点得到。
+                      _RowCheck(
+                        selected: selected,
+                        hot: hover || selected,
+                        onTap: () => lib.select(item,
+                            list: items, toggle: true),
+                      ),
+                      const SizedBox(width: 10),
                       if (doc)
                         _PaperPreview(width: thumb * 0.78, height: thumb)
                       else
@@ -104,6 +123,9 @@ class _ListView extends StatelessWidget {
                                 style: Tx.body2.copyWith(
                                     color: Pal.text,
                                     fontSize: doc ? 13 : 12.5,
+                                    // 行高写死 1.2：默认的 1.5 会把这一行的
+                                    // 两段文字撑到 36 高，任何密度档都装不下。
+                                    height: 1.2,
                                     fontWeight: doc
                                         ? FontWeight.w600
                                         : FontWeight.w400)),
@@ -111,7 +133,7 @@ class _ListView extends StatelessWidget {
                             Text(item.dir.isEmpty ? '根目录' : item.dir,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Tx.faint),
+                                style: Tx.faint.copyWith(height: 1.25)),
                           ],
                         ),
                       ),
@@ -139,6 +161,64 @@ class _ListView extends StatelessWidget {
             },
           );
         },
+      ),
+    );
+  }
+}
+
+/// 列表行最左边的多选勾选框。
+///
+/// 常态是「一圈淡框」，悬停或已选中才亮起来：这一列每行都有，全亮会让
+/// 一屏几十行变成一排小方框；全暗又没人知道这里能点。做法与网格卡的
+/// 勾选圈一致（同一个手势语义 [Library.select]），只是形状换成方框——
+/// 圆点在这里会被读成单选的单选钮。
+class _RowCheck extends StatelessWidget {
+  const _RowCheck({
+    required this.selected,
+    required this.hot,
+    required this.onTap,
+  });
+
+  final bool selected;
+
+  /// 悬停或已选中：框要「看得见」。
+  final bool hot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        // 只吞掉自己这一下：行本身也有 onTap（选中 / 双击打开），
+        // 内层手势优先，点框不会顺带把行当成被点击。
+        onTap: onTap,
+        child: SizedBox(
+          width: 20,
+          height: 20,
+          child: Center(
+            child: AnimatedContainer(
+              duration: Motion.tap,
+              curve: Motion.standard,
+              width: 16,
+              height: 16,
+              decoration: BoxDecoration(
+                color: selected ? Pal.accent : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.chip),
+                border: Border.all(
+                  color: selected
+                      ? Pal.accent
+                      : (hot ? const Color(0x8CFFFFFF) : const Color(0x3DFFFFFF)),
+                  width: Strokes.hairline,
+                ),
+              ),
+              child: selected
+                  ? const Icon(Icons.check_rounded,
+                      size: 11, color: Color(0xFF1A1206))
+                  : null,
+            ),
+          ),
+        ),
       ),
     );
   }

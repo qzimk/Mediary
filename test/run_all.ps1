@@ -52,6 +52,8 @@ $script:results = [System.Collections.Generic.List[object]]::new()
 $script:marks = [System.Collections.Generic.List[object]]::new()
 $script:restarts = [System.Collections.Generic.List[object]]::new()
 $script:frameDetail = @()
+# 本轮所有「偶发」项：只出现在报告顶部的独立段落里，不进 PASS 计数。
+$script:flaky = [System.Collections.Generic.List[object]]::new()
 $script:appPid = 0
 $script:appProc = $null
 $script:shotSeq = 0
@@ -77,8 +79,99 @@ function Add-Result {
       detail  = $Detail
       retries = $Retries
     })
-  $color = switch ($Status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } 'FLAKY' { 'Yellow' } default { 'DarkGray' } }
+  $color = switch ($Status) { 'PASS' { 'Green' } 'FAIL' { 'Red' } '偶发' { 'Yellow' } 'SKIP' { 'DarkGray' } default { 'DarkGray' } }
   Write-Host ("[{0,-6}] {1,-34} {2}" -f $Status, $Name, $Detail) -ForegroundColor $color
+}
+
+# ---------------------------------------------------------------- 偶发（FLAKY）档
+#
+# 用户裁定（2026-12-21）：单测与回归断言**首次失败后立即重试，最多 3 次**；任一次
+# 通过就记「偶发」，并在报告顶部单独成段，写明用例名、重试次数、首次失败原因。
+#
+# 不套这一档的东西（照旧判红，一处不放宽）：
+#   · 性能预算：F3 / F3b / F4 / F6、RSS 与内存漂移、压测的每一个场景；
+#   · 崩溃与冻结：R1-原生崩溃、L2-无重启、X-异常@场景、画面冻结；
+#   · 对同一条日志做的确定性判定（L1/L3/L4/L4b/P1/P2/F1-无未捕获异常）——
+#     重试只会读出同一个结果，给它挂「偶发」等于自欺；
+#   · analyze / build（编译与产物，出错就是出错）。
+# 阈值与断言内容一律不动：这层只决定「第一次红了要不要再看两次」。
+$flakyHistory = Join-Path $PSScriptRoot 'reports\flaky-history.jsonl'
+
+function Get-FlakyStreak {
+  param([string]$Case)
+  # 连续第几轮命中同一个偶发用例：从历史往回数，断一轮就停（含本轮）。
+  $streak = 1
+  if (-not (Test-Path -LiteralPath $flakyHistory)) { return $streak }
+  $rows = @(Get-Content -LiteralPath $flakyHistory -Encoding UTF8 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Trim().Length -gt 0 })
+  for ($i = $rows.Count - 1; $i -ge 0; $i--) {
+    try { $o = $rows[$i] | ConvertFrom-Json } catch { break }
+    if (@($o.items) -contains $Case) { $streak++ } else { break }
+  }
+  return $streak
+}
+
+function Add-FlakyRecord {
+  param([string]$Case, [int]$Retries, [string]$FirstReason)
+  $streak = Get-FlakyStreak -Case $Case
+  $script:flaky.Add([pscustomobject]@{
+      name    = $Case
+      retries = $Retries
+      first   = $FirstReason
+      streak  = $streak
+    })
+  Write-Host ("[偶发] {0}：首次失败（{1}），重试 {2} 次后通过；连续 {3} 轮命中" -f `
+      $Case, $FirstReason, $Retries, $streak) -ForegroundColor Yellow
+}
+
+# 从 `flutter test` 的输出里挑出「哪几条用例红了、为什么」。
+#
+# 失败用例在输出里长这样（[E] 是测试器给的失败标记，后面跟一段原因）：
+#   00:20 +4 -1: C:/…/app/test/task_priority_test.dart: 交互期 visible / bulk 不得新开 [E]
+#     Expected: <[]>
+#       Actual: <['visible']>
+# 末尾还会再列一遍 `Failing tests:` 清单（没有原因）。两处都收，按用例名去重。
+function Get-FailingTestCases {
+  param([object[]]$Output)
+  $lines = @($Output | ForEach-Object { [string]$_ })
+  $cases = @()
+  # 只认两种来源：① 带 [E] 的失败行（后面跟原因块）；② 末尾 `Failing tests:` 清单。
+  # 不能拿「所有含 _test.dart 的行」当失败用例——flutter test 会把**正在跑**的用例
+  # 也用同一种格式打出来，那样每次失败都会把整套用例当成失败，重试等于重跑全量。
+  $tailFrom = -1
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    if ($lines[$i] -match '^\s*Failing tests:\s*$') { $tailFrom = $i; break }
+  }
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $ln = $lines[$i]
+    if ($ln -notmatch '(\S+_test\.dart):\s*(.+?)\s*\[E\]\s*$') { continue }
+    $file = $Matches[1]
+    $case = $Matches[2].Trim()
+    if ($case.Length -eq 0) { continue }
+    if (@($cases | Where-Object { $_.name -eq $case }).Count -gt 0) { continue }
+    $bits = @()
+    for ($j = $i + 1; $j -lt $lines.Count -and $j -le $i + 20; $j++) {
+      $s = $lines[$j]
+      if ($s -match '^\d\d:\d\d \+') { break }
+      if ($s -match '^\s*(Expected:|Actual:|Which:|[A-Za-z]*Exception|\S*Error)') {
+        $bits += $s.Trim()
+        if ($bits.Count -ge 2) { break }
+      }
+    }
+    $reason = if ($bits.Count -gt 0) { $bits -join '；' } else { '见本轮 flutter test 输出' }
+    $cases += [pscustomobject]@{ file = $file; name = $case; reason = $reason }
+  }
+  if ($tailFrom -ge 0) {
+    for ($i = $tailFrom + 1; $i -lt $lines.Count; $i++) {
+      if ($lines[$i] -notmatch '^\s+(\S+_test\.dart):\s*(.+?)\s*$') { continue }
+      $file = $Matches[1]
+      $case = $Matches[2].Trim()
+      if ($case.Length -eq 0) { continue }
+      if (@($cases | Where-Object { $_.name -eq $case }).Count -gt 0) { continue }
+      $cases += [pscustomobject]@{ file = $file; name = $case; reason = '见本轮 flutter test 输出' }
+    }
+  }
+  return $cases
 }
 
 function Stop-App {
@@ -222,6 +315,8 @@ function Invoke-Scenario {
   )
   if ($Only -and $Name -notlike $Only) { return }
   $tries = 0
+  # 第一次为什么没过：只写第一次的，后面重试成功时要把它连「重试几次」一起写进报告。
+  $firstReason = ''
   $winStart = Get-Date
   $crashBefore = if (Test-Path -LiteralPath $crash) { (Get-Item -LiteralPath $crash).Length } else { 0 }
   while ($true) {
@@ -235,6 +330,7 @@ function Invoke-Scenario {
              else { $death }
       $script:sawStartupDeath = $false
       $script:restarts.Add([pscustomobject]@{ name = $Name; why = $why })
+      if ($tries -eq 1 -and $firstReason -eq '') { $firstReason = "第一次进来时进程已不在：$why" }
     }
     foreach ($c in $Cmds) { Send-Cmd -Line $c }
     if ($Cmds2.Count -gt 0) {
@@ -281,9 +377,30 @@ function Invoke-Scenario {
         $script:restarts.Add([pscustomobject]@{ name = $Name; why = '画面冻结（渲染停摆，连续 3 次同一帧）' })
         Write-Host ("[画面冻结] {0}：连续 3 次同一帧，重启进程后继续" -f $Name) -ForegroundColor Yellow
       }
-      $status = if ($tries -eq 1 -and -not $frozen) { 'PASS' } else { 'FAIL' }
       $detail = ("图 {0}KB" -f [int]((Get-Item -LiteralPath $dest).Length / 1KB))
-      if ($frozen) { $detail += '；画面冻结（渲染停摆），已重启 —— 判 FAIL' }
+      if ($frozen) {
+        # 冻结不是「偶发」：进程活着但再不出帧，用户看到的就是卡死。照旧判 FAIL。
+        $status = 'FAIL'
+        $detail += '；画面冻结（渲染停摆），已重启 —— 判 FAIL'
+      }
+      elseif ($tries -eq 1) {
+        $status = 'PASS'
+      }
+      else {
+        # 第一次没拿到图、重试后拿到了：判「偶发」——单列成段，不算 PASS，也不算 FAIL。
+        # 唯一例外：期间发生过原生崩溃，那不算偶发，照旧 FAIL（R1/L2 也会各判一次红）。
+        $native = @($script:restarts | Where-Object { $_.name -eq $Name -and $_.why -like '原生崩溃*' }).Count -gt 0
+        if ($native) {
+          $status = 'FAIL'
+          $detail += '；期间原生崩溃，重试拿到图也不消除（判 FAIL）'
+        }
+        else {
+          $status = '偶发'
+          $whyFirst = if ($firstReason) { $firstReason } else { '第一次未取到截图' }
+          Add-FlakyRecord -Case $Name -Retries ($tries - 1) -FirstReason $whyFirst
+          $detail += ("；第 1 次失败（{0}），第 {1} 次通过" -f $whyFirst, $tries)
+        }
+      }
       Add-Result -Name $Name -Status $status -Detail $detail -Retries ($tries - 1)
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
@@ -297,6 +414,7 @@ function Invoke-Scenario {
 
     # 截图没出来：多半是 SHOT 把进程带走了 → 重启再试
     Stop-App
+    if ($tries -eq 1 -and $firstReason -eq '') { $firstReason = '第一次没拿到截图（超时或进程被带走）' }
     if ($tries -ge 3) {
       # 三次都拿不到图：进程期间崩过就是崩溃（判 FAIL），没崩也拿不到是出图链路坏了，
       # 同样是 FAIL。没有"环境级"通道了。
@@ -377,16 +495,55 @@ else {
 # ---------------------------------------------------------------- 2. 单测
 Write-Host "`n=== 2/5 flutter test ===" -ForegroundColor Cyan
 if ((-not $SkipBuild) -and (Test-Path -LiteralPath (Join-Path $app 'test'))) {
-  Push-Location $app
-  $r = Invoke-Native { & $flutter test --no-pub }
-  $testOut = $r.Output
-  $testCode = $r.Code
-  Pop-Location
+  # 首次失败后立刻重试，最多 3 次（用户裁定 2026-12-21「偶发」档）。
+  # 重试只跑**失败的那几个测试文件**，不跑全量套件：既快，也能把「第二次为什么绿」
+  # 说清楚。三次都红才判 FAIL；解析不出一条用例（编译错、工具报错）不重试。
+  $cases = @()
+  $firstCases = @()
+  $testCode = -1
+  $testOut = @()
+  $attempts = 0
+  while ($attempts -lt 3) {
+    $attempts++
+    $targets = @()
+    if ($attempts -gt 1) { $targets = @($cases | ForEach-Object { $_.file } | Select-Object -Unique) }
+    Push-Location $app
+    $r = Invoke-Native {
+      if ($targets.Count -gt 0) { & $flutter test --no-pub @targets } else { & $flutter test --no-pub }
+    }
+    $testOut = $r.Output
+    $testCode = $r.Code
+    Pop-Location
+    if ($testCode -eq 0) { break }
+    $cases = @(Get-FailingTestCases -Output $testOut)
+    if ($attempts -eq 1) { $firstCases = $cases }
+    if ($cases.Count -eq 0) { break }
+    if ($attempts -ge 3) { break }
+    Write-Host ("[重试] 第 {0} 次失败（{1} 条用例：{2}），立即重试失败文件" -f `
+        $attempts, $cases.Count, (($cases | ForEach-Object { $_.name }) -join ' / ')) -ForegroundColor Yellow
+  }
   if ($testCode -eq 0) {
-    Add-Result -Name 'unit-tests' -Status 'PASS' -Detail (($testOut | Select-Object -Last 1) -join '')
+    if ($attempts -eq 1) {
+      Add-Result -Name 'unit-tests' -Status 'PASS' -Detail (($testOut | Select-Object -Last 1) -join '')
+    }
+    else {
+      # 报「第一次」那批用例与原因：偶发档要说清的是首次为什么红，
+      # 而不是最后一次重试的现场。
+      $showCases = if ($firstCases.Count -gt 0) { $firstCases } else { $cases }
+      foreach ($c in $showCases) {
+        Add-FlakyRecord -Case ("单测:{0}" -f $c.name) -Retries ($attempts - 1) -FirstReason $c.reason
+      }
+      Add-Result -Name 'unit-tests' -Status '偶发' -Retries ($attempts - 1) `
+        -Detail ("第 1 次失败、第 {0} 次通过（只重跑失败文件）：{1}；首次原因：{2}" -f `
+          $attempts, (($showCases | ForEach-Object { $_.name }) -join ' / '), $showCases[0].reason)
+    }
   }
   else {
-    Add-Result -Name 'unit-tests' -Status 'FAIL' -Detail (($testOut | Select-Object -Last 6) -join ' / ')
+    $detail = if ($cases.Count -gt 0) {
+      (($cases | ForEach-Object { "{0}（{1}）" -f $_.name, $_.reason }) -join ' ; ')
+    }
+    else { (($testOut | Select-Object -Last 6) -join ' / ') }
+    Add-Result -Name 'unit-tests' -Status 'FAIL' -Detail ("试了 {0} 次都没过：{1}" -f $attempts, $detail)
   }
 }
 
@@ -431,8 +588,26 @@ if (-not $health) {
     }
   }
 }
+
+# 服务第一次不应答时再看几眼：这属于「回归断言」的偶发档（服务刚起、首次握手失败）。
+# 三次都无响应照旧 FAIL；阈值、数据量判定一个不动。
+$svcFlaky = $false
+if (-not $health) {
+  for ($i = 0; $i -lt 3 -and -not $health; $i++) {
+    Start-Sleep -Seconds 2
+    $health = Get-Health
+  }
+  if ($health) { $svcFlaky = $true }
+}
+
 if ($health) {
-  Add-Result -Name 'A1-索引服务' -Status 'PASS' -Detail ("8790 total={0} scanning={1}" -f $health.total, $health.scanning)
+  if ($svcFlaky) {
+    Add-FlakyRecord -Case 'A1-索引服务' -Retries 1 -FirstReason '首次探 8790 无响应'
+    Add-Result -Name 'A1-索引服务' -Status '偶发' -Retries 1 -Detail ("重试后才有响应：total={0} scanning={1}" -f $health.total, $health.scanning)
+  }
+  else {
+    Add-Result -Name 'A1-索引服务' -Status 'PASS' -Detail ("8790 total={0} scanning={1}" -f $health.total, $health.scanning)
+  }
   if ([int]$health.total -gt 1000) {
     Add-Result -Name 'A2-索引数据' -Status 'PASS' -Detail ("total {0}" -f $health.total)
   }
@@ -468,7 +643,17 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     Add-Result -Name 'A4-启动' -Status 'PASS' -Detail ("pid {0} 存活" -f $script:appPid)
   }
   elseif ($bootOk) {
-    Add-Result -Name 'A4-启动' -Status 'FAIL' -Detail ("先前 {0} 次启动即退出（重试后才起来）" -f $bootDeaths)
+    # 前几次启动即退出、重试后才起来：属于「回归断言」的偶发档。
+    # 唯一例外是原生崩溃——那不是抖动，L2/R1 也会各判一次红，这里同样判 FAIL。
+    $bootNative = @($script:restarts | Where-Object { $_.name -eq 'A4-启动' -and $_.why -like '原生崩溃*' }).Count -gt 0
+    if ($bootNative) {
+      Add-Result -Name 'A4-启动' -Status 'FAIL' -Detail ("先前 {0} 次启动即退出，且是原生崩溃（重试起来也不消除）" -f $bootDeaths)
+    }
+    else {
+      $whyFirst = (@($script:restarts | Where-Object { $_.name -eq 'A4-启动' }) | Select-Object -First 1).why
+      Add-FlakyRecord -Case 'A4-启动' -Retries $bootDeaths -FirstReason $whyFirst
+      Add-Result -Name 'A4-启动' -Status '偶发' -Retries $bootDeaths -Detail ("先前 {0} 次启动即退出（{1}），重试后才起来" -f $bootDeaths, $whyFirst)
+    }
   }
   else {
     Add-Result -Name 'A4-启动' -Status 'FAIL' -Detail '连续 3 次 9s 内退出'
@@ -951,19 +1136,60 @@ if ($RequireAll) {
 $fail = @($script:results | Where-Object { $_.status -eq 'FAIL' })
 $pass = @($script:results | Where-Object { $_.status -eq 'PASS' })
 $skip = @($script:results | Where-Object { $_.status -eq 'SKIP' })
+$flaky = @($script:flaky)
 $verdict = 'PASS'
 if ($fail.Count -gt 0) { $verdict = 'FAIL' }
 
 $script:results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outDir 'result.json') -Encoding utf8
 
+# 偶发的落盘与跨轮历史。门禁（gate.ps1）读 flaky.json 往自己的报告顶部搬一份；
+# 历史按轮追加，用来回答「同一个用例连着几轮都在偶发」。
+$flakyOut = [pscustomobject]@{
+  stamp = $stamp
+  items = @($flaky | ForEach-Object { $_.name })
+  rows  = $flaky
+}
+$flakyOut | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outDir 'flaky.json') -Encoding utf8
+$histLine = [pscustomobject]@{ stamp = $stamp; items = @($flaky | ForEach-Object { $_.name }) } | ConvertTo-Json -Compress -Depth 4
+# 只给「跑全量」的轮次记历史：-Only 子集轮次（提交档的快跑）本来就不跑单测，
+# 把它写进历史会把「连续几轮」冲断，读起来像偶发已经停了。
+if (-not $Only) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $flakyHistory) | Out-Null
+  Add-Content -LiteralPath $flakyHistory -Value $histLine -Encoding utf8
+}
+
 $md = [System.Text.StringBuilder]::new()
 [void]$md.AppendLine("# Mediary 回归报告 $stamp")
 [void]$md.AppendLine('')
-[void]$md.AppendLine("结论：**$verdict**（PASS $($pass.Count) / FAIL $($fail.Count) / SKIP $($skip.Count)）")
+[void]$md.AppendLine("结论：**$verdict**（PASS $($pass.Count) / FAIL $($fail.Count) / 偶发 $($flaky.Count) / SKIP $($skip.Count)）")
 [void]$md.AppendLine('')
 foreach ($l in (Get-RunHeaderLines -End (Get-Date))) { [void]$md.AppendLine($l) }
 [void]$md.AppendLine('')
-[void]$md.AppendLine('判定口径：PASS / FAIL 两态；进程消失、原生崩溃、画面冻结、截图丢失、指标超线全部 FAIL；-RequireAll 下 SKIP 也 FAIL。')
+
+# 「偶发」单独成段，紧跟在结论下面：它不是 PASS，不许混进绿项里悄悄通过。
+[void]$md.AppendLine('## 偶发（不是 PASS，也不是 FAIL）')
+[void]$md.AppendLine('')
+if ($flaky.Count -eq 0) {
+  [void]$md.AppendLine('- 本轮没有偶发项。')
+}
+else {
+  [void]$md.AppendLine(("共 **{0}** 项：首次失败、重试后通过（最多 3 次）。性能预算与压测场景不套这一档，红了就是红。" -f $flaky.Count))
+  [void]$md.AppendLine('')
+  [void]$md.AppendLine('| 用例 | 重试次数 | 首次失败原因 | 连续轮次 |')
+  [void]$md.AppendLine('| --- | --- | --- | --- |')
+  foreach ($f in $flaky) {
+    $streakText = if ($f.streak -ge 2) { "连续 {0} 轮命中" -f $f.streak } else { '本轮首次出现' }
+    [void]$md.AppendLine(("| {0} | {1} | {2} | {3} |" -f $f.name, $f.retries, ($f.first -replace '\|', '/'), $streakText))
+  }
+  $repeat = @($flaky | Where-Object { $_.streak -ge 2 })
+  if ($repeat.Count -gt 0) {
+    [void]$md.AppendLine('')
+    [void]$md.AppendLine(("- **连续多轮命中**：{0}。同一用例连续出现说明它一直在抖，不要当噪声看。" -f `
+        (($repeat | ForEach-Object { "{0}（连续 {1} 轮）" -f $_.name, $_.streak }) -join '；')))
+  }
+}
+[void]$md.AppendLine('')
+[void]$md.AppendLine('判定口径：PASS / FAIL 两态，外加单列的「偶发」段；进程消失、原生崩溃、画面冻结、截图丢失、指标超线全部 FAIL；偶发只在「单测/回归断言首次失败、重试后通过」时成立，性能预算与压测场景不套；-RequireAll 下 SKIP 也 FAIL。')
 [void]$md.AppendLine('')
 [void]$md.AppendLine('| 场景 | 结果 | 说明 | 重试 |')
 [void]$md.AppendLine('| --- | --- | --- | --- |')
@@ -985,6 +1211,9 @@ if ($script:frameDetail -and $script:frameDetail.Count -gt 0) {
 Set-Content -LiteralPath (Join-Path $outDir 'report.md') -Value $md.ToString() -Encoding utf8
 
 Write-Host "`n=== 结果：$verdict ===" -ForegroundColor $(if ($verdict -eq 'FAIL') { 'Red' } else { 'Green' })
+if ($flaky.Count -gt 0) {
+  Write-Host ("偶发 {0} 项（单列，不算 PASS）：{1}" -f $flaky.Count, (($flaky | ForEach-Object { $_.name }) -join ' / ')) -ForegroundColor Yellow
+}
 Write-Host "报告：$outDir\report.md"
 Exit-RunLock
 if ($fail.Count -gt 0) { exit 1 }

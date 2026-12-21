@@ -202,6 +202,7 @@ class SettingsPage extends StatelessWidget {
                         LibraryView.timeline => '时间轴',
                         LibraryView.folder => '文件夹',
                         LibraryView.list => '列表',
+                        LibraryView.table => '表格',
                       },
                       active: lib.view == v,
                       onTap: () => lib.setView(v),

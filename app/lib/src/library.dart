@@ -1162,6 +1162,9 @@ class Library extends ChangeNotifier {
           (v) => v.name == map['view'],
           orElse: () => LibraryView.masonry,
         );
+        // 存档恢复只发生在 init（根组件的 initState 里、首帧之前），日志里留
+        // 一条，才能把「启动时恢复的视图」和「用户点出来的视图」分开看。
+        if (traceEnabled) traceLog('DBG view restore ${view.name}');
         sortId = (map['sort'] as String?) ?? 'modified-desc';
         groupByDay = (map['group'] as bool?) ?? true;
         final savedGroup = map['groupMode'] as String?;
@@ -3581,6 +3584,7 @@ class Library extends ChangeNotifier {
           LibraryView.timeline,
           LibraryView.folder,
           LibraryView.list,
+          LibraryView.table,
         ]
       : LibraryView.values;
 
@@ -3588,6 +3592,12 @@ class Library extends ChangeNotifier {
     // 音频页被旧设置带进列宽瀑布流时，落回行式：那里才有「宽度 = 时长」。
     if (audioContext && v == LibraryView.waterfall) v = LibraryView.masonry;
     if (v != view) _holdNavFocus();
+    // 视图只有三处会被改：这里（点按钮 / 命令通道）、init 里的存档恢复、
+    // goBack 的栈回退。把「从什么改成什么」记下来，日志里能区分「谁动的」，
+    // 下次再遇到「点了好像没生效」就不用靠猜。
+    if (traceEnabled && v != view) {
+      traceLog('DBG view ${view.name} -> ${v.name}');
+    }
     view = v;
     _persistPrefs();
     notifyListeners();
@@ -3616,7 +3626,9 @@ class Library extends ChangeNotifier {
         LibraryView.grid ||
         LibraryView.list =>
           true,
-        LibraryView.timeline || LibraryView.folder => false,
+        // 表格行高由「一格里放得下几个字」决定，不由「一屏铺几张」决定；
+        // 给它挂一个密度档只会让单元格高度忽高忽低。
+        LibraryView.timeline || LibraryView.folder || LibraryView.table => false,
       };
 
   void setCollectionRows(bool rows) {

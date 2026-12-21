@@ -2,11 +2,17 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <string>
+
 #include "flutter_window.h"
 #include "utils.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // 命令行参数先取出来：单实例判断里要用它转交「要打开的文件」。
+  std::vector<std::string> command_line_arguments =
+      GetCommandLineArguments();
+
   // 单实例锁：两个实例会开两条索引链路抢同一个索引服务，还会各挂一个托盘
   // 图标。第二个实例直接把已有窗口叫到前台，然后自己退出。
   //
@@ -18,6 +24,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     // 退出取证：第二实例在这里退让，一行写进 `_exit.log`。
     LogExit("second-instance");
     HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", nullptr);
+    // 第二实例是带着文件来的（用户在资源管理器里双击了另一个文件）：把路径
+    // 交给已经开着的那个实例，让它直接落到这个文件的预览。不交的话，用户看到
+    // 的只是窗口被叫到前台、内容还是原来那张，等于「打开方式」没生效。
+    const std::string open_path = FirstFileArgument(command_line_arguments);
+    if (existing != nullptr && !open_path.empty()) {
+      std::wstring wide = Utf16FromUtf8(open_path);
+      if (!wide.empty()) {
+        COPYDATASTRUCT data{};
+        data.dwData = static_cast<ULONG_PTR>(kOpenPathCopyData);
+        // 末尾的 0 一起带上，接收侧按字符数截断后再去尾。
+        data.cbData =
+            static_cast<DWORD>((wide.size() + 1) * sizeof(wchar_t));
+        data.lpData = wide.data();
+        ::SendMessageW(existing, WM_COPYDATA, 0,
+                       reinterpret_cast<LPARAM>(&data));
+      }
+    }
     // 自动化拉起时连这条也跳过：它会 SW_RESTORE + 抢前台，而门禁里的第二次
     // 拉起只是脚本失误，不该把用户的前台窗口顶掉。
     if (existing != nullptr && !AutomationNoActivate()) {
@@ -39,9 +62,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
