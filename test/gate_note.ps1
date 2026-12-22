@@ -10,6 +10,11 @@
 # 附注是 JSON：gate / verdict / reds / readings / recorded / subject。
 # verdict 只有 PASS / FAIL / BLOCKED / PENDING；没有附注就是「无门禁」。
 # _gate_audit.log 仍追加，作为不依赖 notes 的旁证。
+#
+# 分工口径（2026-12-23）：提交档只跑 analyze + 单测（precommit_light），重量门禁在
+# pre-push。所以 -RecordCommit **只认 PASS 的现成报告**；抓到 FAIL 时记 PENDING，
+# 由 push 的 -RecordPush 写真实结论。NO-GATE 只留给真正 --no-verify 的提交，
+# 不能因为「推送档恰好是红的」就给一笔走了提交档的提交扣上绕过帽子。
 
 param(
   [string]$Commit = 'HEAD',
@@ -87,7 +92,12 @@ function Write-Note([string]$hash, $obj) {
   $tmp = [System.IO.Path]::GetTempFileName()
   [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
   $refArg = '--ref=' + $notesRef
-  & git -C $root notes $refArg add -f -F $tmp $hash 2>$null | Out-Null
+  # PS5 在 Stop 档下会把原生 stderr 当终止错误：git notes 覆盖旧附注时会往
+  # stderr 打一句「Overwriting existing notes」，不降级就会把后面的记账行吞掉。
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & git -C $root notes $refArg add -f -F $tmp $hash 2>$null | Out-Null }
+  finally { $ErrorActionPreference = $old }
   Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
 }
 
@@ -176,7 +186,7 @@ if ($RecordCommit) {
       ($info.stamp -ge (Get-Date).AddMinutes(-60))
   }
 
-  if ($fresh -and $info) {
+  if ($fresh -and $info -and $info.verdict -eq 'PASS') {
     $obj = [pscustomobject]@{
       gate     = $info.gate
       verdict  = $info.verdict
