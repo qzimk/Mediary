@@ -97,6 +97,12 @@ class ScrollMemory extends StatefulWidget {
 class _ScrollMemoryState extends State<ScrollMemory> {
   late String _slot;
   late ScrollController _controller;
+
+  /// 滚动条此刻是不是「被指着/被拖着」：横向位置线要跟着变粗、变亮。
+  /// 只放在这里当一条线，不参与滚动换算。
+  final ValueNotifier<bool> _sbHot = ValueNotifier<bool>(false);
+  /// 正在拖滑块（和「只是指着」分开）：那条横线的粗细要分 3/4/6 三档。
+  final ValueNotifier<bool> _sbDrag = ValueNotifier<bool>(false);
   double _restore = 0;
   bool _restored = false;
   late int _resetTick;
@@ -477,6 +483,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     if (debugScrubDrag != null) debugScrubDrag = null;
     _controller.removeListener(_onScroll);
     _controller.dispose();
+    _sbHot.dispose();
+    _sbDrag.dispose();
     super.dispose();
   }
 
@@ -520,14 +528,33 @@ class _ScrollMemoryState extends State<ScrollMemory> {
               child: widget.builder(context, _controller),
             ),
           ),
+          // 竖向滚动指示：画在右缘那条 24px 轨道「里面」的一条纯白横线。
+          // 位置=进度（轨道内上下移动），粗细 3px（悬停 4 / 拖动 6）。
+          // 只画不吃指针——指针交互仍由下面那层 SlimScrollbar 接。
           Positioned(
             top: 0,
             bottom: widget.bottomInset,
             right: widget.rightInset + 2,
-            // 整个命中区 24px：视觉滑块最大 12px，左右仍有余量。
-            // 加宽的是可点、可拖、可滚轮的区域，不只是把细线画粗。
             width: 24,
-            child: SlimScrollbar(controller: _controller),
+            child: IgnorePointer(
+              child: ScrollLineIndicator(
+                controller: _controller,
+                hot: _sbHot,
+                drag: _sbDrag,
+              ),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            bottom: widget.bottomInset,
+            right: widget.rightInset + 2,
+            // 整个命中区 24px：可点、可拖、可滚轮的区域，不只是把线画粗。
+            width: 24,
+            child: SlimScrollbar(
+              controller: _controller,
+              hot: _sbHot,
+              drag: _sbDrag,
+            ),
           ),
           // 「又载入了一批」的可见回执，浮在列表底部中央。
           Positioned(
@@ -653,9 +680,144 @@ class _ScrollMemoryState extends State<ScrollMemory> {
 }
 
 /// 自绘细滚动条：静止时隐去，滚动或悬停时出现，可拖拽、可点轨道。
-class SlimScrollbar extends StatefulWidget {
-  const SlimScrollbar({super.key, required this.controller, this.minThumb = 18});
+///
+/// 竖向滚动区的滚动指示：右缘那条可拖拽轨道「里面」的一条横线。
+///
+/// 为什么要一条横线而不是竖条：竖条会读成「第二根滚动条」，和轨道本身重复；
+/// 一条横线读起来是「进度游标」，Windows「照片」也是这个语言。
+/// 这条线只表达一件事——现在滚到哪了：
+/// * 宽度 = 轨道宽（24px），整条线都在轨道内，不越出到内容区；
+/// * 纵向位置 = 进度，滚到顶贴顶（top=0）、滚到底贴底（top=轨道高-线粗）；
+/// * 粗细 3px，悬停 4px，拖动 6px；两端圆角（半径 = 粗细的一半）；
+/// * 颜色是纯白（[Pal.scrollLine]），只靠粗细和明暗区分三档；
+/// * 内容不满一屏不画。
+///
+/// 只画不吃指针：真正接指针的仍是右缘那条 24px 轨道（[SlimScrollbar]），
+/// 否则这一层铺在内容上会把点击全部吞掉。
+class ScrollLineIndicator extends StatefulWidget {
+  const ScrollLineIndicator({
+    super.key,
+    required this.controller,
+    required this.hot,
+    this.drag,
+  });
+
   final ScrollController controller;
+
+  /// 轨道是否被指着/被拖着（由 [SlimScrollbar] 广播）。
+  final ValueNotifier<bool> hot;
+
+  /// 是否正在拖滑块。和 [hot] 分开，是因为粗细要分三档：3（静止）/ 4（悬停）/
+  /// 6（拖动）。只用一个 bool 的话，「悬停」和「拖动」就只能是同一档。
+  final ValueNotifier<bool>? drag;
+
+  @override
+  State<ScrollLineIndicator> createState() => _ScrollLineIndicatorState();
+}
+
+class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
+  DateTime _lastLog = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        widget.controller,
+        widget.hot,
+        if (widget.drag != null) widget.drag!,
+      ]),
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, c) {
+          final track = c.maxHeight;
+          if (!widget.controller.hasClients || track <= 0 || c.maxWidth <= 0) {
+            return const SizedBox.shrink();
+          }
+          final pos = widget.controller.position;
+          final viewport = pos.viewportDimension;
+          final total = pos.maxScrollExtent + viewport;
+          // 内容不满一屏：没有「滚到哪」这回事，不画。
+          if (viewport <= 0 || total <= viewport + 1) {
+            return const SizedBox.shrink();
+          }
+          final prog = pos.maxScrollExtent <= 0
+              ? 0.0
+              : (pos.pixels / pos.maxScrollExtent).clamp(0.0, 1.0);
+          final hotNow = widget.hot.value;
+          final dragging = widget.drag?.value ?? false;
+          // 3 / 4 / 6：静止一条细线，悬停粗一档，拖动最粗。圆角半径取 h/2，
+          // 所以两端永远是完整半圆，不会出现「像素台阶」。
+          final h = dragging ? 6.0 : (hotNow ? 4.0 : 3.0);
+          // 线宽 = 轨道宽（父级给的 24px）。这条线只在轨道里上下走，
+          // 绝不横贯内容区。
+          final w = c.maxWidth;
+          final top = prog * math.max(0.0, track - h);
+          // 纯白：滚动进度只表达「位置」，不该再带一个色相去和内容抢注意力。
+          final color = Pal.scrollLine;
+
+          if (traceEnabled) {
+            final now = DateTime.now();
+            if (now.difference(_lastLog) >
+                const Duration(milliseconds: 300)) {
+              _lastLog = now;
+              // 沿用 SB 前缀，但字段含义换了：这里报的是那条横线自己的几何
+              // （w=线宽 h=线粗 top=线的纵向位置 prog=进度 hov=是否悬停）。
+              traceLog('SB vp=${viewport.round()}'
+                  ' max=${pos.maxScrollExtent.round()}'
+                  ' track=${track.round()}'
+                  ' w=${w.round()} h=${h.round()}'
+                  ' top=${top.round()} prog=${(prog * 100).round()}'
+                  ' hov=${hotNow ? 1 : 0} drag=${dragging ? 1 : 0}'
+                  ' axis=vertical');
+            }
+          }
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: 0,
+                top: top,
+                width: w,
+                height: h,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(h / 2),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 两个方向共用这一个组件：竖向给图库那条时间轴，横向给表格的多余列。
+/// 方向只影响「轨道怎么量、滑块摆在哪」，颜色、粗细、形态判据、拖拽换算
+/// 完全一样——各写一份的话，改一次配色就有两处要改，迟早不一致。
+class SlimScrollbar extends StatefulWidget {
+  const SlimScrollbar({
+    super.key,
+    required this.controller,
+    this.minThumb = 18,
+    this.axis = Axis.vertical,
+    this.hot,
+    this.drag,
+  });
+  final ScrollController controller;
+
+  /// 滚动方向。横向时轨道量宽度、滑块摆在底缘。
+  final Axis axis;
+
+  /// 悬停/拖动状态对外广播：竖向那条位置线要跟着变粗变亮。
+  /// 竖向自己不再画竖条，状态只能由这里给出去。
+  final ValueNotifier<bool>? hot;
+
+  /// 单独广播「正在拖」：那条线的粗细要分 3 / 4 / 6 三档，只靠 [hot] 分不开
+  /// 「指着」和「拖着」。
+  final ValueNotifier<bool>? drag;
 
   /// 滑块高度的下限，同时也是「块 / 线」两个形态的分界。
   ///
@@ -886,6 +1048,19 @@ class _SlimScrollbarState extends State<SlimScrollbar>
 
   bool get _awake => _hover || _dragging || _scrolling;
 
+  /// 把「指着/拖着」广播出去（给竖向那条位置线用）。
+  /// 只在事件里调用，不在 build 里写 notifier——build 里写会让监听方
+  /// 在帧中途 setState。
+  void _pushHot() {
+    final n = widget.hot;
+    if (n != null) {
+      final v = _hover || _dragging;
+      if (n.value != v) n.value = v;
+    }
+    final d = widget.drag;
+    if (d != null && d.value != _dragging) d.value = _dragging;
+  }
+
   /// 守望「拖动中途停下来」。
   ///
   /// 降级态（色块）只在**移动**时才是对的：它省掉了整屏卡片的构建与解码。
@@ -925,15 +1100,19 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       ThumbEngine.endScrubSoon();
     }
     if (mounted) setState(() => _dragging = false);
+    _pushHot();
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, c) {
-        final trackH = c.maxHeight;
+        // 轨道长度沿滚动轴量：竖向是高度、横向是宽度。下面所有几何只认这个数，
+        // 方向只在最后摆位置时出现一次。
+        final trackLen =
+            widget.axis == Axis.vertical ? c.maxHeight : c.maxWidth;
         final controller = widget.controller;
-        if (!controller.hasClients || trackH <= 0)
+        if (!controller.hasClients || trackLen <= 0)
           return const SizedBox.shrink();
         final pos = controller.position;
         final viewport = pos.viewportDimension;
@@ -950,14 +1129,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         // 内容多到比例高度不足 minThumb（18）→ 才退化成一条线。
         // 回滞 3px：低于 15 才切线形态、回到 18 才恢复块形态，内容高度在
         // 阈值附近抖一下不会来回闪。
-        final rawThumb = trackH * ratio;
+        final rawThumb = trackLen * ratio;
         if (rawThumb < widget.minThumb - 3) {
           _lineForm = true;
         } else if (rawThumb >= widget.minThumb) {
           _lineForm = false;
         }
-        final thumbH = math.min(trackH, math.max(widget.minThumb, rawThumb));
-        final travel = math.max(1.0, trackH - thumbH);
+        final thumbH = math.min(trackLen, math.max(widget.minThumb, rawThumb));
+        final travel = math.max(1.0, trackLen - thumbH);
         // 拖动中用「目标位置」画 thumb：滑块跟指针走，不等列表先落地。
         final shownPixels = _dragging ? _dragTarget : pos.pixels;
         final progress = pos.maxScrollExtent <= 0
@@ -974,20 +1153,30 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         // 线——内容少时是一根贯通的细线、内容多时是一小截细线，两个状态都
         // 不像滑块。现在宽度是块的宽度，只有高度真的不够（_lineForm）时才
         // 把高度压到 2px 当线用，宽度不变、位置不变。
-        final barW = _dragging ? 8.0 : (_hover ? 7.0 : 6.0);
+        // 滑块宽度：按比例高度连续过渡，2px（线）→ 6px（块）。
+        //
+        // 不再「6 宽 / 2 宽」硬切：raw 从 6 到 18 的这段线性插值，所以内容
+        // 长度一点点变化时，滑块是慢慢变粗/变细的，跨过阈值那一下也不会
+        // 突兀地跳一半宽度。2px 就是原来那条线的粗细。
+        final barW = 2.0 + 4.0 * ((rawThumb - 6.0) / 12.0).clamp(0.0, 1.0);
         // 量测：视口、最大滚动量、轨道高、比例高度。排查「滚动区被压在中间」
         // 时看这四个数就知道是观感还是布局（视口 < 轨道 = 真的没占满）。
+        //
+        // 前缀是 SBT（track），不是 SB：竖向真正的「滚动指示」已经换成
+        // [ScrollLineIndicator] 那条横线，它自己落 SB 行（w/h/top/prog）。
         if (traceEnabled) {
           final now = DateTime.now();
           if (now.difference(_lastGeomLog) > const Duration(milliseconds: 800)) {
             _lastGeomLog = now;
-            traceLog('SB vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
-                ' track=${trackH.round()} raw=${rawThumb.round()}'
+            traceLog('SBT vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
+                ' track=${trackLen.round()} raw=${rawThumb.round()}'
                 ' thumb=${thumbH.round()} form=${_lineForm ? 'line' : 'block'}'
                 ' top=${(_lineForm ? rTop + rH / 2 - 1 : rTop).round()}'
                 ' right=${((c.maxWidth - barW) / 2).round()}'
-                ' w=${barW.round()} h=${(_lineForm ? 2 : rH).round()}'
-                ' maxW=${c.maxWidth.round()} rTop=${rTop.round()} rH=${rH.round()}');
+                ' w=${barW.round()} h=${rH.round()}'
+                ' hov=${_hover ? 1 : 0} maxW=${c.maxWidth.round()}'
+                ' axis=${widget.axis.name}'
+                ' rTop=${rTop.round()} rH=${rH.round()}');
           }
         }
 
@@ -1030,17 +1219,140 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           SchedulerBinding.instance.scheduleFrame();
         }
 
+        // 沿轴位置：竖向取 dy、横向取 dx。下面所有几何都只认这一个数，
+        // 两个方向共用同一段拖拽逻辑（换算、回滞、落地时机完全一样）。
+        final bool vertical = widget.axis == Axis.vertical;
+        double along(Offset o) => vertical ? o.dy : o.dx;
+
+        void beginDrag(double p) {
+          setState(() => _dragging = true);
+          _pushHot();
+          // 手按在滚动条上的每一段都算交互：后台档、索引构视图、
+          // 缩略图入场一起让路，直到松手后一小段。
+          TaskScheduler.instance.noteInteraction(grace: _dragGrace);
+          // 重置本轮的诊断计数与降级状态（轨道命中分支可能马上把它置位）。
+          _scrubMoves = 0;
+          _scrubJumps = 0;
+          _scrubArmed = false;
+          _revealY = null;
+          _hold?.cancel();
+          _hold = null;
+          _lastPointerY = p;
+          if (p >= rTop && p <= rTop + rH) {
+            // 抓在滑块上：原地起拖，第一帧不动、不跳。
+            _grab = p - rTop;
+            _dragStartPixels = pos.pixels;
+          } else {
+            // 抓在轨道上：先把滑块中心对到指针（浏览器同款行为），
+            // 再以这个新位置为基准继续拖。
+            _grab = rH / 2;
+            final wanted = ((p - _grab) / travel) * pos.maxScrollExtent;
+            _dragStartPixels =
+                wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+            // 「按在远处轨道」这一下本身就是一次大跨度跳转，先降级再落地，
+            // 免得第一帧就撞上整屏卡片的构建开销。只对竖向（图库列表）做：
+            // 那里一屏是几百张缩略图，跳过去要解码；横向只是把列左移，
+            // 没有解码这回事，不该去动缩略图队列。
+            if (vertical &&
+                (_dragStartPixels - pos.pixels).abs() >
+                    pos.viewportDimension * 0.5) {
+              _scrubArmed = true;
+              ThumbEngine.beginScrub();
+            }
+            seekNow(_dragStartPixels);
+            if (_scrubArmed) _armHold();
+          }
+          _dragStartY = p;
+          _dragTarget = _dragStartPixels;
+          // 冻结换算比例：拖动过程中列表可能继续变长，比例一变手感就飘。
+          _scale = travel <= 0 ? 0 : pos.maxScrollExtent / travel;
+          // ?perf=1 诊断：这一拖开始时滚动条眼里的几何。滑块长度是否
+          // 等于「轨道 × 视口 ÷ 内容总高」，看这四个数就能对账。
+          if (perfOn) {
+            perfMark('geo', data: {
+              'extent': pos.maxScrollExtent.round(),
+              'viewport': pos.viewportDimension.round(),
+              'track': trackLen.round(),
+              'thumb': thumbH.round(),
+              'pixels': pos.pixels.round(),
+              'scale': _scale.round(),
+            });
+          }
+        }
+
+        void updateDrag(double p) {
+          _scrubMoves++;
+          _lastPointerY = p;
+          TaskScheduler.instance.noteInteraction(grace: _dragGrace);
+          final dy = p - _dragStartY;
+          final wanted = _dragStartPixels + dy * _scale;
+          _dragTarget =
+              wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+          // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
+          final reopened = _revealY == null || (p - _revealY!).abs() > 120;
+          // 只要真的在拖（超过 24px）就退成轻量卡：
+          //
+          // 以前要跨过一屏半才降级，于是「拖一下、松、再拖」的每一段
+          // 都在用真卡建整屏——拖动帧里塞进几十次卡片构建，手就追不上。
+          // 轻量卡画的是缓存里已有的图，视觉上几乎不变；停下 260ms 由
+          // _armHold 把真卡揭示回来。
+          if (vertical &&
+              !_scrubArmed &&
+              reopened &&
+              (_dragTarget - _dragStartPixels).abs() > 24) {
+            _scrubArmed = true;
+            _revealY = null;
+            // 整段拖动按一次「滚动」处理：期间不冷解码、不唤醒卡片、
+            // 不做增量载入、卡片先退成色块，松手时统一收尾。
+            ThumbEngine.beginScrub();
+          }
+          if (_scrubArmed) _armHold();
+          seekSoon(_dragTarget);
+        }
+
+        /// 滑块本体：颜色与圆角只在这里写一次，两个方向共用。
+        Widget grabBox() => DecoratedBox(
+              decoration: BoxDecoration(
+                // 颜色全部取主题 token（[Pal.scrollGrab*]）：四档是同一个基色
+                // 的四个透明度，只改「醒着」的程度，不改色相。
+                color: _dragging
+                    ? Pal.scrollGrabDrag
+                    : _hover
+                        ? Pal.scrollGrabHover
+                        : _awake
+                            ? Pal.scrollGrabAwake
+                            : Pal.scrollGrabIdle,
+                borderRadius: BorderRadius.circular(_lineForm ? 1 : barW / 2),
+                boxShadow: _dragging || _hover
+                    ? const [
+                        BoxShadow(
+                          color: Pal.scrollGrabIdle,
+                          blurRadius: 10,
+                          spreadRadius: 1,
+                        ),
+                      ]
+                    : null,
+              ),
+            );
+
         return MouseRegion(
           cursor: SystemMouseCursors.basic,
-          onEnter: (d) => setState(() {
-            _hover = true;
-            _hoverY = d.localPosition.dy;
-          }),
-          onHover: (d) {
-            if (galleryTimeTicks.value.isEmpty) return;
-            setState(() => _hoverY = d.localPosition.dy);
+          onEnter: (d) {
+            setState(() {
+              _hover = true;
+              _hoverY = along(d.localPosition);
+            });
+            _pushHot();
           },
-          onExit: (_) => setState(() => _hover = false),
+          onHover: (d) {
+            // 竖向才需要逐点更新：那是时间轴气泡的指针位置；横向只看在不在。
+            if (vertical && galleryTimeTicks.value.isEmpty) return;
+            setState(() => _hoverY = along(d.localPosition));
+          },
+          onExit: (_) {
+            setState(() => _hover = false);
+            _pushHot();
+          },
           // 滚动条自己也要吃滚轮。
           //
           // 它是 Stack 里盖在列表上方的一层，命中测试到此为止，滚轮信号不会
@@ -1051,7 +1363,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           child: Listener(
             onPointerSignal: (e) {
               if (e is PointerScrollEvent && controller.hasClients) {
-                controller.position.pointerScroll(e.scrollDelta.dy);
+                controller.position.pointerScroll(vertical
+                    ? e.scrollDelta.dy
+                    : (e.scrollDelta.dx != 0
+                        ? e.scrollDelta.dx
+                        : e.scrollDelta.dy));
               }
             },
             child: GestureDetector(
@@ -1059,193 +1375,125 @@ class _SlimScrollbarState extends State<SlimScrollbar>
               // 关键：默认 start 行为要等 kTouchSlop(18px) 才判定成功，
               // 鼠标拖动会先「空走」一段才动，鼠标下没有任何理由留这个 slop。
               dragStartBehavior: DragStartBehavior.down,
-              onVerticalDragStart: (d) {
-                setState(() => _dragging = true);
-                // 手按在滚动条上的每一段都算交互：后台档、索引构视图、
-                // 缩略图入场一起让路，直到松手后一小段。
-                TaskScheduler.instance.noteInteraction(grace: _dragGrace);
-                // 重置本轮的诊断计数与降级状态（轨道命中分支可能马上把它置位）。
-                _scrubMoves = 0;
-                _scrubJumps = 0;
-                _scrubArmed = false;
-                _revealY = null;
-                _hold?.cancel();
-                _hold = null;
-                final y = d.localPosition.dy;
-                _lastPointerY = y;
-                if (y >= rTop && y <= rTop + rH) {
-                  // 抓在滑块上：原地起拖，第一帧不动、不跳。
-                  _grab = y - rTop;
-                  _dragStartPixels = pos.pixels;
-                } else {
-                  // 抓在轨道上：先把滑块中心对到指针（浏览器同款行为），
-                  // 再以这个新位置为基准继续拖。
-                  _grab = rH / 2;
-                  final wanted = ((y - _grab) / travel) * pos.maxScrollExtent;
-                  _dragStartPixels =
-                      wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-                  // 「按在远处轨道」这一下本身就是一次大跨度跳转，先降级再落地，
-                  // 免得第一帧就撞上整屏卡片的构建开销。
-                  if ((_dragStartPixels - pos.pixels).abs() >
-                      pos.viewportDimension * 0.5) {
-                    _scrubArmed = true;
-                    ThumbEngine.beginScrub();
-                  }
-                  seekNow(_dragStartPixels);
-                  if (_scrubArmed) _armHold();
-                }
-                _dragStartY = y;
-                _dragTarget = _dragStartPixels;
-                // 冻结换算比例：拖动过程中列表可能继续变长，比例一变手感就飘。
-                _scale = travel <= 0 ? 0 : pos.maxScrollExtent / travel;
-                // ?perf=1 诊断：这一拖开始时滚动条眼里的几何。滑块长度是否
-                // 等于「轨道 × 视口 ÷ 内容总高」，看这四个数就能对账。
-                if (perfOn) {
-                  perfMark('geo', data: {
-                    'extent': pos.maxScrollExtent.round(),
-                    'viewport': pos.viewportDimension.round(),
-                    'track': trackH.round(),
-                    'thumb': thumbH.round(),
-                    'pixels': pos.pixels.round(),
-                    'scale': _scale.round(),
-                  });
-                }
-              },
-              onVerticalDragUpdate: (d) {
-                _scrubMoves++;
-                _lastPointerY = d.localPosition.dy;
-                TaskScheduler.instance.noteInteraction(grace: _dragGrace);
-                final dy = d.localPosition.dy - _dragStartY;
-                final wanted = _dragStartPixels + dy * _scale;
-                _dragTarget =
-                    wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-                // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
-                final reopened = _revealY == null ||
-                    (d.localPosition.dy - _revealY!).abs() > 120;
-                // 只要真的在拖（超过 24px）就退成轻量卡：
-                //
-                // 以前要跨过一屏半才降级，于是「拖一下、松、再拖」的每一段
-                // 都在用真卡建整屏——拖动帧里塞进几十次卡片构建，手就追不上。
-                // 轻量卡画的是缓存里已有的图，视觉上几乎不变；停下 260ms 由
-                // _armHold 把真卡揭示回来。
-                if (!_scrubArmed &&
-                    reopened &&
-                    (_dragTarget - _dragStartPixels).abs() > 24) {
-                  _scrubArmed = true;
-                  _revealY = null;
-                  // 整段拖动按一次「滚动」处理：期间不冷解码、不唤醒卡片、
-                  // 不做增量载入、卡片先退成色块，松手时统一收尾。
-                  ThumbEngine.beginScrub();
-                }
-                if (_scrubArmed) _armHold();
-                seekSoon(_dragTarget);
-              },
-              onVerticalDragEnd: (_) {
-                _finishDrag(seekNow);
-              },
-              onVerticalDragCancel: () {
-                _finishDrag(seekNow);
-              },
+              onVerticalDragStart:
+                  vertical ? (d) => beginDrag(d.localPosition.dy) : null,
+              onVerticalDragUpdate:
+                  vertical ? (d) => updateDrag(d.localPosition.dy) : null,
+              onVerticalDragEnd:
+                  vertical ? (_) => _finishDrag(seekNow) : null,
+              onVerticalDragCancel:
+                  vertical ? () => _finishDrag(seekNow) : null,
+              onHorizontalDragStart:
+                  vertical ? null : (d) => beginDrag(d.localPosition.dx),
+              onHorizontalDragUpdate:
+                  vertical ? null : (d) => updateDrag(d.localPosition.dx),
+              onHorizontalDragEnd:
+                  vertical ? null : (_) => _finishDrag(seekNow),
+              onHorizontalDragCancel:
+                  vertical ? null : () => _finishDrag(seekNow),
               child: Stack(
                 // 不裁剪：滑块的圆角抗锯齿在轨道边缘那 1px 上会被硬裁成直边。
                 clipBehavior: Clip.none,
                 children: [
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: ValueListenableBuilder<List<ScrollTimeTick>>(
-                        valueListenable: galleryTimeTicks,
-                        builder: (context, ticks, _) {
-                          if (ticks.isEmpty || !_awake) {
-                            return const SizedBox.shrink();
-                          }
-                          final annotations = <Widget>[];
-                          var lastYearY = -1000.0;
-                          for (final tick in ticks) {
-                            if (!tick.major) continue;
-                            final contentOffset =
-                                tick.frac * galleryTimeContentExtent;
-                            final tickProgress = pos.maxScrollExtent <= 0
-                                ? 0.0
-                                : (contentOffset / pos.maxScrollExtent)
-                                    .clamp(0.0, 1.0);
-                            final y = travel * tickProgress + rH / 2;
-                            if (y - lastYearY < 64) continue;
-                            lastYearY = y;
-                            annotations.add(Positioned(
-                              top: y - 1,
-                              right: 12,
-                              width: 4,
-                              height: 2,
-                              child: const DecoratedBox(
-                                decoration:
-                                    BoxDecoration(color: Color(0x59FFFFFF)),
-                              ),
-                            ));
-                            annotations.add(Positioned(
-                              top: (y - 8)
-                                  .clamp(0.0, math.max(0.0, trackH - 16)),
-                              right: 32,
-                              child: Text(
-                                tick.label.split('年').first,
-                                style: Tx.faint.copyWith(
-                                  fontSize: 10,
-                                  color: Pal.text3,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures()
-                                  ],
+                  // 时间轴刻度和年份气泡只属于图库那一条竖向滚动条：
+                  // 横向（表格列）滚的是列，不是时间，画上去只会是噪声。
+                  if (vertical)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ValueListenableBuilder<List<ScrollTimeTick>>(
+                          valueListenable: galleryTimeTicks,
+                          builder: (context, ticks, _) {
+                            if (ticks.isEmpty || !_awake) {
+                              return const SizedBox.shrink();
+                            }
+                            final annotations = <Widget>[];
+                            var lastYearY = -1000.0;
+                            for (final tick in ticks) {
+                              if (!tick.major) continue;
+                              final contentOffset =
+                                  tick.frac * galleryTimeContentExtent;
+                              final tickProgress = pos.maxScrollExtent <= 0
+                                  ? 0.0
+                                  : (contentOffset / pos.maxScrollExtent)
+                                      .clamp(0.0, 1.0);
+                              final y = travel * tickProgress + rH / 2;
+                              if (y - lastYearY < 64) continue;
+                              lastYearY = y;
+                              annotations.add(Positioned(
+                                top: y - 1,
+                                right: 12,
+                                width: 4,
+                                height: 2,
+                                child: const DecoratedBox(
+                                  decoration:
+                                      BoxDecoration(color: Color(0x59FFFFFF)),
                                 ),
-                              ),
-                            ));
-                          }
-                          final previewPixels = _dragging
-                              ? _dragTarget
-                              : _hover
-                                  ? (((_hoverY - rH / 2) / travel)
-                                          .clamp(0.0, 1.0)) *
-                                      pos.maxScrollExtent
-                                  : pos.pixels;
-                          final label = galleryTimeLabelAt(previewPixels);
-                          if (label.isNotEmpty) {
-                            final bubbleY = (_dragging ? rTop : _hoverY) - 16;
-                            annotations.add(Positioned(
-                              right: 28,
-                              top: bubbleY.clamp(
-                                  0.0, math.max(0.0, trackH - 32)),
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: const Color(0xF2171C23),
-                                  borderRadius:
-                                      BorderRadius.circular(Radii.control),
-                                  border: Border.all(color: Pal.accentLine),
-                                  boxShadow: const [
-                                    BoxShadow(
-                                      color: Color(0x66000000),
-                                      blurRadius: 12,
-                                      offset: Offset(0, 4),
-                                    )
-                                  ],
+                              ));
+                              annotations.add(Positioned(
+                                top: (y - 8)
+                                    .clamp(0.0, math.max(0.0, trackLen - 16)),
+                                right: 32,
+                                child: Text(
+                                  tick.label.split('年').first,
+                                  style: Tx.faint.copyWith(
+                                    fontSize: 10,
+                                    color: Pal.text3,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures()
+                                    ],
+                                  ),
                                 ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 7),
-                                  child: Text(
-                                    label,
-                                    style: Tx.body2.copyWith(
-                                      color: Pal.text,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
+                              ));
+                            }
+                            final previewPixels = _dragging
+                                ? _dragTarget
+                                : _hover
+                                    ? (((_hoverY - rH / 2) / travel)
+                                            .clamp(0.0, 1.0)) *
+                                        pos.maxScrollExtent
+                                    : pos.pixels;
+                            final label = galleryTimeLabelAt(previewPixels);
+                            if (label.isNotEmpty) {
+                              final bubbleY = (_dragging ? rTop : _hoverY) - 16;
+                              annotations.add(Positioned(
+                                right: 28,
+                                top: bubbleY.clamp(
+                                    0.0, math.max(0.0, trackLen - 32)),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xF2171C23),
+                                    borderRadius:
+                                        BorderRadius.circular(Radii.control),
+                                    border: Border.all(color: Pal.accentLine),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x66000000),
+                                        blurRadius: 12,
+                                        offset: Offset(0, 4),
+                                      )
+                                    ],
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 7),
+                                    child: Text(
+                                      label,
+                                      style: Tx.body2.copyWith(
+                                        color: Pal.text,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ));
-                          }
-                          return Stack(
-                              clipBehavior: Clip.none, children: annotations);
-                        },
+                              ));
+                            }
+                            return Stack(
+                                clipBehavior: Clip.none, children: annotations);
+                          },
+                        ),
                       ),
                     ),
-                  ),
                   // 高亮横线：滑块画成一条水平亮线，不做竖条。
                   //
                   // 纵向滚动的滑块用横线表达，沿用 Windows「照片」那条时间轴
@@ -1257,46 +1505,36 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                   // 线形态只有 2px 高的一条，没有轨道的话根本看不出「这里能
                   // 滚、能拖」；块形态虽然能看见，轨道也在告诉用户剩余行程
                   // 有多长。8% 只在悬停出现，静止时完全不占视觉。
-                  // 位置与滑块同一中线，宽度 1px，块形态时被 6px 的块盖住，
-                  // 不会多出一个「两个东西」的错觉。
+                  // 位置与滑块同一中线，宽度 1px（竖向是那条 24px 窄带的正中，
+                  // 横向是窄带的正中），不会多出一个「两个东西」的错觉。
                   if (_hover || _dragging || _awake)
+                    vertical
+                        ? Positioned(
+                            top: 0,
+                            bottom: 0,
+                            left: (c.maxWidth - 1) / 2,
+                            width: 1,
+                            child: const ColoredBox(color: Pal.scrollTrack),
+                          )
+                        : Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: (c.maxHeight - 1) / 2,
+                            height: 1,
+                            child: const ColoredBox(color: Pal.scrollTrack),
+                          ),
+                  // 竖向这里不画竖滑块：位置由轨道里那条横线
+                  // （[ScrollLineIndicator]）表达，再画一根竖条就是同一件事两个
+                  // 形状。淡轨道照旧保留——它告诉用户「这条窄带能滚、能拖」。
+                  // 横向（表格列）保持原来的滑块。
+                  if (!vertical)
                     Positioned(
-                      top: 0,
-                      bottom: 0,
-                      right: (c.maxWidth - 1) / 2,
-                      width: 1,
-                      child: const ColoredBox(color: Color(0x14FFFFFF)),
+                      left: rTop,
+                      bottom: (c.maxHeight - barW) / 2,
+                      width: rH,
+                      height: barW,
+                      child: grabBox(),
                     ),
-                  Positioned(
-                    // 竖条：宽度跟着悬停/拖动变，高度是比例高度；退化成线时
-                    // 高度 2px、宽度和横向位置都不变，只是变薄，不另起一套。
-                    top: _lineForm ? rTop + rH / 2 - 1 : rTop,
-                    right: (c.maxWidth - barW) / 2,
-                    width: barW,
-                    height: _lineForm ? 2 : rH,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: _dragging
-                            ? const Color(0xFFFFFFFF)
-                            : _hover
-                                ? const Color(0xD9FFFFFF)
-                                : _awake
-                                    ? const Color(0x8CFFFFFF)
-                                    : const Color(0x59FFFFFF),
-                        borderRadius:
-                            BorderRadius.circular(_lineForm ? 1 : barW / 2),
-                        boxShadow: _dragging || _hover
-                            ? const [
-                                BoxShadow(
-                                  color: Color(0x59FFFFFF),
-                                  blurRadius: 10,
-                                  spreadRadius: 1,
-                                ),
-                              ]
-                            : null,
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),

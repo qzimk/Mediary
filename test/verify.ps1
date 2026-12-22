@@ -59,12 +59,22 @@ $hash = (& git -C $root rev-parse --short HEAD 2>$null | Select-Object -First 1)
 if ($hash -and (Test-Path -LiteralPath $log)) {
   $esc = [regex]::Escape($hash)
   # 审计日志是追加的；同一个 hash 可能先被误记 NO-GATE、后被补记 GATED。以最后一行为准。
-  $rows = @(Select-String -LiteralPath $log -Pattern ("^(GATED|NO-GATE)\s+" + $esc + "\s") -ErrorAction SilentlyContinue)
+  $rows = @(Select-String -LiteralPath $log -Pattern ("^(GATED|NO-GATE|PENDING)\s+" + $esc + "\s") -ErrorAction SilentlyContinue)
   $lastTag = $null
   if ($rows.Count -gt 0) {
-    $lastTag = if ($rows[$rows.Count - 1].Line -match '^GATED') { 'GATED' } else { 'NO-GATE' }
+    $last = $rows[$rows.Count - 1].Line
+    if ($last -match '^GATED') { $lastTag = 'GATED' }
+    elseif ($last -match '^PENDING') { $lastTag = 'PENDING' }
+    else { $lastTag = 'NO-GATE' }
   }
-  if ($lastTag -eq 'NO-GATE') {
+  if ($lastTag -eq 'PENDING') {
+    if ($AuditHead) {
+      Write-Host ("=== 验证失败：HEAD {0} 还没有 pre-push 门禁结果（PENDING）===" -f $hash) -ForegroundColor Red
+      exit 1
+    }
+    Write-Host ("[Mediary] 提示：HEAD {0} 是 PENDING（提交档只做轻量检查）；push 前会跑全量门禁。" -f $hash) -ForegroundColor DarkYellow
+  }
+  elseif ($lastTag -eq 'NO-GATE') {
     if ($AuditHead) {
       Write-Host ("=== 验证失败：HEAD {0} 是绕过门禁的提交（NO-GATE）===" -f $hash) -ForegroundColor Red
       exit 1

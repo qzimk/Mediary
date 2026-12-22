@@ -1595,7 +1595,7 @@ class _MiniButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          // 0x1FE8B473 是换 zinc 之前那版暖琥珀，一屏中性灰里只有它是黄的；
+          // 换 zinc 之前那版是暖琥珀，一屏中性灰里只有它是黄的；
           // 同时它又戴着一条 accent 描边，「填充 + 描边」两套状态表达叠在一起。
           // 收敛成：浅白面 + 无描边。
           color: Pal.accentSoft,

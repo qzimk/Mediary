@@ -16,6 +16,7 @@ import 'imps/local_service.dart';
 import 'imps/mesh.dart';
 import 'imps/zip.dart';
 import 'perf.dart';
+import 'perf/frames.dart';
 import 'perf/tasks.dart';
 import 'plat/files.dart';
 import 'plat/thumb_cache.dart';
@@ -333,9 +334,11 @@ class ThumbEngine {
       return result;
     }).whenComplete(() {
       _pending.remove(key);
+      ThumbGauge.add(-1);
     });
 
     _pending[key] = future;
+    ThumbGauge.add(1);
     return future;
   }
 
@@ -683,7 +686,8 @@ class ThumbEngine {
     // The old second full decode of the source was the dominant per-card cost.
     final codec =
         await ui.instantiateImageCodec(bytes, targetWidth: _thumbW(item, surface));
-    final frame = await codec.getNextFrame();
+    final frame = await traceSpanAsync('thumbGetFrame', () => codec.getNextFrame(),
+        thresholdMs: 5);
     final image = frame.image;
     final tDecode = sw?.elapsedMilliseconds ?? 0;
     final aspect = image.height / image.width;
@@ -694,7 +698,9 @@ class ThumbEngine {
     int minAlpha = 255;
     Uint8List? outBytes;
     var fmt = 'png';
-    final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final raw = await traceSpanAsync(
+        'thumbToBytes', () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+        thresholdMs: 5);
     if (raw != null) {
       final pixels = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
       // 主色 / alpha / 构图重心 / JPEG 重编码**全部在独立 isolate 里算**。
@@ -708,8 +714,14 @@ class ThumbEngine {
       // 实测（S5 切到首页那一刻）连着两条 `STALL 767ms` / `STALL 871ms`，
       // 中间只隔 50ms——UI isolate 被整段占住，紧随其后那一帧 `wait=785`。
       // 限成 3 路：单张的耗时不变，尖峰从「几十份一起拷」变成「三份一起拷」。
-      final res = await _PixelGate.run(() => compute(_thumbPixelWorker,
-          _ThumbPixels(pixels, thumbWidth, thumbHeight)));
+      final res = await traceSpanAsync(
+          'thumbCompute',
+          () => _PixelGate.run(() => traceSpan(
+              'thumbComputeSpawn',
+              () => compute(
+                  _thumbPixelWorker, _ThumbPixels(pixels, thumbWidth, thumbHeight)),
+              thresholdMs: 5)),
+          thresholdMs: 5);
       dominant = res.dominant;
       minAlpha = res.minAlpha;
       item.focalX = res.fx;

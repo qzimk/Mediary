@@ -105,7 +105,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
                             height: 30,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
-                              // 原来是 0x1FE8B473 的暖琥珀——换 zinc 之前那一版的残渣，
+                              // 原来是暖琥珀（换 zinc 之前那一版的残渣），
                               // 在一屏中性灰里只有它是黄的。现在跟分段控件同一档面。
                               color: Pal.accentSoft,
                               borderRadius: BorderRadius.circular(Radii.control),

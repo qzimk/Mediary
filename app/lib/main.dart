@@ -9,6 +9,7 @@ import 'package:media_kit/media_kit.dart';
 import 'src/centers.dart';
 import 'src/design/tokens.dart';
 import 'src/library.dart';
+import 'src/meta/edit.dart';
 import 'src/models.dart';
 import 'src/imps/local_service.dart';
 import 'src/perf.dart';
@@ -204,6 +205,12 @@ void main(List<String> args) {
   // 还没开始操作」的那段窗口。
   WidgetsBinding.instance.addPostFrameCallback((_) {
     Timer(const Duration(milliseconds: 1500), prewarmAudioEngine);
+    // 元数据引擎也在首帧后预热：exiftool 的常驻进程要 400ms 左右才完成
+    // 初始化，等用户点进表格视图再起，那 400ms 就正好压在「第一行有没有
+    // 值」上；提前起好后，读一行只剩十几毫秒。
+    Timer(const Duration(milliseconds: 1200), () {
+      unawaited(MetaEditController.instance.warmUp());
+    });
   });
 }
 
@@ -393,6 +400,11 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           for (final candidate in LibraryView.values) {
             if (candidate.name == v) lib.setView(candidate);
           }
+        } else if (line.startsWith('ptab=')) {
+          // 灯箱页签（预览 / 信息）：位置随窗口宽度浮动，注入鼠标点不准。
+          final v = line.substring(5).trim();
+          traceLog('DBG ptab=$v ready=${PreviewOverlay.debugTab != null}');
+          PreviewOverlay.debugTab?.call(v);
         } else if (line.startsWith('tedit=')) {
           // 表格视图的「双击进编辑」是鼠标事件，注入双击的坐标会随 DPI、
           // 侧栏宽度漂移（PostMessage 已经证明不可靠）。这条通道直接把
@@ -401,6 +413,14 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         } else if (line.startsWith('tsort=')) {
           // 表格视图：按列排序一次（等价于点一下表头）。
           TableView.debugSort?.call(line.substring(6).trim());
+        } else if (line.startsWith('thscroll=')) {
+          // 表格视图：把右侧元数据列横滚到指定位移（负数 = 最右），
+          // 用来证明窄窗口下能一路滚到最后一列。
+          final px = double.tryParse(line.substring(9).trim()) ?? -1;
+          TableView.debugHScroll?.call(px);
+        } else if (line.startsWith('tcommit=')) {
+          // 表格视图：把正在编辑的单元格改成这段文字并提交（= 打字 + 回车）。
+          TableView.debugCommitEdit?.call(line.substring(8));
         } else if (line.startsWith('fold=')) {
           // 文件夹视图：按序号折叠 / 展开第 n 段（点标题是鼠标事件，同理）。
           FolderView.debugToggleIndex

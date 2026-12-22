@@ -525,7 +525,7 @@ class MetaEditController extends ChangeNotifier {
   List<MetaFieldSpec> fieldsFor(MediaItem item) {
     final fmt = formatOfName(item.name);
     if (!fmt.writable) return const [];
-    return specsFor(fmt);
+    return writableSpecsFor(fmt);
   }
 
   /// 读这个文件当前的字段值。null = 读不出来（不是"空的"）。
@@ -536,8 +536,52 @@ class MetaEditController extends ChangeNotifier {
     final path = item.absPath;
     if (path == null || path.isEmpty) return null;
     final fmt = formatOfName(item.name);
-    if (!fmt.writable) return null;
+    if (specsFor(fmt).isEmpty) return null;
     return _writer.readValues(path, fmt);
+  }
+
+  /// 预热读取引擎：表格一打开就调，把常驻进程的冷启动提前到用户还没盯住
+  /// 某一行的时候（首次冷启动实测约 450ms，正好卡在「第一行有没有值」上）。
+  Future<void> warmUp() => _writer.warmUp();
+
+  /// 上一批批读是否走了「常驻超时 → 一次性重试」的回退路。只给日志用。
+  bool get lastReadFellBack => _writer.lastReadFellBack;
+
+  /// 批量读：一次进程读一整屏。
+  ///
+  /// 逐行读 = 逐行起停 exiftool（单次 280–370ms，几乎全是启动开销），
+  /// 一屏 30 行就要 10 秒。这里合并成一条命令，读不出来的项记 null。
+  /// 返回以 [MediaItem.cacheKey] 为键，「键不存在」= 这次没请求它。
+  Future<Map<String, Map<MetaField, Object?>?>> readMany(
+      List<MediaItem> items) async {
+    final out = <String, Map<MetaField, Object?>?>{};
+    final jobs = <MapEntry<String, MetaFormat>>[];
+    final jobKey = <String, String>{}; // path -> cacheKey
+    for (final item in items) {
+      final path = item.absPath;
+      final fmt = formatOfName(item.name);
+      // 能不能读由「这个格式有没有字段」决定，而不是「能不能写」：TIFF 与视频
+      // 只读，但它们的元数据照样要显示。
+      if (path == null ||
+          path.isEmpty ||
+          specsFor(fmt).isEmpty) {
+        out[item.cacheKey] = null;
+        continue;
+      }
+      jobs.add(MapEntry(path, fmt));
+      jobKey[path] = item.cacheKey;
+    }
+    if (jobs.isEmpty) return out;
+    final got = await _writer.readValuesMany(jobs);
+    got.forEach((path, values) {
+      final key = jobKey[path];
+      if (key != null) out[key] = values;
+    });
+    // 引擎把某个路径漏掉了：按读不出算，不留「读了一半」的中间态。
+    for (final e in jobKey.entries) {
+      out.putIfAbsent(e.value, () => null);
+    }
+    return out;
   }
 
   /// 给界面的一句话说明：为什么这个文件不能改。
@@ -569,6 +613,9 @@ class MetaEditController extends ChangeNotifier {
       case MetaFieldType.coordinate:
       case MetaFieldType.text:
         return text;
+      case MetaFieldType.seconds:
+        // 时长目前只读，这条分支只是为了让类型判断保持穷尽。
+        return double.tryParse(text);
     }
   }
 
@@ -595,6 +642,7 @@ class MetaEditController extends ChangeNotifier {
   /// 把要写的值转成界面上回显的文本。
   static String displayValue(MetaFieldSpec spec, Object? v) {
     if (v == null) return '';
+    if (spec.type == MetaFieldType.seconds) return '$v 秒';
     if (v is DateTime) {
       String two(int n) => n.toString().padLeft(2, '0');
       return '${v.year}-${two(v.month)}-${two(v.day)} ${two(v.hour)}:${two(v.minute)}:${two(v.second)}';

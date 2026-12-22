@@ -32,6 +32,36 @@ class Pal {
   static const Color paper = Color(0xFFDEDDD8);
   /// 纸上的字迹线：不是真字，只是三根线示意「这页有字」。
   static const Color paperInk = Color(0xFFA9A8A2);
+
+  // ---- 滚动条抓手 ----
+  //
+  // 滚动条是唯一一处允许「有色」的常驻控件：参照 Windows 11「照片」那条，
+  // 抓手是天蓝（系统强调色附近），四档只改透明度、不改色相——静止时淡到
+  // 几乎看不见，拖动时满亮度。
+  //
+  // 组件（[SlimScrollbar]）只认这几个名字，不再出现任何色值；竖向、横向、
+  // 以后任何复用它的地方都读同一份。目前应用只有一套深色主题、没有主题
+  // 切换入口，所以这里是静态常量——将来做主题对象时，这五个就是它必须
+  // 提供的字段。
+  /// 抓手的基色（Windows 11 强调蓝偏亮一档）。
+  static const Color scrollGrab = Color(0xFF4CC2FF);
+  /// 静止档：只剩一个影子。
+  static const Color scrollGrabIdle = Color(0x594CC2FF);
+  /// 刚滚过一段、还没悬停：淡。
+  static const Color scrollGrabAwake = Color(0x8C4CC2FF);
+  /// 悬停。
+  static const Color scrollGrabHover = Color(0xD94CC2FF);
+  /// 拖动：满亮度。
+  static const Color scrollGrabDrag = Color(0xFF4CC2FF);
+  /// 轨道：极淡的一条 1px 线，只在悬停 / 滚动时出现。
+  static const Color scrollTrack = Color(0x14FFFFFF);
+
+  /// 滚动指示横线：纯白。
+  ///
+  /// 那条横线只回答「现在滚到哪」，不该再带一个色相去和内容抢注意力；
+  /// 三档反馈全部交给粗细（3 静止 / 4 悬停 / 6 拖动）。蓝色抓手
+  /// [scrollGrab*] 留给「块形态」的滑块，两者不是同一个东西。
+  static const Color scrollLine = Color(0xFFFFFFFF);
 }
 
 /// 字重系统。

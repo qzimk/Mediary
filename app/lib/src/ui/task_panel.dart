@@ -135,13 +135,13 @@ class _PanelBody extends StatelessWidget {
   ///   文件名单行省略（[TextOverflow.ellipsis]）。
   static const double _panelWidth = 320;
 
-  /// 列表先显示的紧凑行数；超出后在浮层内部滚动。单行基准是 [Rows.compact]（44），
+  /// 列表先显示的紧凑行数；超出后在浮层内部滚动。单行基准是 [Rows.compact]（48），
   /// 失败条目的错误原文允许第二行、由内容撑开，不在这里写死条目高度。
   static const int _visibleRows = 6;
 
-  /// 列表区最大高度：[_visibleRows] × [Rows.compact]（44）= 264。
-  /// 整幅浮层的高度 = 列表 264 + 顶栏 [Rows.section]（28）+ 顶栏与列表间距
-  /// [Insets.sm]（8）+ 上下内边距 2 × [Insets.sm]（8）= 316；少于这些条目时
+  /// 列表区最大高度：[_visibleRows] × [Rows.compact]（48）= 288。
+  /// 整幅浮层的高度 = 列表 288 + 顶栏 [Rows.section]（28）+ 顶栏与列表间距
+  /// [Insets.sm]（8）+ 上下内边距 2 × [Insets.sm]（8）= 340；少于这些条目时
   /// 按内容收窄（[MainAxisSize.min]），不出现空白面板。
   static double get _listMaxHeight => _visibleRows * Rows.compact;
 

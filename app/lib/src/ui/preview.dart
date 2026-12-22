@@ -59,6 +59,10 @@ class PreviewOverlay extends StatefulWidget {
   /// 会一直跟到这个预览关掉——中途构视图跑完也不改口，因为 `list` 是快照。
   final bool partial;
 
+  /// 取证通道：切灯箱页签（`preview` / `info`）。页签的位置随窗口宽度浮动，
+  /// 注入鼠标点不准；这条通道只在预览开着时指向真实实现。
+  static void Function(String tab)? debugTab;
+
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
 }
@@ -108,6 +112,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   @override
   void initState() {
     super.initState();
+    PreviewOverlay.debugTab = _debugTab;
     _railOpen = lsGet('mediary.ui.preview.rail') != 'closed';
     final savedW = double.tryParse(lsGet('mediary.ui.preview.rail.w') ?? '');
     if (savedW != null && savedW.isFinite) {
@@ -135,64 +140,29 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     if (old.index != widget.index) _scheduleCenter();
   }
 
-  /// 预览里也能改元数据：不必先关预览、再去右侧信息面板找同一个文件的编辑框。
+  /// 灯箱里的两个页签：0 = 预览（图），1 = 信息（可编辑的元数据）。
   ///
-  /// 用弹层而不是把编辑器塞进 268px 的元数据栏——那栏每行只有 70px 宽的标签
-  /// 加一格输入，塞进去每个字段都会被压成一条。弹层里给足宽度，写完后
-  /// 栏里的数值会跟着索引回写刷新。
-  Future<void> _editMeta(MediaItem item) async {
-    await showDialog<void>(
-      context: context,
-      barrierColor: const Color(0xCC000000),
-      builder: (ctx) => Dialog(
-        backgroundColor: Pal.bg2,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(Radii.control),
-          side: BorderSide(color: Pal.line),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 620, maxHeight: 620),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Tx.body2.copyWith(
-                            color: Pal.text, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => Navigator.of(ctx).pop(),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(Icons.close, size: 16, color: Pal.text3),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: MetaEditorPanel(lib: widget.lib, item: item),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  /// 元数据原来是弹窗：点右栏「元数据」，整个灯箱被压暗，弹层盖在图上。
+  /// 弹层和灯箱是两套版式，同一个文件在「看」和「改」之间来回切要开关一次
+  /// 弹窗；现在它是灯箱自己的第二个页签，用同一块区域、同一套底色。
+  ///
+  /// 两页用 [IndexedStack] 叠着，**不是**按页签重建：切到信息再切回预览，
+  /// 预览那棵树一直挂着，`PreviewStage` 的 State 和已经解出来的图都还在，
+  /// 不会重新解码一遍。
+  int _tab = 0;
+
+  /// 信息页在被点开之前不建：`MetaEditorPanel` 一建就要读一次文件
+  /// （起一个 exiftool 进程），只是看一眼图的预览不该付这笔钱。
+  bool _infoBuilt = false;
+
+  void _selectTab(int tab) {
+    setState(() {
+      _tab = tab;
+      if (tab == 1) _infoBuilt = true;
+    });
   }
+
+  void _debugTab(String tab) => _selectTab(tab == 'info' ? 1 : 0);
 
   void _scheduleCenter() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -209,6 +179,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   @override
   void dispose() {
+    PreviewOverlay.debugTab = null;
     _strip.dispose();
     _railGhost.dispose();
     super.dispose();
@@ -271,7 +242,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                       item: item,
                       onClose: widget.onClose,
                       onToggle: _toggleRail,
-                      onEdit: () => _editMeta(item),
+                      onEdit: () => _selectTab(1),
                     ),
                   )
                 : const ColoredBox(color: Color(0xD90B0C0E)),
@@ -287,39 +258,67 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           top: 0,
           right: inset,
           bottom: _stripH,
-          child: Stack(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // 页签挂在图的左上角：切页签换的只是下面这一块的内容，页签本身
+              // 不能跟着动，否则每切一次都要重新找一次位置。
               Padding(
-                padding: const EdgeInsets.fromLTRB(56, 26, 56, 18),
-                child: PreviewStage(
-                  key: ValueKey(item.id),
-                  item: item,
-                  thumbs: widget.thumbs,
-                  onOpenExternal: () {},
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _tabButton('预览', 0),
+                    const SizedBox(width: 2),
+                    _tabButton('信息', 1),
+                  ],
                 ),
               ),
-              Positioned(
-                left: 12,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: _NavButton(
-                    icon: Icons.chevron_left,
-                    enabled: widget.index > 0,
-                    onTap: () => widget.onIndex(widget.index - 1),
-                  ),
-                ),
-              ),
-              Positioned(
-                right: 12,
-                top: 0,
-                bottom: 0,
-                child: Center(
-                  child: _NavButton(
-                    icon: Icons.chevron_right,
-                    enabled: widget.index < widget.list.length - 1,
-                    onTap: () => widget.onIndex(widget.index + 1),
-                  ),
+              Expanded(
+                child: IndexedStack(
+                  index: _tab,
+                  sizing: StackFit.expand,
+                  children: [
+                    Stack(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(56, 14, 56, 18),
+                          child: PreviewStage(
+                            key: ValueKey(item.id),
+                            item: item,
+                            thumbs: widget.thumbs,
+                            onOpenExternal: () {},
+                          ),
+                        ),
+                        Positioned(
+                          left: 12,
+                          top: 0,
+                          bottom: 0,
+                          child: Center(
+                            child: _NavButton(
+                              icon: Icons.chevron_left,
+                              enabled: widget.index > 0,
+                              onTap: () => widget.onIndex(widget.index - 1),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          right: 12,
+                          top: 0,
+                          bottom: 0,
+                          child: Center(
+                            child: _NavButton(
+                              icon: Icons.chevron_right,
+                              enabled:
+                                  widget.index < widget.list.length - 1,
+                              onTap: () => widget.onIndex(widget.index + 1),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    _infoPane(item),
+                  ],
                 ),
               ),
             ],
@@ -435,6 +434,89 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           child: PaneGhostOverlay(ghost: _railGhost),
         ),
       ],
+    );
+  }
+
+  /// 一个页签：字 + 下面那根 2px 的指示条。
+  ///
+  /// 不用 TabBar：那是 Material 的页签，自带 48 的分割与一整套主题色，
+  /// 放进灯箱这块黑底上会多出一条谁也没要的横线。这里只要两颗字。
+  Widget _tabButton(String label, int index) {
+    final active = _tab == index;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _selectTab(index),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.2,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active
+                      ? const Color(0xF2FFFFFF)
+                      : const Color(0x73FFFFFF),
+                ),
+              ),
+              const SizedBox(height: 6),
+              AnimatedContainer(
+                duration: Motion.tap,
+                curve: Motion.standard,
+                width: 18,
+                height: 2,
+                decoration: BoxDecoration(
+                  color: active ? Pal.accent : Colors.transparent,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 信息页：可编辑的元数据。字段与编辑能力和弹窗时代完全一样
+  /// （同一个 [MetaEditorPanel]），只是从「盖在图上的一层」变成「灯箱里的一块」。
+  Widget _infoPane(MediaItem item) {
+    if (!_infoBuilt) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(56, 10, 56, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  height: 1.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xF2FFFFFF),
+                ),
+              ),
+              const SizedBox(height: 12),
+              // 换文件才换 State：面板里存着「改了哪几项」的编辑器实例，
+              // key 变了才该重读。
+              MetaEditorPanel(
+                key: ValueKey(item.id),
+                lib: widget.lib,
+                item: item,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -811,7 +893,7 @@ class _OvButton extends StatelessWidget {
           constraints: BoxConstraints(minWidth: label == null ? 30 : 0),
           decoration: BoxDecoration(
             // 灯箱里的控件压在任意画面上，本来就靠一层半透明填充立住；
-            // 原来还叠了一条常态描边 + active 时的琥珀底（0x33E8B473）——
+            // 原来还叠了一条常态描边 + active 时的琥珀底——
             // 一个按钮三种信号。状态只用填充深浅表达。
             color: active
                 ? const Color(0x3DFFFFFF)
@@ -3761,7 +3843,7 @@ String jsonTreeBody(String text) {
     final indent = line.length - trimmed.length;
     String color = '#c8d0dc';
     if (trimmed.startsWith('"') && trimmed.contains('":')) color = '#8fd3ff';
-    else if (RegExp(r'^(true|false|null|,?)').hasMatch(trimmed)) color = '#e8b473';
+    else if (RegExp(r'^(true|false|null|,?)').hasMatch(trimmed)) color = _css(Pal.text);
     else if (RegExp(r'^[-0-9]').hasMatch(trimmed)) color = '#9fe2b8';
     buffer.writeln('<div class="jline" style="padding-left:${indent * 9}px;color:$color">${_esc(trimmed)}</div>');
   }
@@ -3918,6 +4000,14 @@ List<List<String>> _parseCsv(String text) {
   return rows;
 }
 
+/// 把主题 token 变成 CSS 里的 `#rrggbb`。
+///
+/// 预览正文是 HTML 字符串，拿不到 Flutter 的 `Color`；但颜色仍只能有一个
+/// 来源，所以在边界处转一次，模板里不再手抄色值——否则主题一改，这里就是
+/// 最后一个漏改的地方（上一版就漏了一套琥珀色）。
+String _css(Color c) =>
+    '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
+
 String docShell(String body, {bool wide = false, bool codeStyle = false}) {
   return '''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -3933,15 +4023,15 @@ String docShell(String body, {bool wide = false, bool codeStyle = false}) {
   h1,h2,h3{color:#fff;line-height:1.35;margin:1.6em 0 .55em}
   h1{font-size:24px;margin-top:.4em} h2{font-size:18px;border-bottom:1px solid #ffffff14;padding-bottom:.3em} h3{font-size:15px}
   p{margin:0 0 1em}
-  a{color:#e8b473}
+  a{color:${_css(Pal.accent)}}
   code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:12px;background:#ffffff0d;padding:2px 5px;border-radius:4px}
   pre{background:#0a0c10;border:1px solid #ffffff12;border-radius:9px;padding:14px;overflow:auto;margin:1.2em 0}
   pre code{background:none;padding:0;font-size:11.5px;line-height:1.75}
-  blockquote{border-left:2px solid #e8b473;margin:1.2em 0;padding:.2em 0 .2em 16px;color:#b9c0cb}
+  blockquote{border-left:2px solid ${_css(Pal.accentLine)};margin:1.2em 0;padding:.2em 0 .2em 16px;color:#b9c0cb}
   ul,ol{padding-left:22px;margin:0 0 1em}
   table{border-collapse:collapse;width:100%;margin:1em 0;font-size:12px}
   th,td{border:1px solid #ffffff17;padding:7px 10px;text-align:left}
-  th{background:#ffffff0a;color:#e8b473;font-weight:500}
+  th{background:#ffffff0a;color:${_css(Pal.text2)};font-weight:500}
   img{max-width:100%;border-radius:8px}
   .code-wrap{display:flex;align-items:flex-start;background:#0a0c10;min-height:100%;}
   .gutter{flex:none;padding:16px 0 80px;width:52px;text-align:right;color:#3d4552;font:12px/1.75 ui-monospace,Consolas,monospace;user-select:none;border-right:1px solid #ffffff0a}

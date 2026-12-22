@@ -1,15 +1,9 @@
 #!/bin/sh
-# Mediary 提交门禁（硬关卡）
+# Mediary 轻量提交前检查。
 #
-# 默认口径：回归（run_all.ps1 -RequireAll，C8* 子集）+ 压测（stress.ps1 -RequireAll，gate 档）。
-# 两个 runner 都只有 PASS / FAIL：原生崩溃、无证据退出、指标超线、该跑的检查被跳过，
-# 全部拦。没有 "PASS-WITH-FLAKY" 这种放行状态。
-#
-# 想让这一次提交按全量跑（重建 + 全部回归 + 压测 full 档）：
-#   MEDIARY_GATE=full git commit ...
-#
-# 不要 --no-verify：post-commit 会记 NO-GATE 并落 .gate-bypass，下一次提交直接被拒，
-# 而且必须补跑全量门禁（test/gate.ps1 -ClearBypass）才能销账。
+# 重量门禁不在这一层：pre-push 会跑 test/gate.ps1 -Push（全量）。
+# 这里只挡暂存清单里的取证文件、构建产物、冲突标记、.ps1 语法和 .dart 格式。
+# 不用 --no-verify：真跳过了也没有本地历史保证，push 前仍会被全量门禁验。
 root=$(git rev-parse --show-toplevel)
 if command -v pwsh >/dev/null 2>&1; then
   PS_BIN=pwsh
@@ -19,15 +13,4 @@ else
   PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
 fi
 
-echo "[Mediary] pre-commit: 跑 test/gate.ps1 ..."
-if [ "$MEDIARY_GATE" = "full" ]; then
-  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1"
-else
-  "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Fast
-fi
-code=$?
-if [ $code -ne 0 ]; then
-  echo "[Mediary] 门禁未通过（exit $code），提交已拒绝。"
-  exit $code
-fi
-exit 0
+exec "$PS_BIN" $PS_ARGS -File "$root/test/precommit_light.ps1"

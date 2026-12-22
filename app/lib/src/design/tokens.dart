@@ -62,8 +62,8 @@ class Rows {
   const Rows._();
   /// 分组标签 / 侧栏目录项
   static const double section = 28;
-  /// 紧凑列表行（文件名 + 路径）
-  static const double compact = 44;
+  /// 紧凑列表行（文件名 + 路径）。与列表视图紧凑档同高：48。
+  static const double compact = 48;
   /// 列表视图里的单行文件
   static const double list = 56;
   /// 文档行：左侧一张纸，右侧两列元数据

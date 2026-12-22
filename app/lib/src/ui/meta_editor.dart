@@ -129,7 +129,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
       _unreadable = values == null;
       if (values == null) return;
       _quiet = true;
-      for (final spec in specsFor(_fmt)) {
+      for (final spec in writableSpecsFor(_fmt)) {
         final text = MetaEditController.displayValue(spec, values[spec.field]);
         final existing = _editors[spec.field];
         if (existing == null) {
@@ -237,6 +237,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
       MetaFieldType.dateTime => '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
       MetaFieldType.integer => '「${spec.label}」要填整数',
       MetaFieldType.coordinate => '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
+      MetaFieldType.seconds => '「${spec.label}」要填秒数',
       MetaFieldType.multiText || MetaFieldType.text => '「${spec.label}」里有写不进去的字符',
     };
   }
@@ -269,7 +270,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
               duration: const Duration(milliseconds: 120),
               child: Column(
                 children: [
-                  for (final spec in specsFor(_fmt)) _fieldRow(spec),
+                  for (final spec in writableSpecsFor(_fmt)) _fieldRow(spec),
                 ],
               ),
             ),

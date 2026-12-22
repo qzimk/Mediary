@@ -24,10 +24,139 @@ const double _kTableRowH = 36;
 const double _kTableHeadH = 32;
 const double _kTableCheckW = 34;
 const double _kTableThumbW = 62;
+const double _kTableNameW = 240;
 const double _kTableKindW = 78;
 const double _kTableSizeW = 84;
 const double _kTableModW = 102;
-const double _kTableShotW = 134;
+
+/// 一列元数据：列宽、表头文字、读哪个字段，全部写在声明里。
+///
+/// 表头与表体必须用同一份声明，不然每加一列就要在两处各改一次宽度，漏一处
+/// 就是表头和格子错列——这次一次铺开二十多列，手抄两遍一定会错。
+class _MetaColumn {
+  const _MetaColumn({
+    required this.width,
+    required this.label,
+    required this.fields,
+    this.editable = false,
+    this.sort,
+    this.info,
+  });
+
+  final double width;
+  final String label;
+
+  /// 同一列在不同容器里指向不同字段：图片的标题是 XMP Title，音频是 ID3
+  /// Title，视频是 ItemList Title。按顺序取第一个这个格式支持的。
+  final List<MetaField> fields;
+
+  /// 这一列允许双击进编辑。字段本身只读（拍摄参数、视频字段）时仍然不可改。
+  final bool editable;
+  final _SortCol? sort;
+
+  /// 表头里的 ℹ：说明这个值是从文件里哪个 tag 读的。null 表示不必解释。
+  final String? info;
+}
+
+/// 元数据列的顺序即界面顺序，跟 [metaSpecs] 的先后一致。
+const List<_MetaColumn> _kMetaColumns = [
+  _MetaColumn(
+    width: 134,
+    label: '拍摄时间',
+    fields: [MetaField.shotAt],
+    editable: true,
+    sort: _SortCol.shotAt,
+    info: '优先用文件里的 EXIF 拍摄时间，没有才退到索引里的时间。',
+  ),
+  _MetaColumn(
+    width: 200,
+    label: '标题',
+    fields: [MetaField.title, MetaField.audioTitle, MetaField.videoTitle],
+    editable: true,
+    info: '图片读 XMP:Title，音频读 ID3/ItemList:Title，视频读 ItemList:Title。',
+  ),
+  _MetaColumn(
+    width: 200,
+    label: '关键词',
+    fields: [MetaField.keywords],
+    editable: true,
+    info: 'XMP:Subject。写入时与文件里已有的关键词取并集，不覆盖。',
+  ),
+  _MetaColumn(width: 110, label: '相机厂商', fields: [MetaField.make]),
+  _MetaColumn(width: 110, label: '相机型号', fields: [MetaField.model]),
+  _MetaColumn(width: 120, label: '镜头', fields: [MetaField.lens]),
+  _MetaColumn(
+    width: 72,
+    label: 'ISO',
+    fields: [MetaField.iso],
+    info: 'EXIF:ISO，相机记录的感光度。',
+  ),
+  _MetaColumn(
+    width: 78,
+    label: '光圈',
+    fields: [MetaField.aperture],
+    info: 'EXIF:FNumber，镜头的 F 值。',
+  ),
+  _MetaColumn(
+    width: 88,
+    label: '快门',
+    fields: [MetaField.shutter],
+    info: 'EXIF:ExposureTime，曝光时间，形如 1/250。',
+  ),
+  _MetaColumn(
+    width: 78,
+    label: '焦距',
+    fields: [MetaField.focal],
+    info: 'EXIF:FocalLength，单位毫米。',
+  ),
+  _MetaColumn(
+    width: 68,
+    label: '方向',
+    fields: [MetaField.orientation],
+    info: 'EXIF:Orientation，1=正常 6=顺时针90° 8=逆时针90°。',
+  ),
+  _MetaColumn(width: 96, label: '纬度', fields: [MetaField.gpsLat]),
+  _MetaColumn(width: 96, label: '经度', fields: [MetaField.gpsLon]),
+  _MetaColumn(width: 76, label: '海拔', fields: [MetaField.gpsAlt]),
+  _MetaColumn(width: 200, label: '说明', fields: [MetaField.caption]),
+  _MetaColumn(width: 110, label: '作者', fields: [MetaField.creator]),
+  _MetaColumn(width: 120, label: '版权', fields: [MetaField.copyright]),
+  _MetaColumn(
+    width: 68,
+    label: '评级',
+    fields: [MetaField.rating],
+    info: 'XMP:Rating，0–5 星，与 Eagle 同一口径。',
+  ),
+  _MetaColumn(width: 110, label: '艺人', fields: [MetaField.audioArtist]),
+  _MetaColumn(width: 120, label: '专辑', fields: [MetaField.audioAlbum]),
+  _MetaColumn(width: 100, label: '专辑艺人', fields: [MetaField.audioAlbumArtist]),
+  _MetaColumn(width: 70, label: '年份', fields: [MetaField.audioYear]),
+  _MetaColumn(width: 68, label: '曲目', fields: [MetaField.audioTrack]),
+  _MetaColumn(width: 88, label: '流派', fields: [MetaField.audioGenre]),
+  _MetaColumn(width: 160, label: '备注', fields: [MetaField.audioComment]),
+  _MetaColumn(
+    width: 134,
+    label: '创建时间',
+    fields: [MetaField.videoCreated],
+    info: 'QuickTime:CreateDate，视频容器自带的时间。',
+  ),
+  _MetaColumn(
+    width: 120,
+    label: '编码',
+    fields: [MetaField.videoCodec],
+    info: 'QuickTime:CompressorID，如 avc1（H.264）。',
+  ),
+  _MetaColumn(width: 78, label: '时长', fields: [MetaField.videoDuration]),
+];
+
+/// 冻结在左边、不参与横向滚动的三列：勾选 / 缩略图 / 名称。
+const double _kTableFixedW = _kTableCheckW + _kTableThumbW + _kTableNameW;
+
+/// 右边这些元数据列的总宽。横向滚动的内容宽度就是它。
+final double _kTableMetaW = _kTableKindW +
+    _kTableSizeW +
+    _kTableModW +
+    _kMetaColumns.fold<double>(0, (sum, c) => sum + c.width);
 
 /// 可排序的列。标题 / 关键词不参与排序：它们要先读文件才知道值，按「还没读到」
 /// 排序会得到一堆空值堆在顶上的假顺序。
@@ -56,6 +185,19 @@ class TableView extends StatefulWidget {
   /// 就点偏；这条通道只在这条命令下调用 [_sortBy]，走的是同一条路径。
   static void Function(String col)? debugSort;
 
+  /// 取证通道：把右侧元数据列横向滚到某个位移（负数 = 滚到最右）。
+  ///
+  /// 横向滚动条只有 10px 高、thumb 位置随窗口变，鼠标注入点不准；截图要证明
+  /// 的恰恰是「窄窗口下能一路横滚到最后一列」。
+  static void Function(double px)? debugHScroll;
+
+  /// 取证通道：把正在编辑的单元格改成这段文字并提交（等价于「打字 + 回车」）。
+  ///
+  /// 无人值守环境里没有能聚焦到 TextField 的键盘注入（应用是 NOACTIVATE 的），
+  /// 而验收要证明的正是「格子里的改动真的写进了文件」。这条命令只做那两步
+  /// 按键动作，后面走的是同一条 [_commitEdit] → 控制器 → exiftool。
+  static void Function(String text)? debugCommitEdit;
+
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
@@ -77,8 +219,16 @@ class _TableViewState extends State<TableView> {
   final Set<String> _reading = <String>{};
   Timer? _metaTimer;
 
+  /// 是否已经有一条泵在跑（见 [_pumpMeta] 里的说明）。
+  bool _pumpRunning = false;
+
   _TableEdit? _editing;
   final _DoubleTap _dbl = _DoubleTap();
+
+  /// 右侧元数据列的横向滚动。表头是唯一挂在这个控制器上的滚动体（一个
+  /// 控制器只能挂一个位置），表体每一行按它的位移做同样的平移——表头与
+  /// 表体因此永远同步，不会出现「表头走了、格子没走」的错列。
+  final ScrollController _h = ScrollController();
 
   _SortCol? _sortCol;
   bool _asc = true;
@@ -96,12 +246,27 @@ class _TableViewState extends State<TableView> {
     super.initState();
     TableView.debugBeginEdit = _debugBeginEdit;
     TableView.debugSort = _debugSort;
+    TableView.debugHScroll = _debugHScroll;
+    TableView.debugCommitEdit = _debugCommitEdit;
+    _h.addListener(_onHScroll);
+    // 先把读取引擎叫起来：第一次读要付一次冷启动（约 450ms），别让它落在
+    // 第一屏那几行上。
+    unawaited(_ctl.warmUp());
+  }
+
+  /// 横向滚动时表体要跟着横移，这一下只能靠重建：行里的平移量是 build 期
+  /// 读的。滚的是一次只重建可见的那二三十行，代价就是一次普通布局。
+  void _onHScroll() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     TableView.debugBeginEdit = null;
     TableView.debugSort = null;
+    TableView.debugHScroll = null;
+    TableView.debugCommitEdit = null;
+    _h.dispose();
     _metaTimer?.cancel();
     _queue.clear();
     _editing?.controller.dispose();
@@ -185,65 +350,100 @@ class _TableViewState extends State<TableView> {
     if (_meta.containsKey(key) || _reading.contains(key) || _queued.contains(key)) {
       return;
     }
-    if (!formatOfName(item.name).writable) {
-      // 不能写的格式连读都不用读：结论是确定的（不支持），记下来就行。
+    if (specsFor(formatOfName(item.name)).isEmpty) {
+      // 这个容器没有可读的字段（未知格式）：结论是确定的，记下来就行，
+      // 不必为它起一次 exiftool。
       _meta[key] = null;
       return;
     }
     _queued.add(key);
     _queue.add(item);
+    // 这一行什么时候出现在屏幕上：和 METAREAD 的完成时间相减，就是
+    // 「行出现 → 值填上」的真实耗时（取证用，MEDIARY_TRACE 关掉时零开销）。
+    traceLog('METAQ ${item.name}');
     // 快速滚动时一帧换一屏，队列会一直长。只留最近的那几十行：留在前头的
     // 早就滚出视口了，读它们只是在白起 exiftool 进程。
     while (_queue.length > 30) {
       _queued.remove(_queue.removeAt(0).cacheKey);
     }
-    _metaTimer ??= Timer(const Duration(milliseconds: 260), _pumpMeta);
+    // 首次进来先快一拍（60ms）把第一屏送出去：这一屏空着等 260ms 再开始读，
+    // 用户看到的就是「读不出来」。之后的批次才用 220ms 合并快速滚动。
+    _metaTimer ??= Timer(
+        Duration(milliseconds: _meta.isEmpty ? 60 : 220), _pumpMeta);
   }
 
   Future<void> _pumpMeta() async {
     _metaTimer = null;
-    while (_queue.isNotEmpty && mounted) {
-      final item = _queue.removeAt(0);
-      final key = item.cacheKey;
-      _queued.remove(key);
-      _reading.add(key);
-      Map<MetaField, Object?>? values;
-      try {
-        values = await _ctl.readCurrent(item);
-      } on Object {
-        values = null;
+    // 同一时刻只允许一条泵在跑。`_metaTimer` 只表示「定时器在不在」，
+    // 不表示「上一批回来了没有」：第一批还在 await 时新入队的行会再起一个
+    // 定时器，于是两条泵并发读同一条 exiftool 管道——那次 20.4 秒的
+    // 「整屏读不出」就是这么来的。真在跑就把收尾交给这一轮 while 的下一次循环。
+    if (_pumpRunning) return;
+    _pumpRunning = true;
+    try {
+      while (_queue.isNotEmpty && mounted) {
+        // 一次读一整批：一屏 30 行逐行读 = 30 次 exiftool 起停，实测 4–8 秒；
+        // 合成一条命令后是「1 次启动 + 30 次解析」。
+        final batch = <MediaItem>[];
+        while (_queue.isNotEmpty && batch.length < 24) {
+          final item = _queue.removeAt(0);
+          _queued.remove(item.cacheKey);
+          _reading.add(item.cacheKey);
+          batch.add(item);
+        }
+        final t0 = DateTime.now();
+        Map<String, Map<MetaField, Object?>?> got;
+        try {
+          got = await _ctl.readMany(batch);
+        } on Object {
+          got = {for (final i in batch) i.cacheKey: null};
+        }
+        for (final item in batch) {
+          _reading.remove(item.cacheKey);
+        }
+        // fallback=1 表示这批不是常驻进程给的：常驻通道超时/坏掉，杀了重起
+        // 之后走了一次性进程。正常批一律是 0，grep 这个字段就能捞出异常批。
+        traceLog('METAREAD n=${batch.length} '
+            'ms=${DateTime.now().difference(t0).inMilliseconds} '
+            'fallback=${_ctl.lastReadFellBack ? 1 : 0} '
+            'names=${batch.map((e) => e.name).join(',')}');
+        if (!mounted) return;
+        setState(() => _meta.addAll(got));
       }
-      _reading.remove(key);
-      if (!mounted) return;
-      setState(() => _meta[key] = values);
+    } finally {
+      _pumpRunning = false;
+    }
+    // 收尾时队列又长了（这一轮最后一个 await 期间入队的行）：再排一拍，
+    // 不然它们会一直挂在「读取中…」上等下一次滚动。
+    if (mounted && _queue.isNotEmpty) {
+      _metaTimer ??= Timer(const Duration(milliseconds: 60), _pumpMeta);
     }
   }
 
   // ---------------- 字段与列 ----------------
 
-  /// 「标题」这一列对不同格式指向不同字段：图片是 XMP:Title，音频是 ID3 Title。
-  /// 界面上是同一种信息，写到文件里必须是各自容器认可的那个 tag。
-  MetaFieldSpec? _titleSpec(MetaFormat f) {
-    final spec = switch (f) {
-      MetaFormat.jpeg || MetaFormat.png || MetaFormat.heic => specOf(MetaField.title),
-      MetaFormat.mp3 || MetaFormat.flac || MetaFormat.m4a => specOf(MetaField.audioTitle),
-      _ => null,
-    };
-    if (spec == null || !f.writable || !spec.supports(f)) return null;
-    return spec;
+  /// 这一列在这个格式上该读哪个字段：按声明顺序取第一个支持的。
+  /// 「标题」列因此对图片读 XMP、对音频读 ID3、对视频读 ItemList——
+  /// 界面上是同一种信息，读到/写到文件里必须是各自容器认可的那个 tag。
+  MetaFieldSpec? _specFor(_MetaColumn col, MetaFormat f) {
+    for (final field in col.fields) {
+      final spec = specOf(field);
+      if (spec.supports(f)) return spec;
+    }
+    return null;
   }
 
-  MetaFieldSpec? _keywordsSpec(MetaFormat f) {
-    final spec = specOf(MetaField.keywords);
-    if (!f.writable || !spec.supports(f)) return null;
-    return spec;
-  }
+  _MetaColumn _colOf(MetaField field) =>
+      _kMetaColumns.firstWhere((c) => c.fields.first == field);
 
-  MetaFieldSpec? _shotSpec(MetaFormat f) {
-    final spec = specOf(MetaField.shotAt);
-    if (!f.writable || !spec.supports(f)) return null;
-    return spec;
-  }
+  MetaFieldSpec? _titleSpec(MetaFormat f) =>
+      _specFor(_colOf(MetaField.title), f);
+
+  MetaFieldSpec? _keywordsSpec(MetaFormat f) =>
+      _specFor(_colOf(MetaField.keywords), f);
+
+  MetaFieldSpec? _shotSpec(MetaFormat f) =>
+      _specFor(_colOf(MetaField.shotAt), f);
 
   /// 单元格要显示的字。null = 还没读（显示「…」），'' = 读到但没有值。
   String? _loadedText(MediaItem item, MetaFieldSpec spec) {
@@ -258,6 +458,9 @@ class _TableViewState extends State<TableView> {
   // ---------------- 编辑 ----------------
 
   void _beginEdit(MediaItem item, MetaFieldSpec spec, String initial) {
+    // 取证：真实双击进编辑时留一行，回归脚本据此断言「这一下真的切到编辑态」，
+    // 而不是只看截图变了没变（选中行也会让截图变）。
+    traceLog('DBG tedit item=${item.name} field=${spec.field.name}');
     final old = _editing;
     if (old != null) {
       old.controller.dispose();
@@ -309,12 +512,16 @@ class _TableViewState extends State<TableView> {
         MetaFieldType.dateTime => '要写成 2023-08-15 14:22:00',
         MetaFieldType.integer => '要填整数',
         MetaFieldType.coordinate => '要写成 23.5N 或 112.4E',
+        MetaFieldType.seconds => '要填秒数',
         MetaFieldType.multiText => '多个值用顿号或逗号分开',
         MetaFieldType.text => '这一项里有写不进去的字符',
       };
 
   void _tapCell(MediaItem item, MetaFieldSpec spec, String initial) {
     final dbl = _dbl.register('${item.id}|${spec.field.name}');
+    // 取证：双击的两下是否都到过格子。只看到一下说明第二次点击被平台吞了，
+    // 那是输入层的事，不是双击判定的问题。
+    traceLog('DBG ttap dbl=${dbl ? 1 : 0} field=${spec.field.name}');
     widget.lib.select(item,
         list: _visibleRows,
         toggle: HardwareKeyboard.instance.isControlPressed);
@@ -334,6 +541,27 @@ class _TableViewState extends State<TableView> {
     };
     if (target == null) return;
     _sortBy(target);
+  }
+
+  /// 取证入口：把右侧元数据列滚到指定位移，负数 = 最右。
+  void _debugHScroll(double px) {
+    if (!_h.hasClients) return;
+    final max = _h.position.maxScrollExtent;
+    _h.jumpTo(px < 0 ? max : px.clamp(0.0, max));
+    traceLog('DBG thscroll px=${_h.offset.round()} max=${max.round()} '
+        'metaW=${_kTableMetaW.round()}');
+  }
+
+  /// 取证入口：改写正在编辑的单元格并提交。
+  void _debugCommitEdit(String text) {
+    final e = _editing;
+    if (e == null) {
+      traceLog('DBG tcommit skipped: not editing');
+      return;
+    }
+    e.controller.text = text;
+    traceLog('DBG tcommit field=${e.spec.field.name} text=$text');
+    unawaited(_commitEdit());
   }
 
   /// 取证入口：把可见行里第一个「这个字段能改」的单元格切到编辑态。
@@ -357,7 +585,7 @@ class _TableViewState extends State<TableView> {
           'keywords' => _keywordsSpec(fmt),
           _ => null,
         };
-        if (spec == null) continue;
+        if (spec == null || !spec.writable) continue;
         final initial = f == 'shotAt'
             ? (item.shotAt == null
                 ? ''
@@ -395,33 +623,59 @@ class _TableViewState extends State<TableView> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(
                     Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x4l),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(Radii.control),
-                    border: Border.all(color: _kCellLine),
-                  ),
-                  child: Column(
-                    children: [
-                      _header(),
-                      Expanded(
-                        child: ListView.builder(
-                          controller: widget.controller,
-                          itemExtent: _kTableRowH,
-                          padding: EdgeInsets.zero,
-                          itemCount: rows.length,
-                          itemBuilder: (context, index) {
-                            final item = rows[index];
-                            final selected =
-                                widget.lib.selected.contains(item.id);
-                            return HoverBuilder(
-                              builder: (context, hover) =>
-                                  _row(item, selected, hover),
-                            );
-                          },
-                        ),
+                child: LayoutBuilder(
+                  builder: (context, lc) {
+                    // 左边三列冻结，右边这些元数据列在剩下的宽度里横滚。
+                    final metaViewport =
+                        (lc.maxWidth - _kTableFixedW).clamp(0.0, double.infinity);
+                    final hx = _hOffset(metaViewport);
+                    return Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(Radii.control),
+                        border: Border.all(color: _kCellLine),
                       ),
-                    ],
-                  ),
+                      child: Stack(
+                        children: [
+                          Column(
+                            children: [
+                              _header(metaViewport),
+                              Expanded(
+                                child: ListView.builder(
+                                  controller: widget.controller,
+                                  itemExtent: _kTableRowH,
+                                  // 底部让出一点：横向滚动条压在最底，别盖住
+                                  // 最后一行。
+                                  padding: const EdgeInsets.only(bottom: 14),
+                                  itemCount: rows.length,
+                                  itemBuilder: (context, index) {
+                                    final item = rows[index];
+                                    final selected =
+                                        widget.lib.selected.contains(item.id);
+                                    return HoverBuilder(
+                                      builder: (context, hover) => _row(item,
+                                          selected, hover, metaViewport, hx),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          // 横向滚动条：只在元数据列真的溢出时才画（组件自己
+                          // 按 maxScrollExtent 判），右边留出竖向滚动条的净空。
+                          Positioned(
+                            left: _kTableFixedW,
+                            right: 16,
+                            bottom: 2,
+                            height: 10,
+                            child: SlimScrollbar(
+                              controller: _h,
+                              axis: Axis.horizontal,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -440,13 +694,14 @@ class _TableViewState extends State<TableView> {
         children: [
           InfoDot(
               text:
-                  '点表头排序；双击「拍摄时间 / 标题 / 关键词」就地改，回车写入、Esc 取消'),
+                  '点表头排序；双击「拍摄时间 / 标题 / 关键词」就地改，回车写入、Esc 取消。'
+                  '右边还有很多列，底部横条往右拖，或把鼠标停在表头 ℹ 上看这个值是从哪读的。'),
         ],
       ),
     );
   }
 
-  Widget _header() {
+  Widget _header(double metaViewport) {
     return Container(
       height: _kTableHeadH,
       decoration: const BoxDecoration(
@@ -466,36 +721,63 @@ class _TableViewState extends State<TableView> {
                 maxLines: 1, style: _headStyle(Pal.text4)),
           ),
           _headCell(
-            flex: 3,
+            width: _kTableNameW,
             label: '名称',
             col: _SortCol.name,
           ),
-          _headCell(
-            width: _kTableKindW,
-            label: '类型',
-            col: _SortCol.kind,
+          // 表头这一半就是真正的滚动体：横向滚动由它驱动（滚动条也只认它），
+          // 表体那半边按同一个位移平移，两边因此不会错列。
+          SizedBox(
+            width: metaViewport,
+            child: SingleChildScrollView(
+              controller: _h,
+              scrollDirection: Axis.horizontal,
+              // 只让滚动条和代码驱动它：鼠标在表头上横向拖动既不像
+              // 文件管理器，也会跟点表头排序抢手势。
+              physics: const NeverScrollableScrollPhysics(),
+              child: SizedBox(
+                width: _kTableMetaW,
+                child: Row(
+                  children: [
+                    _headCell(
+                      width: _kTableKindW,
+                      label: '类型',
+                      col: _SortCol.kind,
+                    ),
+                    _headCell(
+                      width: _kTableSizeW,
+                      label: '大小',
+                      col: _SortCol.size,
+                    ),
+                    _headCell(
+                      width: _kTableModW,
+                      label: '修改时间',
+                      col: _SortCol.when,
+                    ),
+                    for (var i = 0; i < _kMetaColumns.length; i++)
+                      _headCell(
+                        width: _kMetaColumns[i].width,
+                        label: _kMetaColumns[i].label,
+                        col: _kMetaColumns[i].sort,
+                        editable: _kMetaColumns[i].editable,
+                        info: _kMetaColumns[i].info,
+                        last: i == _kMetaColumns.length - 1,
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          _headCell(
-            width: _kTableSizeW,
-            label: '大小',
-            col: _SortCol.size,
-          ),
-          _headCell(
-            width: _kTableModW,
-            label: '修改时间',
-            col: _SortCol.when,
-          ),
-          _headCell(
-            width: _kTableShotW,
-            label: '拍摄时间',
-            col: _SortCol.shotAt,
-            editable: true,
-          ),
-          _headCell(flex: 2, label: '标题', editable: true),
-          _headCell(flex: 2, label: '关键词', editable: true, last: true),
         ],
       ),
     );
+  }
+
+  /// 横向滚动的当前位移。列没溢出时固定为 0（滚动体自己会隐藏）。
+  double _hOffset(double metaViewport) {
+    if (!_h.hasClients) return 0;
+    final maxHx = (_kTableMetaW - metaViewport).clamp(0.0, double.infinity);
+    return _h.offset.clamp(0.0, maxHx);
   }
 
   TextStyle _headStyle(Color color) => Tx.faint.copyWith(
@@ -508,11 +790,11 @@ class _TableViewState extends State<TableView> {
   Widget _headCell({
     String? label,
     double? width,
-    int flex = 0,
     _SortCol? col,
     Widget? child,
     bool editable = false,
     bool last = false,
+    String? info,
     Alignment alignment = Alignment.centerLeft,
   }) {
     final active = col != null && _sortCol == col;
@@ -540,6 +822,8 @@ class _TableViewState extends State<TableView> {
                 color: active ? Pal.accent : Pal.text4,
               ),
             ],
+            // ℹ 只占 14px、在标签右侧，不挤字段内容：点开是一句「这个值从哪读的」。
+            if (info != null) InfoDot(text: info),
           ],
         );
 
@@ -567,16 +851,12 @@ class _TableViewState extends State<TableView> {
         ),
       );
     }
-    return flex > 0
-        ? Expanded(flex: flex, child: interactive)
-        : SizedBox(width: width, child: interactive);
+    return SizedBox(width: width, child: interactive);
   }
 
-  Widget _row(MediaItem item, bool selected, bool hover) {
+  Widget _row(MediaItem item, bool selected, bool hover, double metaViewport,
+      double hx) {
     final fmt = formatOfName(item.name);
-    final shot = _shotSpec(fmt);
-    final title = _titleSpec(fmt);
-    final keywords = _keywordsSpec(fmt);
     final bg = selected
         ? Pal.accentSoft
         : (hover ? const Color(0x0AFFFFFF) : Colors.transparent);
@@ -600,11 +880,19 @@ class _TableViewState extends State<TableView> {
             _cell(
               width: _kTableCheckW,
               alignment: Alignment.center,
+              // 不留左右内边距：34 宽的格子两边各让 10 之后只剩 14，16px 的方框
+              // 会被压成竖长方形。勾选框要的正方形是硬要求。
+              padding: EdgeInsets.zero,
+              // 整格都能点：勾选的命中区是这 34×36 的格子，不是正中那个 16px
+              // 的方框。给格子自己接手势、勾选框不再吞（`_RowCheck` 的 onTap
+              // 传空），否则用户瞄着「那一列」点，落在框外一圈就毫无反应。
+              onTap: () {
+                traceLog('DBG tcheck id=${item.id} sel=${widget.lib.selected.length}');
+                widget.lib.select(item, list: _visibleRows, toggle: true);
+              },
               child: _RowCheck(
                 selected: selected,
                 hot: hover || selected,
-                onTap: () => widget.lib
-                    .select(item, list: _visibleRows, toggle: true),
               ),
             ),
             _cell(
@@ -632,55 +920,63 @@ class _TableViewState extends State<TableView> {
               ),
             ),
             _cell(
-              flex: 3,
+              width: _kTableNameW,
               child: Text(item.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Tx.body2.copyWith(color: Pal.text, fontSize: 12)),
             ),
-            _cell(
-              width: _kTableKindW,
-              child: Text(item.kind.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Tx.faint.copyWith(color: Pal.text3)),
-            ),
-            _cell(
-              width: _kTableSizeW,
-              child: Text(humanSize(item.size),
-                  maxLines: 1,
-                  style: Tx.dim.copyWith(fontSize: 11.5)),
-            ),
-            _cell(
-              width: _kTableModW,
-              child: Text(fmtDate(item.when),
-                  maxLines: 1, style: Tx.dim.copyWith(fontSize: 11.5)),
-            ),
-            _cell(
-              width: _kTableShotW,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: _metaCell(
-                item: item,
-                spec: shot,
-                // 拍摄时间的初值不用读文件：索引里就有（EXIF 解析过的那一份）。
-                initial: item.shotAt == null
-                    ? ''
-                    : MetaEditController.displayValue(
-                        specOf(MetaField.shotAt), item.shotAt),
-                display: item.shotAt == null ? '—' : fmtDateTime(item.shotAt!),
-                emptyHint: '',
+            // 元数据列：跟着表头那半个滚动体的位移整体左移，超出的部分裁掉。
+            // 一行一个 `SingleChildScrollView` 是不行的——几千行就是几千个
+            // ScrollPosition，滚动条也不知道该跟谁；这里只有位移，没有滚动体。
+            SizedBox(
+              width: metaViewport,
+              child: ClipRect(
+                child: Transform.translate(
+                  offset: Offset(-hx, 0),
+                  child: OverflowBox(
+                    alignment: Alignment.centerLeft,
+                    minWidth: 0,
+                    maxWidth: _kTableMetaW,
+                    child: SizedBox(
+                      width: _kTableMetaW,
+                      child: Row(
+                        children: [
+                          _cell(
+                            width: _kTableKindW,
+                            child: Text(item.kind.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Tx.faint.copyWith(color: Pal.text3)),
+                          ),
+                          _cell(
+                            width: _kTableSizeW,
+                            child: Text(humanSize(item.size),
+                                maxLines: 1,
+                                style: Tx.dim.copyWith(fontSize: 11.5)),
+                          ),
+                          _cell(
+                            width: _kTableModW,
+                            child: Text(fmtDate(item.when),
+                                maxLines: 1,
+                                style: Tx.dim.copyWith(fontSize: 11.5)),
+                          ),
+                          // 一列一个字段：列宽、该读哪个字段都来自
+                          // `_kMetaColumns`，跟表头是同一份声明。
+                          for (var i = 0; i < _kMetaColumns.length; i++)
+                            _cell(
+                              width: _kMetaColumns[i].width,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              last: i == _kMetaColumns.length - 1,
+                              child: _columnCell(item, fmt, _kMetaColumns[i]),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
-            _cell(
-              flex: 2,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: _metaCellFor(item, title, ''),
-            ),
-            _cell(
-              flex: 2,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              last: true,
-              child: _metaCellFor(item, keywords, ''),
             ),
           ],
         ),
@@ -691,10 +987,10 @@ class _TableViewState extends State<TableView> {
   Widget _cell({
     Widget? child,
     double? width,
-    int flex = 0,
     EdgeInsets padding = const EdgeInsets.symmetric(horizontal: 10),
     Alignment alignment = Alignment.centerLeft,
     bool last = false,
+    VoidCallback? onTap,
   }) {
     final content = Container(
       padding: padding,
@@ -706,12 +1002,49 @@ class _TableViewState extends State<TableView> {
       ),
       child: child,
     );
-    if (flex > 0) return Expanded(flex: flex, child: content);
-    return SizedBox(width: width, child: content);
+    Widget body = content;
+    if (onTap != null) {
+      // 命中区是「一整格」。Row 的交叉轴是 center，格子里的 Container 只
+      // 长到内容那么高（16px 的方框），上下各空出一截点不中；这里先把格子
+      // 撑满行高，再把手势铺满整格。
+      body = SizedBox(
+        height: _kTableRowH,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: content,
+          ),
+        ),
+      );
+    }
+    return SizedBox(width: width, child: body);
+  }
+
+  /// 一列的值。拍摄时间是特例：索引里就有 EXIF 解析过的那一份，不用等读完
+  /// 文件；其余列都按「这个格式支持哪个字段」去读。
+  Widget _columnCell(MediaItem item, MetaFormat fmt, _MetaColumn col) {
+    final spec = _specFor(col, fmt);
+    if (col.fields.first == MetaField.shotAt) {
+      return _metaCell(
+        item: item,
+        spec: spec,
+        editable: col.editable,
+        initial: item.shotAt == null
+            ? ''
+            : MetaEditController.displayValue(
+                specOf(MetaField.shotAt), item.shotAt),
+        display: item.shotAt == null ? '—' : fmtDateTime(item.shotAt!),
+        emptyHint: '',
+      );
+    }
+    return _metaCellFor(item, spec, '', editable: col.editable);
   }
 
   /// 标题 / 关键词：值得等读完文件才有，读之前不假装知道。
-  Widget _metaCellFor(MediaItem item, MetaFieldSpec? spec, String emptyHint) {
+  Widget _metaCellFor(MediaItem item, MetaFieldSpec? spec, String emptyHint,
+      {bool editable = true}) {
     if (spec == null) return _plainCell('—');
     _wantMeta(item);
     final text = _loadedText(item, spec);
@@ -721,9 +1054,12 @@ class _TableViewState extends State<TableView> {
       item: item,
       spec: spec,
       initial: text ?? '',
-      display: failed ? '读不出' : (text == null ? '…' : (text.isEmpty ? '—' : text)),
+      display: failed
+          ? '读不出'
+          : (text == null ? '读取中…' : (text.isEmpty ? '—' : text)),
       emptyHint: emptyHint,
       dim: failed,
+      editable: editable,
     );
   }
 
@@ -742,6 +1078,7 @@ class _TableViewState extends State<TableView> {
     required String display,
     required String emptyHint,
     bool dim = false,
+    bool editable = true,
   }) {
     final editing = _editing;
     final isEditing = editing != null &&
@@ -791,12 +1128,14 @@ class _TableViewState extends State<TableView> {
       );
     }
 
-    final editable = spec != null;
+    // 只读字段（拍摄参数、视频那几个）也有值可看，只是不进编辑态：
+    // 光标不变，双击也没反应。
+    final canEdit = editable && spec != null && spec.writable;
     return MouseRegion(
-      cursor: editable ? SystemMouseCursors.text : SystemMouseCursors.basic,
+      cursor: canEdit ? SystemMouseCursors.text : SystemMouseCursors.basic,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: editable ? () => _tapCell(item, spec, initial) : null,
+        onTap: canEdit ? () => _tapCell(item, spec, initial) : null,
         child: HoverBuilder(
           builder: (context, hover) => Container(
             margin: const EdgeInsets.symmetric(vertical: 5),
@@ -804,9 +1143,9 @@ class _TableViewState extends State<TableView> {
             alignment: Alignment.centerLeft,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(Radii.chip),
-              color: editable && hover ? const Color(0x0DFFFFFF) : null,
+              color: canEdit && hover ? const Color(0x0DFFFFFF) : null,
               border: Border.all(
-                color: editable && hover ? const Color(0x1FFFFFFF) : Colors.transparent,
+                color: canEdit && hover ? const Color(0x1FFFFFFF) : Colors.transparent,
               ),
             ),
             child: Text(
@@ -815,7 +1154,7 @@ class _TableViewState extends State<TableView> {
               overflow: TextOverflow.ellipsis,
               style: Tx.faint.copyWith(
                 fontSize: 11,
-                color: dim || !editable ? Pal.text4 : Pal.text2,
+                color: dim ? Pal.text4 : Pal.text2,
               ),
             ),
           ),

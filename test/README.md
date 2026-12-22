@@ -1,6 +1,6 @@
 # Mediary 全量测试体系
 
-目标：**每次改完代码，一条命令跑完所有用户行为；发现回归必须挡住提交。**
+目标：**每次改完代码，一条命令跑完所有用户行为；发现回归必须挡住推送。**
 
 四条命令（PowerShell 5.1 与 pwsh 均可；机器没有 pwsh 时钩子自动回退 `powershell.exe`）：
 
@@ -8,36 +8,35 @@
 | --- | --- | --- |
 | 改完代码立刻自测 | `powershell -NoProfile -ExecutionPolicy Bypass -File test\run_all.ps1` | 构建 + 跑全部行为 + 出报告 |
 | **硬性验证（唯一入口）** | `powershell -NoProfile -ExecutionPolicy Bypass -File test\verify.ps1` | 跑门禁 + 检查 HEAD 是否绕过，任何一步不过都非 0 |
-| 提交门禁（默认） | `... test\gate.ps1 -Fast` | 回归 C8*（进程存活 + 滚轮/触底加载）+ 压测 gate 档（15 个场景全跑，轮次少），约 6–9 分钟；`git commit` 默认跑这一档 |
-| 推送门禁 / 全量 | `... test\gate.ps1 -Push` | Release 重建 + 全部行为场景 + 压测 full 档（soak 240s），约 30 分钟；`git push` 强制跑这一档 |
+| 提交前轻量检查 | `git commit` 自动跑 | 暂存清单、冲突标记、`.ps1` 语法、`.dart` 格式；**不跑门禁**，2–5 秒 |
+| 推送门禁（默认） | `... test\gate.ps1 -Push` | Release 重建 + 全部行为场景 + 压测 full 档（soak 240s），约 30 分钟；`git push` 强制跑这一档 |
 | 压力测试 | `... test\stress.ps1` | 15 个场景：冷启动/拖拽/快速滚动/预览开关/扫描并发/中心与视图/分组排序/连开预览/元数据回写/缩放拖拽/切盘/侧栏/各类型首帧/soak/内存压力 |
-| 装 git 钩子（已生效） | `... test\install-git-hook.ps1` | 本仓库已是 git 仓库，三个钩子已装进 `.githooks/` |
+| 装 git 钩子（已生效） | `... test\install-git-hook.ps1` | 本仓库已是 git 仓库，四个钩子已装进 `.githooks/` |
 
 报告落在 `test\reports\<时间戳>\`：`report.md`（人看）、`result.json`（机器看）、`*.png`（每个场景一张证据图）；压测报告在 `test\reports\stress-<时间戳>\`。
 
-### 提交/推送即触发（硬关卡，已接 git）
+### 提交/推送钩子（硬关卡，已接 git）
 
-`core.hooksPath = .githooks`。三个钩子都优先 `pwsh`，没有就回退 `powershell.exe`：
+`core.hooksPath = .githooks`。四个钩子都优先 `pwsh`，没有就回退 `powershell.exe`：
 
 ```sh
-# .githooks/pre-commit —— 回归 C8* + 压测 gate 档
-"$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Fast
+# .githooks/pre-commit —— 轻量：暂存清单/冲突标记/.ps1 语法/.dart 格式
+"$PS_BIN" $PS_ARGS -File "$root/test/precommit_light.ps1"
+# .githooks/commit-msg —— 约定式提交前缀（docs/COMMITS.md）
 # .githooks/pre-push —— 全量：重建 + 全部回归 + 压测 full
 "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Push
-# .githooks/post-commit —— 审计，--no-verify 也跳不过
-"$PS_BIN" $PS_ARGS -File "$root/test/commit_audit.ps1"
+# .githooks/post-commit —— 写 git notes（refs/notes/gate）+ _gate_audit.log
+"$PS_BIN" $PS_ARGS -File "$root/test/gate_note.ps1" -RecordCommit
 ```
 
-所以**「提交」= `git commit` 必过门禁，「推送」= `git push` 必过全量门禁**，退出码非 0 直接拒绝。
+所以**「提交」只挡明显不该进仓库的东西，「推送」= `git push` 必过全量门禁**，退出码非 0 直接拒绝。
 
-- 想让这一次提交就走全量：`MEDIARY_GATE=full git commit -m "..."`。
-- **禁止 `git commit --no-verify`**：
-  - 留痕：`post-commit` 必然运行，把这次提交记成 `_gate_audit.log` 的 `GATED` / `NO-GATE`；
-  - **禁止继续**：`NO-GATE` 会落 `.gate-bypass`，下一次 `git commit` 被 `gate.ps1` 以退出码 3 直接拒绝；
-  - 销账必须全量：`test\gate.ps1 -ClearBypass`（不再接受 `-Fast` 销账，快档只覆盖高频路径）；
-  - 复核：`test\verify.ps1` 会同时检查 `.gate-bypass`、门禁退出码、HEAD 是否 `NO-GATE`；`-AuditHead` 时 HEAD 是 `NO-GATE` 直接失败。
+- 提交时没有新鲜门禁报告：`post-commit` 记 `PENDING`，**不写 `.gate-bypass`**；push 前全量门禁通过后，`pre-push` 把 `GATED` 写进 `git notes`，失败写 `FAIL`，被历史 `.gate-bypass` 挡住写 `BLOCKED`。
+- **不要 `git commit --no-verify`**：只省掉轻量检查，历史里会留下 `PENDING`，push 前仍要过全量；`test\verify.ps1` 会检查 `.gate-bypass`、门禁退出码和 HEAD 审计行。
+- **不要 `git push --no-verify`**：客户端没有 post-push 钩子，留不下痕；只能在发版清单/CI 侧复核（`test\gate_note.ps1 -Range <tag>..HEAD` 应无 `FAIL/PENDING/无门禁`）。
+- `.gate-bypass` 只保留历史欠账：新流程不再写它；当前这份要先跑一次 `gate.ps1 -ClearBypass`（全量）销账，否则第一次 push 会以退出码 3 被挡。清掉后不会再产生新的。
 - 门禁报告的结论只认 `PASS`；`PASS-WITH-FLAKY` 这种状态已不存在（`commit_audit.ps1` 也只接受 `PASS`）。
-- 换机器/重新 clone 后只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 会同时写 `pre-commit`、`pre-push` 与 `post-commit`。
+- 换机器/重新 clone 后只需 `git config core.hooksPath .githooks` 一次；`install-git-hook.ps1` 会校验四个钩子文件并设置 `core.hooksPath`。
 - **PowerShell 5.1 兼容**：`.ps1` 必须存成 UTF-8 **带 BOM**，否则 PS5 按 ANSI 解析中文会语法报错（这也是没有 `pwsh` 时旧门禁直接失效的原因）。
 - 入库策略见根目录 `.gitignore`：构建产物 `app/build`、扫描缓存 `service/.cache`、`test/reports`、根目录取证截图 `_*.png`、`_trace.log`、`_gate_audit.log`、`.gate-bypass` 都不入库。
 
@@ -134,7 +133,7 @@
 
 ## 三、判定规则
 
-- 任一断言失败 → `run_all.ps1` / `stress.ps1` 退出码 1 → `gate.ps1` 拒绝提交，`pre-push` 拒绝推送。
+- 任一断言失败 → `run_all.ps1` / `stress.ps1` 退出码 1 → `gate.ps1` 拒绝推送，`pre-push` 拒绝推送。
 - 报告里只有三种状态：`PASS` / `FAIL` / `SKIP`。**`FLAKY` 这个状态已经删除**（2026-12-15），见下。
 - **`FAIL` 与"该跑没跑"都拦**：
   - 代码的错（Dart 未捕获异常、断言不过、帧预算超标、页面回退错位）→ `FAIL`。
@@ -142,7 +141,7 @@
   - 判不出来时按 `FAIL` 处理（没有证据 ≠ 通过）。
   - 门禁模式（`-RequireAll`）下，`SKIP`（没素材、被 `-Only` 排除、缺 flutter、截图拿不到）也判 `FAIL`。
 - 不允许「手工改报告」「调阈值」让门禁变绿；阈值只能因为**产品变好**而下调，不能因为跑不过而上调。
-- 绕过路径只有 `--no-verify` 一种，且客户端拦不住它；代价是 `post-commit` 落 `.gate-bypass`，下一次提交被 `gate.ps1` 以退出码 3 拒绝，必须补跑**全量**门禁（`gate.ps1 -ClearBypass`，不能用快档销账）。
+- 提交层只做轻量检查；真正的绕过代价在推送层：全量门禁不过就推不出去。`git push --no-verify` 客户端拦不住，也没有 post-push 钩子，只能在发版前用 `gate_note.ps1 -Range` 复核。
 
 ---
 

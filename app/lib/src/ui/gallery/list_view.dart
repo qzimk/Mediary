@@ -95,7 +95,9 @@ class _ListView extends StatelessWidget {
                         onTap: () => lib.select(item,
                             list: items, toggle: true),
                       ),
-                      const SizedBox(width: 10),
+                      // 勾选框的命中区是 28（框只有 16），这里只留 6，
+                      // 缩略图的位置和改命中区之前基本对齐。
+                      const SizedBox(width: 6),
                       if (doc)
                         _PaperPreview(width: thumb * 0.78, height: thumb)
                       else
@@ -166,62 +168,114 @@ class _ListView extends StatelessWidget {
   }
 }
 
-/// 列表行最左边的多选勾选框。
+/// 列表行最左边的多选勾选框。表格视图的多选格用的也是它（样式只有这一份）。
 ///
 /// 常态是「一圈淡框」，悬停或已选中才亮起来：这一列每行都有，全亮会让
 /// 一屏几十行变成一排小方框；全暗又没人知道这里能点。做法与网格卡的
 /// 勾选圈一致（同一个手势语义 [Library.select]），只是形状换成方框——
 /// 圆点在这里会被读成单选的单选钮。
+///
+/// 方框 16px，但**点得中的地方是 28px**：16px 的框配 48px 高的行，用户是
+/// 瞄着「左边那一列」点的，落点常年落在框外一圈；只有框内算点击的话，
+/// 十次里有一两次是白点。
 class _RowCheck extends StatelessWidget {
   const _RowCheck({
     required this.selected,
     required this.hot,
-    required this.onTap,
+    this.onTap,
+    this.hit = 28,
   });
 
   final bool selected;
 
   /// 悬停或已选中：框要「看得见」。
   final bool hot;
-  final VoidCallback onTap;
+
+  /// 空 = 手势由外面那层接（表格的整格点击），这里只负责画。
+  final VoidCallback? onTap;
+
+  /// 命中方块的边长，方框永远居中在这块里。
+  final double hit;
 
   @override
   Widget build(BuildContext context) {
+    final box = SizedBox(
+      width: hit,
+      height: hit,
+      child: Center(
+        child: AnimatedContainer(
+          duration: Motion.tap,
+          curve: Motion.standard,
+          width: 16,
+          height: 16,
+          decoration: BoxDecoration(
+            color: selected ? Pal.accent : Colors.transparent,
+            // 正方形只留 2 的圆角：这是「格子里的一格」，圆角再大就会被
+            // 读成圆形的勾选点，跟网格卡上的选中圈混成一种。
+            borderRadius: BorderRadius.circular(2),
+            border: Border.all(
+              color: selected
+                  ? Pal.accent
+                  : (hot ? const Color(0x8CFFFFFF) : const Color(0x3DFFFFFF)),
+              width: Strokes.hairline,
+            ),
+          ),
+          child: selected
+              ? const CustomPaint(painter: _CheckMarkPainter(Color(0xFF1A1206)))
+              : null,
+        ),
+      ),
+    );
+    if (onTap == null) {
+      // 表格的整格点击：这一层只负责画，不接手势。留一个没有回调的
+      // GestureDetector 在命中路径里，等于在整格手势上面压了一层什么都不做的
+      // 识别层——点下去既不该它管，外面那层也拿不到那一下。
+      return box;
+    }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         // 只吞掉自己这一下：行本身也有 onTap（选中 / 双击打开），
         // 内层手势优先，点框不会顺带把行当成被点击。
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: Center(
-            child: AnimatedContainer(
-              duration: Motion.tap,
-              curve: Motion.standard,
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: selected ? Pal.accent : Colors.transparent,
-                borderRadius: BorderRadius.circular(Radii.chip),
-                border: Border.all(
-                  color: selected
-                      ? Pal.accent
-                      : (hot ? const Color(0x8CFFFFFF) : const Color(0x3DFFFFFF)),
-                  width: Strokes.hairline,
-                ),
-              ),
-              child: selected
-                  ? const Icon(Icons.check_rounded,
-                      size: 11, color: Color(0xFF1A1206))
-                  : null,
-            ),
-          ),
-        ),
+        child: box,
       ),
     );
   }
+}
+
+/// 方框里那一笔勾。
+///
+/// 不用 `Icons.check_rounded`：图标是 24 网格里雕好的字形，缩到 11 之后
+/// 线宽和转角都由字形决定，在这个尺寸下会糊成一团。自己画三点折线，线宽
+/// 与转角直接给定，16px 的框里也能是一笔干净的勾。
+class _CheckMarkPainter extends CustomPainter {
+  const _CheckMarkPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final w = size.width;
+    final h = size.height;
+    canvas.drawPath(
+      Path()
+        ..moveTo(w * 0.26, h * 0.53)
+        ..lineTo(w * 0.44, h * 0.71)
+        ..lineTo(w * 0.76, h * 0.31),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CheckMarkPainter oldDelegate) => oldDelegate.color != color;
 }
 
 /// 一张纸：浅底 + 三根字迹线。

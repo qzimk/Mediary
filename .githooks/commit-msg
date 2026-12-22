@@ -1,0 +1,16 @@
+#!/bin/sh
+# Mediary 提交信息前缀校验（对齐 docs/COMMITS.md）。
+# 允许 Merge/Revert/fixup!/squash!；其余必须是 feat|fix|perf|test|docs|release|chore|
+# refactor|style|build|ci|revert，可带 (scope)，冒号后要有内容。
+msg_file="$1"
+first=$(head -n 1 "$msg_file" 2>/dev/null)
+case "$first" in
+  Merge*|Revert*|fixup!*|squash!*) exit 0 ;;
+esac
+if printf '%s' "$first" | grep -Eq '^(feat|fix|perf|test|docs|release|chore|refactor|style|build|ci|revert)(\([^)]+\))?: .+'; then
+  exit 0
+fi
+echo "[Mediary] 提交信息不符合约定式前缀。允许：feat/fix/perf/test/docs/release/chore/refactor/style/build/ci/revert。" >&2
+echo "          例：fix(preview): 首帧等待不再堵 UI" >&2
+echo "          规则见 docs/COMMITS.md" >&2
+exit 1

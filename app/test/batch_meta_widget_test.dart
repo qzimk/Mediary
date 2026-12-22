@@ -55,6 +55,19 @@ class FakeWriter implements MetaWriter {
       {Duration timeout = const Duration(seconds: 25)}) async {
     return Map<MetaField, Object?>.from(values);
   }
+
+  @override
+  Future<Map<String, Map<MetaField, Object?>?>> readValuesMany(
+      List<MapEntry<String, MetaFormat>> jobs,
+      {Duration timeout = const Duration(seconds: 40)}) async {
+    return {for (final j in jobs) j.key: Map<MetaField, Object?>.from(values)};
+  }
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  bool get lastReadFellBack => false;
 }
 
 MediaItem _item(String name, {String? absPath, String? rel}) => MediaItem(

@@ -242,7 +242,7 @@ class _PrimaryButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
           decoration: BoxDecoration(
             // 主操作用「亮面 + 深色字」表达，这是整套中性色里唯一的重音。
-            // 原来是 0x1FE8B473 的琥珀底，hover 再叠 0x2EE8B473 加一圈白描边：
+            // 原来是琥珀底，hover 再叠一层更亮的琥珀再加一圈白描边：
             // 一个按钮同时用色相、明度、描边三种手段说「可以点」，反而最廉价。
             color: hover ? Pal.accent2 : Pal.accent,
             borderRadius: BorderRadius.circular(Radii.control),

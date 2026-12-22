@@ -1,6 +1,10 @@
 #!/bin/sh
-# Mediary 提交后审计：post-commit 是 `--no-verify` 跳不过的钩子，所以「跳过门禁」
-# 这件事一定留痕（_gate_audit.log 的 NO-GATE 行），并落 .gate-bypass 挡住下一次提交。
+# Mediary 提交后记账：post-commit 是 --no-verify 也跳不过的钩子。
+#
+# 它只写 git notes（refs/notes/gate）和 _gate_audit.log：
+#   · 提交时没有新鲜门禁报告 → PENDING（重量门禁在 pre-push）
+#   · 刚好手动跑过门禁 → 记真实 PASS/FAIL
+# 不再写 .gate-bypass：那个标记只留给历史欠账，新流程不许它挡住正常 push。
 root=$(git rev-parse --show-toplevel)
 if command -v pwsh >/dev/null 2>&1; then
   PS_BIN=pwsh
@@ -9,5 +13,5 @@ else
   PS_BIN=powershell
   PS_ARGS="-NoProfile -ExecutionPolicy Bypass"
 fi
-"$PS_BIN" $PS_ARGS -File "$root/test/commit_audit.ps1"
+"$PS_BIN" $PS_ARGS -File "$root/test/gate_note.ps1" -RecordCommit
 exit 0

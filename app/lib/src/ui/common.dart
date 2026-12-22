@@ -1,4 +1,5 @@
 ﻿import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -1101,16 +1102,30 @@ class _InfoDotState extends State<InfoDot> {
           ),
         ),
       ],
-      builder: (context, controller, _) => MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hover = true),
-        onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => controller.isOpen ? controller.close() : controller.open(),
-          child: CustomPaint(
-            size: Size.square(widget.size),
-            painter: _InfoDotPainter(_hover ? Pal.text2 : Pal.text4),
+      // 14px 是硬约束，任何父级都不能改它。
+      //
+      // 以前这里只有 `CustomPaint(size:)`：那只是「首选尺寸」，父级一旦给出
+      // 紧约束（例如列里 `crossAxisAlignment: stretch`），画布就会被拉成
+      // 一条 200×14 的长条，而画笔按 `size.width / 2` 算半径，于是画出一个
+      // 巨大的圆弧——侧栏里那个「巨型 i」就是这么来的。
+      // 两层保险：外层 UnconstrainedBox + SizedBox 保证布局拿到的就是 14×14；
+      // 画笔再按 min(宽, 高) 算半径，即使将来又被拉长也不会画出巨圆。
+      builder: (context, controller, _) => UnconstrainedBox(
+        alignment: Alignment.centerLeft,
+        child: SizedBox.square(
+          dimension: widget.size,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () =>
+                  controller.isOpen ? controller.close() : controller.open(),
+              child: CustomPaint(
+                painter: _InfoDotPainter(_hover ? Pal.text2 : Pal.text4),
+              ),
+            ),
           ),
         ),
       ),
@@ -1124,8 +1139,11 @@ class _InfoDotPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // 半径只认短边：盒子里就算被拉成 200×14，也只画一个 14px 的圆，
+    // 不画 200px 的巨弧。
+    final side = math.min(size.width, size.height);
     final center = size.center(Offset.zero);
-    final r = size.width / 2;
+    final r = side / 2;
     canvas.drawCircle(
       center,
       r - 0.75,

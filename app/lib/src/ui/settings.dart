@@ -383,7 +383,7 @@ class _Group extends StatelessWidget {
 
 class _Row extends StatelessWidget {
   const _Row({
-    required this.icon,
+    this.icon,
     required this.title,
     required this.subtitle,
     this.info,
@@ -391,7 +391,9 @@ class _Row extends StatelessWidget {
     this.feedback,
     this.feedbackColor,
   });
-  final IconData icon;
+  /// 行首图标。可以为空：开关行右边已经有一个 switch 表示状态，
+  /// 左边再画一个随状态翻转的勾就成了同一件事画两遍。
+  final IconData? icon;
   final String title;
   final String subtitle;
 
@@ -412,8 +414,13 @@ class _Row extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(icon, size: 14, color: Pal.text4),
-          const SizedBox(width: 9),
+          if (icon != null) ...[
+            Icon(icon, size: 14, color: Pal.text4),
+            const SizedBox(width: 9),
+          ] else
+            // 没有图标的行不是「内容顶到最左」，而是把图标位留成空白：
+            // 设置页一屏十几行，左边缘对不齐比多一个图标更扎眼。
+            const SizedBox(width: 23),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -463,7 +470,8 @@ class _SwitchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _Row(
-      icon: value ? Icons.check_circle_outline : Icons.circle_outlined,
+      // 不给图标：左边的勾和右边的开关读的是同一个 bool、写的也是同一个
+      // setter（setAutoClassify 等），留着勾等于同一状态画两遍。
       title: title,
       subtitle: subtitle,
       info: info,
@@ -524,7 +532,7 @@ class _Switch extends StatelessWidget {
         padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(
           // 开 / 关靠轨道深浅 + 圆点位置两件事说清，已经够了；
-          // 原来开态还套一层琥珀底（0x3DE8B473）加一条描边——三套信号说一件事。
+          // 原来开态还套一层琥珀底加一条描边——三套信号说一件事。
           color: value ? const Color(0x33FFFFFF) : const Color(0x12FFFFFF),
           borderRadius: BorderRadius.circular(Radii.pill),
         ),

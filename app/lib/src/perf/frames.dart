@@ -22,6 +22,22 @@ import '../plat/trace.dart';
 ///
 /// 采样本身不产生任何额外工作：`addTimingsCallback` 是引擎已有的回调，
 /// 关闭时（正式版默认）连回调都不注册。
+/// 缩略图管线「挂起条数」：排队 + 解码/分析中（只在 trace 开启时计数）。
+///
+/// 用途：UI 心跳迟到时把它一起打出来，区分「停顿时有一堆缩略图活挂在
+/// isolate 上」与「空白停手」。
+class ThumbGauge {
+  ThumbGauge._();
+
+  static int pending = 0;
+
+  static void add(int delta) {
+    if (!traceEnabled) return;
+    pending += delta;
+    if (pending < 0) pending = 0;
+  }
+}
+
 class FrameSampler {
   FrameSampler._();
 
@@ -54,6 +70,21 @@ class FrameSampler {
       });
     });
     Timer.periodic(const Duration(seconds: 2), (_) => _flush());
+    // UI 心跳：100ms 一跳，迟到 ≥200ms 记一行，并带上当时挂起的缩略图条数。
+    //
+    // 判读：同一时刻三个 thumb span 都很短、心跳却迟到 → 停顿时没有我们的
+    // 同步代码在跑（GC / 运行时）；某个 span 独占这几百毫秒 → 就是那一段。
+    // 只在 trace 开启时创建，正式版不新增定时器。
+    var hbLast = DateTime.now();
+    Timer.periodic(const Duration(milliseconds: 100), (_) {
+      final now = DateTime.now();
+      final late = now.difference(hbLast).inMilliseconds - 100;
+      hbLast = now;
+      if (late >= 200) {
+        traceLog('UISTALL late=${late}ms thumbs=${ThumbGauge.pending}'
+            ' phase=${tracePhase.isEmpty ? '-' : tracePhase}');
+      }
+    });
   }
 
   static void _onTimings(List<FrameTiming> timings) {

@@ -149,9 +149,11 @@ class _BatchEditPageState extends State<BatchEditPage> {
           if (r.blockReason == null) formatOfName(r.item.name),
       ];
 
+  /// 批量页只列「这批文件里能写」的字段：只读字段放一个输入框，用户改完
+  /// 也写不进去，那是在浪费他的时间。
   List<MetaFieldSpec> get _specs => [
         for (final s in metaSpecs)
-          if (coverage(s.field, _formats) > 0) s,
+          if (s.writable && coverage(s.field, _formats) > 0) s,
       ];
 
   /// 填了内容的字段：提交时真正涉及的就是这几项。
@@ -295,6 +297,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
         MetaFieldType.dateTime => '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
         MetaFieldType.integer => '「${spec.label}」要填整数',
         MetaFieldType.coordinate => '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
+        MetaFieldType.seconds => '「${spec.label}」要填秒数',
         MetaFieldType.multiText || MetaFieldType.text => '「${spec.label}」里有写不进去的字符',
       };
 

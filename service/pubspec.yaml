@@ -8,3 +8,5 @@ environment:
 dependencies:
   audio_metadata_reader: ^1.8.1
   image: ^4.3.0
+dev_dependencies:
+  test: ^1.25.0
