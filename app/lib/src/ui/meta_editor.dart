@@ -365,8 +365,6 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
               ],
             ),
           ),
-        if (dirty == 0 && children.isEmpty && _status == null)
-          Text('改动任意一项后会出现写入按钮', style: Tx.faint.copyWith(color: Pal.text4)),
       ],
     );
   }

@@ -384,4 +384,25 @@
   `stress-20261221-015958` → PASS（3.37GB、拖拽 2 轮），是采样时机的环境假红。
 - 结论：崩溃（A 族）在这两轮里一次都没出现；RSS 漂移仍超线，是已知未达标项，按用户口径如实记录，不靠改阈值消掉。
 
+## 滚动条（0.1.0.3 待发）
+
+- 出现条件（代码事实）：只有当指针进入**右缘 24px 宽的竖向命中条**时才出现——
+  `ScrollMemory` 里那一层是 `Positioned(right: inset+2, width: 24)`，`SlimScrollbar` 的
+  `MouseRegion.onEnter/onExit` 置 `_hover`；**不是**「指针落在滚动区任意位置就出现」。
+  滚动时 `_scrolling` 也让 `_awake` 成立（同一条轨道），静止后淡出；内容不满一屏
+  （`total <= viewport + 1`）整条不画。
+- 形态口径：宽 6 / 悬停 7 / 拖动 8；高度 `clamp(trackH*viewport/total, 18, trackH)`；
+  未兜底的比例高度 <15 退化成 2px 线（≥18 恢复块，中间 3px 回滞）。
+- 三档实测（1500×950 窗口、列表紧凑档）：
+  20 条 → `max=337 raw=511 form=block h=511`；
+  120 条 → `max=5337 raw=91 form=block h=91`；
+  2395 条 → `max=119187 raw=5 form=line h=2`。
+- 视口=轨道：12 次样本全部相等（532/532、743/743），「滚动区被压短」不存在；
+  用户看到的是内容极多时 2px 细线的观感。
+- 悬停态截图拍不到：后台未激活窗口没有真实光标态，`SetCursorPos` 与 `WM_MOUSEMOVE`
+  都无法稳定造出 `_hover`。只留一对有效证据：`shots/scroll_hover_off.png`（134646B）
+  → `shots/scroll_hover_on.png`（136489B）。
+- 一并修掉的：手动集合页打开是 0 条（成员改从 `ManualCollection.rels` 直接取，
+  不等后台集合视图），修后 `PAGE col:…|list|41`。
+
 

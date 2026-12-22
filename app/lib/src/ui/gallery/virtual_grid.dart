@@ -913,15 +913,13 @@ class _VirtualGridState extends State<VirtualGrid> {
               : section.type == 'center'
                   ? _centerIcon(section.label)
                   : Icons.calendar_month_rounded,
+      // 副标题只留功能性信息（是否已收起、目录的体积与类型），不再写
+      // 「这组能干什么」那种说明。
       sub: section.collapsed
           ? '已收起'
-          : section.type == 'month'
-              ? '按月份浏览'
-              : section.type == 'group'
-                  ? _groupHint(section.label)
-                  : section.type == 'center'
-                      ? _centerHint(section.label)
-                      : _folderSub(section),
+          : section.type == 'none' || section.type == 'folder'
+              ? _folderSub(section)
+              : null,
     );
   }
 
@@ -941,26 +939,10 @@ class _VirtualGridState extends State<VirtualGrid> {
     return Icons.insert_drive_file_outlined;
   }
 
-  String _groupHint(String label) {
-    if (label.endsWith('图片')) return '看画面';
-    if (label.endsWith('视频')) return '看封面 · 可播放';
-    if (label.endsWith('展示文档')) return '看首页';
-    if (label.endsWith('可展示网页')) return '看渲染结果';
-    if (label.endsWith('三维模型')) return '看渲染视图';
-    if (label.endsWith('音频')) return '点击试听片段';
-    return '看名与描述';
-  }
-
   IconData _centerIcon(String label) => switch (label) {
         '视觉' => Icons.photo_library_outlined,
         '听觉' => Icons.graphic_eq,
         _ => Icons.description_outlined,
-      };
-
-  String _centerHint(String label) => switch (label) {
-        '视觉' => '看缩略图',
-        '听觉' => '点击试听辨识片段',
-        _ => '看名与描述',
       };
 
   String _folderSub(GallerySection section) {

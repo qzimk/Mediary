@@ -122,14 +122,11 @@ class _CollectionsPageState extends State<CollectionsPage> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      '${_tab == 'smart'
-                          ? '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
-                          : _tab == 'tag'
-                              ? '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
-                              : '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'}'
-                      '\n封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
-                      style: Tx.dim.copyWith(color: Pal.text3, height: 1.7),
+                    const InfoDot(
+                      text: '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
+                          '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
+                          '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'
+                          '封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
                     ),
                     const SizedBox(height: 16),
                   ],
@@ -158,10 +155,10 @@ class _CollectionsPageState extends State<CollectionsPage> {
                 padding: const EdgeInsets.fromLTRB(pad, 0, padR, 0),
                 sliver: SliverToBoxAdapter(
                   child: _Empty(text: _tab == 'smart'
-                      ? '当前还没有达到阈值的智能集合。至少需要 2 个同类文件。'
+                      ? '当前还没有达到阈值的智能集合。'
                       : _tab == 'tag'
-                          ? '还没有标签集合。在信息面板里给文件加一个标签，这里就会出现对应的集合。'
-                          : '还没有手动集合。点右上角新建，或在信息面板里把选中内容加进来。'),
+                          ? '还没有标签集合。'
+                          : '还没有手动集合。'),
                 ),
               )
             else if (_rows)
@@ -281,12 +278,11 @@ class _CollectionsPageState extends State<CollectionsPage> {
               const SizedBox(height: 10),
               _field(descCtrl, '说明（可选）'),
               const SizedBox(height: 8),
-              Text(
-                widget.lib.selected.isNotEmpty
-                    ? '会同时加入当前选中的 ${widget.lib.selected.length} 个文件。'
-                    : '创建后可以在信息面板里把文件逐个加入。',
-                style: Tx.faint.copyWith(height: 1.6),
-              ),
+              if (widget.lib.selected.isNotEmpty)
+                Text(
+                  '会同时加入当前选中的 ${widget.lib.selected.length} 个文件。',
+                  style: Tx.faint.copyWith(height: 1.6),
+                ),
             ],
           ),
         ),

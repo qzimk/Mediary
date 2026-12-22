@@ -127,7 +127,7 @@ class Toolbar extends StatelessWidget {
                     controller: searchCtrl,
                     focusNode: searchFocus,
                     onChanged: onSearchChanged,
-                    hint: '搜索：名字、w>2560、竖、暖、dur>3m、artist:、dup…',
+                    hint: '搜索',
                     style: Tx.dim.copyWith(color: Pal.text, fontSize: kFieldFontSize),
                   ),
                 ),
@@ -139,6 +139,9 @@ class Toolbar extends StatelessWidget {
                     },
                     child: const Icon(Icons.close, size: 13, color: Pal.text4),
                   ),
+                const SizedBox(width: 5),
+                const InfoDot(
+                    text: '搜索语法：名字、w>2560、竖、暖、dur>3m、artist:、dup'),
               ],
             ),
           ),
@@ -277,16 +280,16 @@ class Toolbar extends StatelessWidget {
             child: Row(
               children: [
                 if (!lib.audioContext)
-                  _ViewButton(icon: _ViewGlyph(ViewGlyph.waterfallCol, active: lib.view == LibraryView.waterfall), active: lib.view == LibraryView.waterfall, onTap: () => lib.setView(LibraryView.waterfall), tooltip: '列宽瀑布流 · 竖图友好'),
+                  _ViewButton(icon: _ViewGlyph(ViewGlyph.waterfallCol, active: lib.view == LibraryView.waterfall), active: lib.view == LibraryView.waterfall, onTap: () => lib.setView(LibraryView.waterfall), tooltip: '列宽瀑布流'),
                 // 听觉语境只给「行式」和整齐视图：竖向瀑布流是给竖图用的，
                 // 音频卡没有高度差，套进去就是一排等高方块。少一个键，剩下的
                 // 按钮自然收窄，不会留下一个空槽。
-                _ViewButton(icon: _ViewGlyph(ViewGlyph.waterfallRow, active: lib.view == LibraryView.masonry), active: lib.view == LibraryView.masonry, onTap: () => lib.setView(LibraryView.masonry), tooltip: '行式瀑布流 · 宽度即时长'),
+                _ViewButton(icon: _ViewGlyph(ViewGlyph.waterfallRow, active: lib.view == LibraryView.masonry), active: lib.view == LibraryView.masonry, onTap: () => lib.setView(LibraryView.masonry), tooltip: '行式瀑布流'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.grid, active: lib.view == LibraryView.grid), active: lib.view == LibraryView.grid, onTap: () => lib.setView(LibraryView.grid), tooltip: '整齐网格'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.timeline, active: lib.view == LibraryView.timeline), active: lib.view == LibraryView.timeline, onTap: () => lib.setView(LibraryView.timeline), tooltip: '时间轴'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.folder, active: lib.view == LibraryView.folder), active: lib.view == LibraryView.folder, onTap: () => lib.setView(LibraryView.folder), tooltip: '文件夹'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.list, active: lib.view == LibraryView.list), active: lib.view == LibraryView.list, onTap: () => lib.setView(LibraryView.list), tooltip: '列表'),
-                _ViewButton(icon: _ViewGlyph(ViewGlyph.table, active: lib.view == LibraryView.table), active: lib.view == LibraryView.table, onTap: () => lib.setView(LibraryView.table), tooltip: '表格 · 可就地改元数据'),
+                _ViewButton(icon: _ViewGlyph(ViewGlyph.table, active: lib.view == LibraryView.table), active: lib.view == LibraryView.table, onTap: () => lib.setView(LibraryView.table), tooltip: '表格'),
               ],
             ),
           ),

@@ -93,8 +93,7 @@ class StatusBar extends StatelessWidget {
             Text('正在取这个位置的内容', style: numStyle.copyWith(color: Pal.text4)),
           ],
           const Spacer(),
-          Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏',
-              style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+          const InfoDot(text: '空格 预览 · ← → 切换 · / 搜索 · F 收藏'),
         ],
       ),
     );

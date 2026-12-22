@@ -2586,9 +2586,19 @@ class Library extends ChangeNotifier {
     try {
       Set<String>? collectionIds;
       if (page.startsWith('col:')) {
-        final view = await _awaitCollection(page.substring(4));
-        if (generation != _viewGeneration) return;
-        collectionIds = view?.items.map((e) => e.rel).toSet() ?? <String>{};
+        final id = page.substring(4);
+        // 手动集合的成员就写在他自己身上（rels），直接取，不等后台那份
+        // 「按数据版本算出来的集合视图」——那份要跑智能/标签集合的全表分桶，
+        // 好几秒才回来，刚建完就打开会等到超时、拿到空集合，整页白白空着。
+        final manual =
+            manualCollections.where((e) => e.id == id).toList(growable: false);
+        if (manual.isNotEmpty) {
+          collectionIds = manual.first.rels.toSet();
+        } else {
+          final view = await _awaitCollection(id);
+          if (generation != _viewGeneration) return;
+          collectionIds = view?.items.map((e) => e.rel).toSet() ?? <String>{};
+        }
       }
       // 送过去的那一份**必须和镜子的口径一致**：镜子里是整个库，这里也整库。
       // 以前这里传的是 scope 分区（`drive:C` 十万条），镜子按版本短路不重搬，
@@ -4455,6 +4465,12 @@ class Library extends ChangeNotifier {
         id: id, name: name, desc: desc, rels: seed.map((e) => e.rel).toList());
     manualCollections.add(m);
     _touchData();
+    // 集合视图是后台按「数据版本」缓存出来的：刚加进来的手动集合如果不等
+    // 这一份缓存失效重算，`collectionById` 会继续返回旧的那份（里面没有这个
+    // 集合，或成员还是空的），页面于是拿到 0 个 rel、整页空白。
+    _collectionsAll = null;
+    _collectionsVersion = -1;
+    _scheduleCollections();
     _persistCollections();
     notifyListeners();
     return m;

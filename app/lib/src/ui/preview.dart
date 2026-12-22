@@ -423,14 +423,6 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                         ),
                       ),
                     ),
-                    Expanded(
-                      child: Text(
-                        '← → 切换 · Esc 关闭 · ${_hint(item)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 10, color: Color(0x4DFFFFFF)),
-                      ),
-                    ),
                   ],
                 ),
               ),
@@ -444,24 +436,6 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
         ),
       ],
     );
-  }
-
-  String _hint(MediaItem item) {
-    switch (item.kind) {
-      case MediaKind.image:
-        return '滚轮缩放 · 拖动平移';
-      case MediaKind.video:
-        // 不再借用系统播放器：本机解码，控制条是我们自己画的。
-        return '点画面播放 · 拖进度条跳转 · 1× 调倍速';
-      case MediaKind.audio:
-        return '点击波形跳转';
-      case MediaKind.pdf:
-        return '可滚动阅读全部页面';
-      case MediaKind.html:
-        return '预览 / 源码 / 运行';
-      default:
-        return '可滚动阅读';
-    }
   }
 }
 
@@ -661,11 +635,6 @@ class _MetaRail extends StatelessWidget {
                         ],
                       ),
                     ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '索引于 ${fmtDateTime(item.indexedAt)}',
-                    style: const TextStyle(fontSize: 10, color: Color(0x40FFFFFF)),
-                  ),
                 ],
               ),
             ),

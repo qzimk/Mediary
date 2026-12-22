@@ -593,8 +593,8 @@ class _ShellState extends State<Shell> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('索引以「盘」为单位：一个盘要么完整就绪再呈现，要么就是加载态。',
-                  style: TextStyle(fontSize: 11, color: Pal.text3, height: 1.6)),
+              const InfoDot(
+                  text: '索引以「盘」为单位：一个盘要么完整就绪再呈现，要么就是加载态。'),
               const SizedBox(height: 10),
               if (letters.isEmpty)
                 const Text('索引服务还没报回任何盘符，等它连上再试。',
@@ -1028,12 +1028,18 @@ class OfflineDriveBar extends StatelessWidget {
           Text('$d 盘当前离线', style: Tx.body2.copyWith(color: Pal.text2)),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              n > 0 ? '上次索引的 $n 个条目还在，插回去就能接着看' : '插回这块盘后会自动恢复',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Tx.faint.copyWith(fontSize: 10),
-            ),
+            child: n > 0
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: InfoDot(
+                        text: '上次索引的 $n 个条目还在，插回去就能接着看'),
+                  )
+                : Text(
+                    '插回这块盘后会自动恢复',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Tx.faint.copyWith(fontSize: 10),
+                  ),
           ),
           GestureDetector(
             onTap: () => lib.refreshDriveStates(announce: true),
@@ -1114,9 +1120,6 @@ class _SelectionBar extends StatelessWidget {
                         },
                       ),
                       const Spacer(),
-                      Text('Esc 取消 · 空格预览',
-                          style: Tx.faint.copyWith(fontSize: 10)),
-                      const SizedBox(width: 8),
                       SoftIconButton(
                         icon: Icons.close,
                         size: 24,

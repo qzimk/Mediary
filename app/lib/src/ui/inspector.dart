@@ -149,12 +149,6 @@ class _EmptyInspector extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.info_outline, size: 34, color: Pal.text4.withValues(alpha: 0.5)),
-            const SizedBox(height: 12),
-            Text(
-              '选中任意文件，这里会显示它的格式、尺寸、路径与标签。',
-              textAlign: TextAlign.center,
-              style: Tx.faint.copyWith(height: 1.8),
-            ),
           ],
         ),
       ),
@@ -427,12 +421,17 @@ class _InspectorBody extends StatelessWidget {
           const SizedBox(height: 8),
           _TagInput(lib: lib, item: item),
 
-          const SectionLabel('归类建议'),
+          const SectionLabel('归类建议',
+              trailing: Align(
+                alignment: Alignment.centerLeft,
+                child: InfoDot(
+                    text: '归类由系统自动判断；点 ✕ 删除误判，点图钉把它固化成标签'),
+              )),
           Builder(builder: (context) {
             final classes = lib.classificationsOf(item);
             if (classes.isEmpty) {
               return Text(
-                lib.autoClassify ? '暂时没有可靠结论。可以为它加一个标签，下次就能按标签归类。' : '自动分类已在设置中关闭。',
+                lib.autoClassify ? '暂时没有可靠结论。' : '自动分类已在设置中关闭。',
                 style: Tx.faint.copyWith(height: 1.6),
               );
             }
@@ -492,7 +491,6 @@ class _InspectorBody extends StatelessWidget {
                       ],
                     ),
                   ),
-                Text('归类由系统自动判断；点 ✕ 删除误判，点图钉把它固化成标签。', style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
               ],
             );
           }),

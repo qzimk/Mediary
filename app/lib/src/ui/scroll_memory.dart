@@ -654,12 +654,14 @@ class _ScrollMemoryState extends State<ScrollMemory> {
 
 /// 自绘细滚动条：静止时隐去，滚动或悬停时出现，可拖拽、可点轨道。
 class SlimScrollbar extends StatefulWidget {
-  const SlimScrollbar({super.key, required this.controller, this.minThumb = 16});
+  const SlimScrollbar({super.key, required this.controller, this.minThumb = 18});
   final ScrollController controller;
 
-  /// 只是「别小到看不见 / 抓不住」的下限，不是排版参数。
+  /// 滑块高度的下限，同时也是「块 / 线」两个形态的分界。
+  ///
   /// 早先是 42，大列表里内容比视口高二十倍时，滑块本该 20px 却被撑到 42px，
-  /// 看起来就像「它以为只有这么多内容」，拖动换算也跟着偏。
+  /// 看起来就像「它以为只有这么多内容」，拖动换算也跟着偏；后来收到 16。
+  /// 现在定 18：块宽 6px，高度不到 3 倍宽就不读作「块」了。
   final double minThumb;
 
   @override
@@ -671,6 +673,15 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   bool _hover = false;
   bool _dragging = false;
   bool _scrolling = false;
+
+  /// 当前是否退化成「一条线」的形态。
+  ///
+  /// 判据在 build 里按比例高度算（带回滞），这里只记结果：切片形/块形的
+  /// 切换不改滚动换算，只改画法。
+  bool _lineForm = false;
+
+  /// 量测日志的节流时间戳（800ms 一条）。
+  DateTime _lastGeomLog = DateTime.fromMillisecondsSinceEpoch(0);
   double _hoverY = 0;
   Timer? _idle;
 
@@ -934,8 +945,18 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         // 严格比例：滑块长 = 轨道 × 视口 ÷ 内容总高，也就是用户给的那个
         // 等式（内容总高 ÷ 视口 = 视口 ÷ 滑块）。内容总高只由「已布局出来的
         // 条目」累加得出，占位/未展开的批次不参与，所以拖到哪都窄得一致。
-        final thumbH =
-            math.min(trackH, math.max(widget.minThumb, trackH * ratio));
+        //
+        // 形态判据用**没兜底的比例高度**：内容少 → 比例接近 1 → 画成方块；
+        // 内容多到比例高度不足 minThumb（18）→ 才退化成一条线。
+        // 回滞 3px：低于 15 才切线形态、回到 18 才恢复块形态，内容高度在
+        // 阈值附近抖一下不会来回闪。
+        final rawThumb = trackH * ratio;
+        if (rawThumb < widget.minThumb - 3) {
+          _lineForm = true;
+        } else if (rawThumb >= widget.minThumb) {
+          _lineForm = false;
+        }
+        final thumbH = math.min(trackH, math.max(widget.minThumb, rawThumb));
         final travel = math.max(1.0, trackH - thumbH);
         // 拖动中用「目标位置」画 thumb：滑块跟指针走，不等列表先落地。
         final shownPixels = _dragging ? _dragTarget : pos.pixels;
@@ -947,8 +968,28 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         _syncGeom(top, thumbH, _dragging);
         final rTop = _rTop;
         final rH = _rH;
-        // 横线粗细：拖动 4px、悬停 3px、静默 2px。
-        final lineH = _dragging ? 4.0 : (_hover ? 3.0 : 2.0);
+        // 滑块宽度：拖动 8、悬停 7、静默 6。
+        //
+        // 原来这里叫 lineH，是「线的粗细」2/3/4px，而且不管内容多少都只画
+        // 线——内容少时是一根贯通的细线、内容多时是一小截细线，两个状态都
+        // 不像滑块。现在宽度是块的宽度，只有高度真的不够（_lineForm）时才
+        // 把高度压到 2px 当线用，宽度不变、位置不变。
+        final barW = _dragging ? 8.0 : (_hover ? 7.0 : 6.0);
+        // 量测：视口、最大滚动量、轨道高、比例高度。排查「滚动区被压在中间」
+        // 时看这四个数就知道是观感还是布局（视口 < 轨道 = 真的没占满）。
+        if (traceEnabled) {
+          final now = DateTime.now();
+          if (now.difference(_lastGeomLog) > const Duration(milliseconds: 800)) {
+            _lastGeomLog = now;
+            traceLog('SB vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
+                ' track=${trackH.round()} raw=${rawThumb.round()}'
+                ' thumb=${thumbH.round()} form=${_lineForm ? 'line' : 'block'}'
+                ' top=${(_lineForm ? rTop + rH / 2 - 1 : rTop).round()}'
+                ' right=${((c.maxWidth - barW) / 2).round()}'
+                ' w=${barW.round()} h=${(_lineForm ? 2 : rH).round()}'
+                ' maxW=${c.maxWidth.round()} rTop=${rTop.round()} rH=${rH.round()}');
+          }
+        }
 
         /// 立即落地。只给「按下轨道」这一下用：那一下必须即时响应。
         void seekNow(double pixels) {
@@ -1211,11 +1252,28 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                   // 的语言：线在轨道上的高度 = 位置，线的亮度 = 是否可交互。
                   // 静默时是一条淡横线，悬停变亮变粗，拖动时满亮度并带一点
                   // 上下辉光。命中区仍是整条 24px 轨道，细线也抓得住。
+                  // 悬停时先铺一条 1px 的淡轨道（8% 白），两种形态都铺：
+                  //
+                  // 线形态只有 2px 高的一条，没有轨道的话根本看不出「这里能
+                  // 滚、能拖」；块形态虽然能看见，轨道也在告诉用户剩余行程
+                  // 有多长。8% 只在悬停出现，静止时完全不占视觉。
+                  // 位置与滑块同一中线，宽度 1px，块形态时被 6px 的块盖住，
+                  // 不会多出一个「两个东西」的错觉。
+                  if (_hover || _dragging || _awake)
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: (c.maxWidth - 1) / 2,
+                      width: 1,
+                      child: const ColoredBox(color: Color(0x14FFFFFF)),
+                    ),
                   Positioned(
-                    left: 3,
-                    right: 3,
-                    top: rTop + rH / 2 - lineH / 2,
-                    height: lineH,
+                    // 竖条：宽度跟着悬停/拖动变，高度是比例高度；退化成线时
+                    // 高度 2px、宽度和横向位置都不变，只是变薄，不另起一套。
+                    top: _lineForm ? rTop + rH / 2 - 1 : rTop,
+                    right: (c.maxWidth - barW) / 2,
+                    width: barW,
+                    height: _lineForm ? 2 : rH,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: _dragging
@@ -1225,7 +1283,8 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                                 : _awake
                                     ? const Color(0x8CFFFFFF)
                                     : const Color(0x59FFFFFF),
-                        borderRadius: BorderRadius.circular(lineH / 2),
+                        borderRadius:
+                            BorderRadius.circular(_lineForm ? 1 : barW / 2),
                         boxShadow: _dragging || _hover
                             ? const [
                                 BoxShadow(

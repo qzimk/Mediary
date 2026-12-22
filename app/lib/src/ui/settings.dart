@@ -29,7 +29,7 @@ class SettingsPage extends StatelessWidget {
       children: [
         _Group(
           title: '文件类型',
-          caption: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
+          info: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
               '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，默认隐藏这类几乎没有展示意义的类型；'
               '文件仍在索引里，点扩展名可逐个开关。源码、配置、压缩包、字体等不进入收纳范围。',
           children: [
@@ -58,7 +58,7 @@ class SettingsPage extends StatelessWidget {
         _MuteGroup(lib: lib),
         _Group(
           title: '本机扫描',
-          caption: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
+          info: '桌面端由后台索引服务静默读取磁盘，同一套服务可在 Windows、macOS 和 Linux 运行；索引只存在本机。',
           children: [
             _Row(
               icon: lib.localOnline ? Icons.bolt : Icons.bolt_outlined,
@@ -93,7 +93,7 @@ class SettingsPage extends StatelessWidget {
         _PermGroup(lib: lib),
         _Group(
           title: '索引与文件夹',
-          caption: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
+          info: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
           children: [
             for (final s in lib.sources)
               _Row(
@@ -133,8 +133,7 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
             if (lib.sources.isEmpty)
-              Text('还没有文件夹。添加文件夹后，Mediary 只读取元数据与缩略图所需的内容。',
-                  style: Tx.faint.copyWith(height: 1.6)),
+              Text('还没有文件夹', style: Tx.faint.copyWith(height: 1.6)),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -161,8 +160,11 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.refresh,
               title: '增量更新',
-              subtitle: lib.lastChangeSet == null
+              info: lib.lastChangeSet == null
                   ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
+                  : null,
+              subtitle: lib.lastChangeSet == null
+                  ? ''
                   : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
               trailing: Text(
                 lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
@@ -173,11 +175,11 @@ class SettingsPage extends StatelessWidget {
         ),
         _Group(
           title: '展示',
-          caption: '同一媒体文件在不同布局里只改变尺寸，不改变裁剪内容。',
           children: [
             _ChoiceRow<CropMode>(
               title: '图片裁剪',
-              subtitle: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
+              info: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
+              subtitle: '',
               value: lib.cropMode,
               options: const {
                 CropMode.original: '原图比例',
@@ -189,7 +191,7 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.view_column,
               title: '默认布局',
-              subtitle: '全部文件仍可手动切换：列宽瀑布流、行式瀑布流、网格、时间轴、文件夹、列表。',
+              subtitle: '',
               trailing: Wrap(
                 spacing: 6,
                 children: [
@@ -214,23 +216,26 @@ class SettingsPage extends StatelessWidget {
         ),
         _Group(
           title: '自动化',
-          caption: '自动判断会随文件变化更新；你手动修正过的结果会优先保留，随时可以关掉。',
+          info: '自动判断会随文件变化更新；你手动修正过的结果会优先保留，随时可以关掉。',
           children: [
             _SwitchRow(
               title: '自动分类',
-              subtitle: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
+              info: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
+              subtitle: '',
               value: lib.autoClassify,
               onChanged: lib.setAutoClassify,
             ),
             _SwitchRow(
               title: '自动集合',
-              subtitle: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
+              info: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
+              subtitle: '',
               value: lib.autoCollections,
               onChanged: lib.setAutoCollections,
             ),
             _SwitchRow(
               title: '偏好学习',
-              subtitle: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
+              info: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
+              subtitle: '',
               value: lib.learnPreference,
               onChanged: lib.setLearnPreference,
             ),
@@ -239,7 +244,6 @@ class SettingsPage extends StatelessWidget {
         const MetaWriteGroup(),
         _Group(
           title: '首页模块',
-          caption: '模块顺序和显隐会保存；隐藏的模块随时可以恢复。',
           children: [
             for (var i = 0; i < lib.moduleOrder.length; i++)
               _ModuleRow(
@@ -256,7 +260,7 @@ class SettingsPage extends StatelessWidget {
         ),
         _Group(
           title: '缓存与隐私',
-          caption: '缩略图只存在内存，刷新页面即释放；收藏、标签和纠正只存在本机。',
+          info: '缩略图只存在内存，刷新页面即释放；收藏、标签和纠正只存在本机。',
           children: [
             _Row(
               icon: Icons.cached,
@@ -273,7 +277,8 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.shield_outlined,
               title: '数据边界',
-              subtitle: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
+              info: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
+              subtitle: '',
               trailing:
                   const Icon(Icons.lock_outline, size: 13, color: Pal.text4),
             ),
@@ -329,9 +334,14 @@ class SettingsPage extends StatelessWidget {
 
 class _Group extends StatelessWidget {
   const _Group(
-      {required this.title, required this.caption, required this.children});
+      {required this.title, this.caption, this.info, required this.children});
   final String title;
-  final String caption;
+
+  /// 常驻说明：显示在标题下方。
+  final String? caption;
+
+  /// 解释性文字：收进标题行末尾的 i 图标，不常驻显示。
+  final String? info;
   final List<Widget> children;
 
   @override
@@ -353,11 +363,16 @@ class _Group extends StatelessWidget {
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: Pal.text2)),
+              if (info != null) ...[
+                const SizedBox(width: 6),
+                InfoDot(text: info!),
+              ],
               const Spacer(),
             ],
           ),
           const SizedBox(height: 4),
-          Text(caption, style: Tx.faint.copyWith(height: 1.6)),
+          if (caption != null)
+            Text(caption!, style: Tx.faint.copyWith(height: 1.6)),
           const SizedBox(height: 10),
           ...children,
         ],
@@ -371,6 +386,7 @@ class _Row extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.subtitle,
+    this.info,
     this.trailing,
     this.feedback,
     this.feedbackColor,
@@ -378,6 +394,9 @@ class _Row extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
+
+  /// 解释性文字：收进标题行末尾的 i 图标，不常驻显示。
+  final String? info;
   final Widget? trailing;
 
   /// 行内反馈：校验失败原因或「已生效」。不弹浮层。
@@ -399,7 +418,17 @@ class _Row extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Tx.body2.copyWith(color: Pal.text2)),
+                Row(
+                  children: [
+                    Flexible(
+                        child: Text(title,
+                            style: Tx.body2.copyWith(color: Pal.text2))),
+                    if (info != null) ...[
+                      const SizedBox(width: 5),
+                      InfoDot(text: info!),
+                    ],
+                  ],
+                ),
                 const SizedBox(height: 1),
                 Text(subtitle, style: Tx.faint.copyWith(height: 1.5)),
                 if (feedback != null) ...[
@@ -422,10 +451,12 @@ class _SwitchRow extends StatelessWidget {
   const _SwitchRow(
       {required this.title,
       required this.subtitle,
+      this.info,
       required this.value,
       required this.onChanged});
   final String title;
   final String subtitle;
+  final String? info;
   final bool value;
   final void Function(bool) onChanged;
 
@@ -435,6 +466,7 @@ class _SwitchRow extends StatelessWidget {
       icon: value ? Icons.check_circle_outline : Icons.circle_outlined,
       title: title,
       subtitle: subtitle,
+      info: info,
       trailing: _Switch(value: value, onChanged: onChanged),
     );
   }
@@ -444,11 +476,13 @@ class _ChoiceRow<T> extends StatelessWidget {
   const _ChoiceRow(
       {required this.title,
       required this.subtitle,
+      this.info,
       required this.value,
       required this.options,
       required this.onChanged});
   final String title;
   final String subtitle;
+  final String? info;
   final T value;
   final Map<T, String> options;
   final void Function(T) onChanged;
@@ -459,6 +493,7 @@ class _ChoiceRow<T> extends StatelessWidget {
       icon: Icons.crop,
       title: title,
       subtitle: subtitle,
+      info: info,
       trailing: Wrap(
         spacing: 5,
         children: [
@@ -551,7 +586,7 @@ class _MuteGroupState extends State<_MuteGroup> {
         final total = lib.items.length;
         return _Group(
           title: '不关注目录 / 文件名',
-          caption: '文件全部检出、全部计数、全部可搜索——这里只决定「默认排到哪儿」。'
+          info: '文件全部检出、全部计数、全部可搜索——这里只决定「默认排到哪儿」。'
               '命中的条目沉到列表末尾，一条也没删；把「沉底」关掉就能看到它们回到原位。'
               '和「文件类型」的区别：那里是一次性判定收不收，这里永远收，只是不优先看。',
           children: [
@@ -639,7 +674,7 @@ class _MuteGroupState extends State<_MuteGroup> {
             _SwitchRow(
               title: '不关注条目沉到列表末尾',
               subtitle: lib.muteSink
-                  ? '开启：命中的文件排在每组最后，正常内容先出现。'
+                  ? ''
                   : '关闭：命中的文件回到正常排序，方便核对。',
               value: lib.muteSink,
               onChanged: (_) => lib.toggleMuteSink(),
@@ -944,7 +979,7 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
   Widget build(BuildContext context) {
     return _Group(
       title: '元数据写入',
-      caption: '单文件写盘的等待上限与超时后的重试次数。改动立即生效，保存在本机；'
+      info: '单文件写盘的等待上限与超时后的重试次数。改动立即生效，保存在本机；'
           '默认超时 10 秒：本机用真实 JPEG 走现有写入路径连跑 15 次，耗时 633–758ms、'
           '中位 709ms，10s 约为实测最大值的 13 倍，给大文件与磁盘抖动留余量；'
           '默认重试 1 次（首次之后再试 1 次，共 2 次尝试）。文件被独占、格式不支持等'

@@ -83,13 +83,21 @@ class _DupsPageState extends State<DupsPage> {
         children: [
           Row(
             children: [
-              const Expanded(
-                child: Text(
-                  '重复图片',
-                  style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: Pal.text),
+              Expanded(
+                child: Row(
+                  children: [
+                    const Text(
+                      '重复图片',
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                          color: Pal.text),
+                    ),
+                    const SizedBox(width: 6),
+                    const InfoDot(
+                        text:
+                            '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得'),
+                  ],
                 ),
               ),
               ToolButton(
@@ -100,11 +108,6 @@ class _DupsPageState extends State<DupsPage> {
                     : () => widget.lib.loadDups(force: true),
               ),
             ],
-          ),
-          const SizedBox(height: Insets.xs),
-          Text(
-            '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得。',
-            style: const TextStyle(fontSize: 12, color: Pal.text3, height: 1.5),
           ),
           const SizedBox(height: Insets.md),
           Row(

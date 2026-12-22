@@ -3,6 +3,9 @@
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
 
+/// 上一帧的「页面 | 视图 | 条数」签名，只用来避免同一条 PAGE 日志被刷屏。
+String _pageSig = '';
+
 class GalleryView extends StatelessWidget {
   const GalleryView({
     super.key,
@@ -19,8 +22,15 @@ class GalleryView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 取证：只在这一帧真的贵（≥8ms）时记一行。逐帧写日志本身就会把 UI 线程
-    // 拖慢，测量手段不能变成被测对象。
+    // 取证：画廊这一帧到底在渲染哪个页面、拿到多少条。排查「切了页面但画面
+    // 没变」时，先看这一行就知道是没切过去、还是切了但条数是 0。
+    if (traceEnabled) {
+      final sig = '${lib.page}|${lib.view.name}|${items.length}';
+      if (sig != _pageSig) {
+        _pageSig = sig;
+        traceLog('PAGE $sig');
+      }
+    }
     final sw = traceEnabled ? (Stopwatch()..start()) : null;
     final out = _build(context);
     if (sw != null) {

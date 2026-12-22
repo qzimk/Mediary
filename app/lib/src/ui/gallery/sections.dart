@@ -97,7 +97,7 @@ class _SectionBlockState extends State<SectionBlock> {
             icon: section.type == 'folder'
                 ? Icons.folder_rounded
                 : Icons.calendar_month_rounded,
-            sub: section.type == 'month' ? '按月份浏览' : _folderSub(section),
+            sub: section.type == 'month' ? null : _folderSub(section),
           ),
         LayoutBuilder(
           builder: (context, constraints) {

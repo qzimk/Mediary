@@ -1063,3 +1063,95 @@ class FieldInput extends StatelessWidget {
     );
   }
 }
+
+/// 界面上的「解释」入口：一颗自绘的圆形 i，点开弹一小块说明。
+///
+/// 为什么不用 Material 的 info 图标：那个图标在 12–14px 下有很重的填充感，
+/// 一屏放几颗就像一排小喇叭；这里的口径是「解释是提示，不是控件」。所以
+/// 自己画：1.2 描边的圆 + 衬线小写 i（一个点、一根竖笔、一道底衬线），
+/// 常态 Pal.text4，悬停 Pal.text2。
+///
+/// 交互：点开/点关，点外面自动关（MenuAnchor 自带）。浮层宽度上限 280，
+/// 再宽就读不成一行一句了。
+class InfoDot extends StatefulWidget {
+  const InfoDot({super.key, required this.text, this.size = 14});
+  final String text;
+  final double size;
+
+  @override
+  State<InfoDot> createState() => _InfoDotState();
+}
+
+class _InfoDotState extends State<InfoDot> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MenuAnchor(
+      menuChildren: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 280),
+          child: Padding(
+            padding: const EdgeInsets.all(Insets.md),
+            child: Text(
+              widget.text,
+              style: Tx.body2.copyWith(
+                  color: Pal.text2, fontSize: 12, height: 1.5),
+            ),
+          ),
+        ),
+      ],
+      builder: (context, controller, _) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => controller.isOpen ? controller.close() : controller.open(),
+          child: CustomPaint(
+            size: Size.square(widget.size),
+            painter: _InfoDotPainter(_hover ? Pal.text2 : Pal.text4),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoDotPainter extends CustomPainter {
+  const _InfoDotPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final r = size.width / 2;
+    canvas.drawCircle(
+      center,
+      r - 0.75,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    // 点：字母 i 的上点
+    canvas.drawCircle(
+      Offset(center.dx, center.dy - r * 0.42),
+      0.9,
+      Paint()..color = color,
+    );
+    // 竖笔 + 底衬线：衬线的意思是「这是字，不是图标」
+    final stroke = Paint()
+      ..color = color
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 1.3;
+    canvas.drawLine(Offset(center.dx, center.dy - r * 0.1),
+        Offset(center.dx, center.dy + r * 0.44), stroke);
+    canvas.drawLine(Offset(center.dx - r * 0.2, center.dy + r * 0.44),
+        Offset(center.dx + r * 0.2, center.dy + r * 0.44), stroke..strokeWidth = 1.0);
+  }
+
+  @override
+  bool shouldRepaint(_InfoDotPainter oldDelegate) =>
+      oldDelegate.color != color;
+}

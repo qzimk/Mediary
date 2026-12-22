@@ -160,23 +160,32 @@ class EmptyLibrary extends StatelessWidget {
             const SizedBox(height: 22),
             Text(noFiles ? '还没有接入任何驱动器' : '这里还没有内容', style: Tx.h1),
             const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 430),
-              child: Text(
-                noFiles
-                    ? '接入一个本地盘、网络位置或远程存储桶，Mediary 会索引其中的图片、视频、音频、文档、代码与网页，直接以相册的方式铺开。原始文件不动、不复制，随时可以断开。'
-                    : '当前「${lib.pageTitle}」下没有可展示的文件。可以换个分类、清空筛选，或者接入更多驱动器。',
-                textAlign: TextAlign.center,
-                style: Tx.dim.copyWith(height: 1.9, color: Pal.text3),
+            if (!noFiles)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 430),
+                child: Text(
+                  '当前「${lib.pageTitle}」下没有可展示的文件。',
+                  textAlign: TextAlign.center,
+                  style: Tx.dim.copyWith(height: 1.9, color: Pal.text3),
+                ),
               ),
-            ),
             if (!noFiles && lib.hiddenTypes.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  '已按设置隐藏 .${lib.hiddenTypes.join(' .')} 等类型，可在「设置 → 文件类型」里逐个打开。',
-                  textAlign: TextAlign.center,
-                  style: Tx.faint.copyWith(color: Pal.text4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '已按设置隐藏 .${lib.hiddenTypes.join(' .')} 等类型',
+                        textAlign: TextAlign.center,
+                        style: Tx.faint.copyWith(color: Pal.text4),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const InfoDot(
+                        text: '已按设置隐藏这些类型，可在「设置 → 文件类型」里逐个打开'),
+                  ],
                 ),
               ),
             const SizedBox(height: 22),
@@ -207,16 +216,6 @@ class EmptyLibrary extends StatelessWidget {
                     label: '显示被隐藏的类型',
                     onTap: lib.showAllTypes,
                   ),
-              ],
-            ),
-            const SizedBox(height: 30),
-            const Wrap(
-              spacing: 22,
-              children: [
-                _Hint(icon: Icons.image, text: '图片 / GIF / SVG'),
-                _Hint(icon: Icons.movie, text: '视频 / 音频'),
-                _Hint(icon: Icons.picture_as_pdf, text: 'PDF / Markdown / 代码'),
-                _Hint(icon: Icons.public, text: '网页可运行'),
               ],
             ),
           ],
@@ -293,23 +292,5 @@ class _GhostButton extends StatelessWidget {
         ),
       );
     });
-  }
-}
-
-class _Hint extends StatelessWidget {
-  const _Hint({required this.icon, required this.text});
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 12, color: Pal.text4),
-        const SizedBox(width: 5),
-        Text(text, style: Tx.faint),
-      ],
-    );
   }
 }

@@ -432,20 +432,15 @@ class _TableViewState extends State<TableView> {
   }
 
   Widget _hint() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
+    return const Padding(
+      padding: EdgeInsets.fromLTRB(
           Insets.xl, Insets.xs, Insets.xl + ScrollGutter.visual, Insets.sm),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          const Icon(Icons.edit_outlined, size: 12, color: Pal.text4),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-                '点表头排序 · 双击「拍摄时间 / 标题 / 关键词」就地改，回车写入、Esc 取消',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Tx.faint.copyWith(color: Pal.text4)),
-          ),
+          InfoDot(
+              text:
+                  '点表头排序；双击「拍摄时间 / 标题 / 关键词」就地改，回车写入、Esc 取消'),
         ],
       ),
     );
@@ -673,19 +668,19 @@ class _TableViewState extends State<TableView> {
                     : MetaEditController.displayValue(
                         specOf(MetaField.shotAt), item.shotAt),
                 display: item.shotAt == null ? '—' : fmtDateTime(item.shotAt!),
-                emptyHint: '双击填入拍摄时间',
+                emptyHint: '',
               ),
             ),
             _cell(
               flex: 2,
               padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: _metaCellFor(item, title, '双击填入标题'),
+              child: _metaCellFor(item, title, ''),
             ),
             _cell(
               flex: 2,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               last: true,
-              child: _metaCellFor(item, keywords, '双击填入关键词'),
+              child: _metaCellFor(item, keywords, ''),
             ),
           ],
         ),

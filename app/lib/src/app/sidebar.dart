@@ -142,7 +142,7 @@ class Sidebar extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(9 + Insets.lg, 2, 9, 8),
                   child: GestureDetector(
                     onTap: onAddDrive,
-                    child: const Text('还没有添加盘符\n点右上角 ＋ 把你常用的盘加进来',
+                    child: const Text('还没有添加盘符',
                         style: TextStyle(
                             fontSize: 10, color: Pal.text4, height: 1.7)),
                   ),
@@ -169,8 +169,8 @@ class Sidebar extends StatelessWidget {
               if (lib.folderSources.isEmpty)
                 const Padding(
                   padding: EdgeInsets.fromLTRB(9 + Insets.x3l, 2, 9, 8),
-                  child: Text('索引以盘为单位，整机文件已经在上面「磁盘」里\n这里只列你另外挑进来的单个文件夹',
-                      style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
+                  child: InfoDot(
+                      text: '索引以盘为单位，整机文件已经在上面「磁盘」里\n这里只列你另外挑进来的单个文件夹'),
                 )
               else
                 for (final source in lib.folderSources)
@@ -216,7 +216,7 @@ class Sidebar extends StatelessWidget {
                         const Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
                         const SizedBox(width: 6),
                         Expanded(
-                          child: Text('还没有钉固的集合\n在内容集合卡片的「⋯」里钉固',
+                          child: Text('还没有钉固的集合',
                               style: Tx.faint.copyWith(fontSize: 10, height: 1.55)),
                         ),
                       ],
@@ -577,8 +577,7 @@ class _RecentModes extends StatelessWidget {
           chip('viewed', '最近查看', lib.recentViewedCount),
           chip('previewed', '最近预览', lib.recentPreviewedCount),
           const Spacer(),
-          Text('查看 = 打开过详情（信息面板）· 预览 = 打开过大图',
-              style: Tx.faint.copyWith(fontSize: 10)),
+          const InfoDot(text: '查看 = 打开过详情（信息面板）· 预览 = 打开过大图'),
         ],
       ),
     );
@@ -684,12 +683,14 @@ class _AttentionPanelState extends State<_AttentionPanel> {
                 ),
               ],
             ),
-            Text(
-              cutValue == 0
-                  ? '不隐藏：低关注度只排到每组末尾'
-                  : '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
-              style: Tx.faint.copyWith(fontSize: 10, height: 1.5, color: cutValue > 0 ? Pal.accent2 : Pal.text4),
-            ),
+            if (cutValue == 0)
+              const InfoDot(text: '不隐藏：低关注度只排到每组末尾')
+            else
+              Text(
+                '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
+                style: Tx.faint.copyWith(
+                    fontSize: 10, height: 1.5, color: Pal.accent2),
+              ),
             const SizedBox(height: 8),
             GestureDetector(
               onTap: lib.toggleAttentionShown,
@@ -790,8 +791,8 @@ class AttentionOfferCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 5),
-          Text('多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。',
-              style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
+          const InfoDot(
+              text: '多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。'),
           const SizedBox(height: 11),
           Row(
             children: [
@@ -811,12 +812,6 @@ class AttentionOfferCard extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              Flexible(
-                child: Text('可在「关注度」里随时改',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Tx.faint.copyWith(fontSize: 10)),
-              ),
             ],
           ),
         ],
@@ -873,8 +868,7 @@ class _TypeMenu extends StatelessWidget {
               children: [
                 Text('「${view.label}」只看这些类型', style: Tx.body2.copyWith(color: Pal.text)),
                 const SizedBox(height: 3),
-                Text('只作用于当前视图，不动全局设置；文件仍在索引里。',
-                    style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
+                const InfoDot(text: '只作用于当前视图，不动全局设置；文件仍在索引里。'),
               ],
             ),
           ),

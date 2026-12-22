@@ -30,7 +30,6 @@ class HomeFeed extends StatefulWidget {
 
 class _HomeFeedState extends State<HomeFeed> {
   final Set<String> _collapsed = {};
-  final Set<String> _why = {};
 
   /// 首屏分帧铺开：当前允许铺几个模块。
   ///
@@ -108,12 +107,8 @@ class _HomeFeedState extends State<HomeFeed> {
           lib: lib,
           thumbs: widget.thumbs,
           collapsed: _collapsed.contains(module.id),
-          whyOpen: _why.contains(module.id),
           onToggleCollapse: () => setState(() {
             if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
-          }),
-          onToggleWhy: () => setState(() {
-            if (!_why.remove(module.id)) _why.add(module.id);
           }),
           onHide: () => lib.setModuleHidden(module.id, true),
           onOpen: widget.onOpen,
@@ -170,8 +165,6 @@ class _WelcomeLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = lib.items.length;
-    final pct = total == 0 ? 0 : (previewable / total * 100).round();
     final now = DateTime.now();
     final date = '${now.year} / ${_two(now.month)} / ${_two(now.day)}';
     return Padding(
@@ -184,30 +177,12 @@ class _WelcomeLine extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$date · 本地索引已就绪',
+                  date,
                   style: Tx.faint.copyWith(
                     fontSize: 10,
                     letterSpacing: 0.8,
                     color: Pal.text4,
                   ),
-                ),
-                const SizedBox(height: 8),
-                // 24px / 500 / -0.02em：和原型 `.welcome-title` 同一档。
-                // 它是这一页唯一的标题，往下所有 section 名都回到 13px。
-                Text(
-                  '$greet，继续进入你的内容。',
-                  style: const TextStyle(
-                    fontSize: 24,
-                    height: 1.25,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: -0.48,
-                    color: Pal.text,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '$total 项内容 · $pct% 可直接预览 · ${lib.buildCollections().length} 个集合 · ${lib.sources.length} 个文件夹',
-                  style: Tx.faint.copyWith(color: Pal.text3, height: 1.5),
                 ),
               ],
             ),
@@ -232,9 +207,7 @@ class _ModuleCard extends StatelessWidget {
     required this.lib,
     required this.thumbs,
     required this.collapsed,
-    required this.whyOpen,
     required this.onToggleCollapse,
-    required this.onToggleWhy,
     required this.onHide,
     required this.onOpen,
   });
@@ -243,9 +216,7 @@ class _ModuleCard extends StatelessWidget {
   final Library lib;
   final ThumbEngine thumbs;
   final bool collapsed;
-  final bool whyOpen;
   final VoidCallback onToggleCollapse;
-  final VoidCallback onToggleWhy;
   final VoidCallback onHide;
   final void Function(MediaItem) onOpen;
 
@@ -272,15 +243,7 @@ class _ModuleCard extends StatelessWidget {
               Text(module.caption, style: Tx.faint),
               const Spacer(),
               if (module.reason != null)
-                Tooltip(
-                  message: '为什么看到这些',
-                  child: SoftIconButton(
-                    icon: whyOpen ? Icons.info : Icons.info_outline,
-                    size: 24,
-                    active: whyOpen,
-                    onTap: onToggleWhy,
-                  ),
-                ),
+                InfoDot(text: '为什么看到这些：${module.reason!}'),
               SoftIconButton(
                 icon: collapsed ? Icons.expand_more : Icons.expand_less,
                 size: 24,
@@ -297,25 +260,6 @@ class _ModuleCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (whyOpen && module.reason != null)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: const Color(0x0FFFFFFF),
-              borderRadius: BorderRadius.circular(Radii.field),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.account_tree_outlined,
-                    size: 12, color: Pal.accent),
-                const SizedBox(width: 7),
-                Expanded(
-                    child: Text(module.reason!,
-                        style: Tx.faint.copyWith(height: 1.5))),
-              ],
-            ),
-          ),
         if (!collapsed) _body(),
       ],
     );
@@ -436,7 +380,7 @@ class _HomeSplit extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _splitLabel('最近试听', '预览过的音频'),
+                _splitLabel('最近试听'),
                 if (audios.isEmpty)
                   Text('还没有试听过音频', style: Tx.faint)
                 else
@@ -451,7 +395,7 @@ class _HomeSplit extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _splitLabel('继续阅读', '文档与文本'),
+                _splitLabel('继续阅读'),
                 if (docs.isEmpty)
                   Text('还没有打开过文档', style: Tx.faint)
                 else
@@ -465,7 +409,7 @@ class _HomeSplit extends StatelessWidget {
     );
   }
 
-  Widget _splitLabel(String name, String meta) {
+  Widget _splitLabel(String name, [String? meta]) {
     return SizedBox(
       height: 28,
       child: Row(
@@ -476,8 +420,10 @@ class _HomeSplit extends StatelessWidget {
                   height: 1.1,
                   fontWeight: FontWeight.w500,
                   color: Pal.text)),
-          const SizedBox(width: 8),
-          Text(meta, style: Tx.faint),
+          if (meta != null) ...[
+            const SizedBox(width: 8),
+            Text(meta, style: Tx.faint),
+          ],
         ],
       ),
     );
@@ -855,11 +801,13 @@ class _BrowseBody extends StatelessWidget {
         if (base.length > shown.length)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Text(
-              mutedNote > 0
-                  ? '这里只铺前 $_cap 项，不关注目录的 $mutedNote 项排在末尾；完整列表在「全部文件」。'
-                  : '这里只铺前 $_cap 项；完整列表与筛选在「全部文件」。',
-              style: Tx.faint,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: InfoDot(
+                text: mutedNote > 0
+                    ? '这里只铺前 $_cap 项，不关注目录的 $mutedNote 项排在末尾；完整列表在「全部文件」'
+                    : '这里只铺前 $_cap 项；完整列表与筛选在「全部文件」',
+              ),
             ),
           ),
       ],
@@ -1620,9 +1568,6 @@ class _EmptyHome extends StatelessWidget {
           const Text('还没有可以编排的内容',
               style: TextStyle(
                   fontSize: 15, color: Pal.text, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 6),
-          Text('添加一个文件夹，或载入示例库，首页会按时间、目录和内容类别自动生成模块。',
-              style: Tx.dim.copyWith(color: Pal.text3)),
           const SizedBox(height: 14),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
