@@ -158,6 +158,19 @@ final double _kTableMetaW = _kTableKindW +
     _kTableModW +
     _kMetaColumns.fold<double>(0, (sum, c) => sum + c.width);
 
+/// 每列相对元数据区左缘的偏移（含前面的类型 / 大小 / 修改时间三列）。
+/// 只用来算「这一列在不在可视窗里」——31 列 × 30 行每帧全建，单帧 build 会到
+/// 150ms 以上（压测 S5 抓到的尖峰），所以横向滚出去的列只留占位宽度。
+final List<double> _kMetaOffsets = () {
+  final out = <double>[];
+  var x = _kTableKindW + _kTableSizeW + _kTableModW;
+  for (final c in _kMetaColumns) {
+    out.add(x);
+    x += c.width;
+  }
+  return out;
+}();
+
 /// 可排序的列。标题 / 关键词不参与排序：它们要先读文件才知道值，按「还没读到」
 /// 排序会得到一堆空值堆在顶上的假顺序。
 enum _SortCol { name, kind, size, when, shotAt }
@@ -857,6 +870,14 @@ class _TableViewState extends State<TableView> {
   Widget _row(MediaItem item, bool selected, bool hover, double metaViewport,
       double hx) {
     final fmt = formatOfName(item.name);
+    // 每一行只在这里请求一次读取：以前是每个元数据格各叫一次 `_wantMeta`，
+    // 28 列就是 28 次同样的查表；挪到行级既少做无用功，也保证「横向滚到
+    // 右边」的时候这一行早就读过，不会卡在「读取中…」。
+    _wantMeta(item);
+    // 只在可视窗（左右各留 120px 预建）里建格的文字：横向滚出去的列只留
+    // 占位宽度，否则 31 列 × 30 行每帧 900 多个 Text，切页单帧 build 150ms+。
+    final visL = hx - 120;
+    final visR = hx + metaViewport + 120;
     final bg = selected
         ? Pal.accentSoft
         : (hover ? const Color(0x0AFFFFFF) : Colors.transparent);
@@ -969,7 +990,12 @@ class _TableViewState extends State<TableView> {
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 6),
                               last: i == _kMetaColumns.length - 1,
-                              child: _columnCell(item, fmt, _kMetaColumns[i]),
+                              child: (_kMetaOffsets[i] +
+                                          _kMetaColumns[i].width <
+                                      visL ||
+                                  _kMetaOffsets[i] > visR)
+                                  ? const SizedBox.shrink()
+                                  : _columnCell(item, fmt, _kMetaColumns[i]),
                             ),
                         ],
                       ),
@@ -1046,7 +1072,7 @@ class _TableViewState extends State<TableView> {
   Widget _metaCellFor(MediaItem item, MetaFieldSpec? spec, String emptyHint,
       {bool editable = true}) {
     if (spec == null) return _plainCell('—');
-    _wantMeta(item);
+    // 读取请求由 [_row] 统一发（一行一次），这里只负责取值。
     final text = _loadedText(item, spec);
     final key = item.cacheKey;
     final failed = _meta.containsKey(key) && _meta[key] == null;
@@ -1131,11 +1157,30 @@ class _TableViewState extends State<TableView> {
     // 只读字段（拍摄参数、视频那几个）也有值可看，只是不进编辑态：
     // 光标不变，双击也没反应。
     final canEdit = editable && spec != null && spec.writable;
+    final color = dim ? Pal.text4 : Pal.text2;
+    if (!canEdit) {
+      // 只读格不挂 MouseRegion / GestureDetector / HoverBuilder 三层：
+      // 一屏 28 列 × 约 30 行就是 800 多个用不上的状态对象，切到表格视图
+      // 的那一帧 build 会因此多花两三百毫秒（压测 S5 抓到过 306ms 的尖峰）。
+      // 文本位置与可编辑格完全一致（同样的垂直 5 / 水平 5 内边距）。
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            display,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Tx.faint.copyWith(fontSize: 11, color: color),
+          ),
+        ),
+      );
+    }
     return MouseRegion(
-      cursor: canEdit ? SystemMouseCursors.text : SystemMouseCursors.basic,
+      cursor: SystemMouseCursors.text,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: canEdit ? () => _tapCell(item, spec, initial) : null,
+        onTap: () => _tapCell(item, spec, initial),
         child: HoverBuilder(
           builder: (context, hover) => Container(
             margin: const EdgeInsets.symmetric(vertical: 5),
@@ -1143,19 +1188,16 @@ class _TableViewState extends State<TableView> {
             alignment: Alignment.centerLeft,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(Radii.chip),
-              color: canEdit && hover ? const Color(0x0DFFFFFF) : null,
+              color: hover ? const Color(0x0DFFFFFF) : null,
               border: Border.all(
-                color: canEdit && hover ? const Color(0x1FFFFFFF) : Colors.transparent,
+                color: hover ? const Color(0x1FFFFFFF) : Colors.transparent,
               ),
             ),
             child: Text(
               display,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Tx.faint.copyWith(
-                fontSize: 11,
-                color: dim ? Pal.text4 : Pal.text2,
-              ),
+              style: Tx.faint.copyWith(fontSize: 11, color: color),
             ),
           ),
         ),
