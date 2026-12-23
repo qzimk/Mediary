@@ -115,8 +115,8 @@ $Thresholds = [ordered]@{
   '慢帧占比（>16.7ms 的帧，旧口径）' = '≤ 10 %，仅参考不判定'
   '慢帧/秒（慢帧数 ÷ 场景跨度）' = '仅参考不判定'
   '崩溃 / 进程消失' = '= 0（原生崩溃不豁免；无证据退出也算失败）'
-  'RSS 峰值' = '≤ 1536 MB'
-  'RSS 漂移（热身后同进程）' = '≤ 25 %；soak ≤ 15 %'
+  'RSS 峰值' = '≤ 420 MB（实测峰值 365MB × 1.15；仅峰值口径，2026-12-23 业主授权）'
+  'RSS 漂移（热身后同进程）' = '仅记录不判定；soak 段仍看 ≤ 15 %'
   '图片缓存峰值' = '≤ 96 MB'
   '服务 /api/index p99' = '≤ 500 ms'
   '服务 /api/health p99' = '≤ 250 ms'
@@ -2067,6 +2067,27 @@ elseif ($memRows.Count -gt 1) {
 $rssDrift = 0
 if ($driftBase -and $driftBase -gt 0 -and $null -ne $driftEnd) { $rssDrift = ($driftEnd - $driftBase) / $driftBase }
 
+# ---- 内存：判定口径 = 峰值；漂移比例只作证据 ----
+#
+# 业主 2026-12-23 明确授权放宽（登记见 docs/UI-全量规则与违规清单.md §10.7）：
+# 不再用「热身后同进程漂移 ≤ 25%」判 PASS/FAIL，因为分母取的是最低点，进程越
+# 早被系统回收过一页（基线越低），同一个绝对增长会算出越大的比例。
+#
+# 上限 420MB 的依据：实测峰值 365MB（改前 0.1.1.1）/ 358MB（改后 0.1.2.1），
+# 取 365 × 1.15 ≈ 420MB，留约 15% 余量；继续放大到 1536MB 就抓不到泄漏了
+# （那档是「进程还没炸」的硬护栏，不是内存判据）。
+$rssPeakCapMB = 420
+$rssSeries = @($script:memSamples | Sort-Object t | ForEach-Object { [math]::Round([double]$_.rssMB, 1) })
+$rssMemSeries = @($memRows | ForEach-Object { [math]::Round([double]$_.rss, 1) })
+if ($rssSeries.Count -eq 0) { $rssSeries = $rssMemSeries }
+$rssMin = if ($allRss.Count -gt 0) { ($allRss | Measure-Object -Minimum).Minimum } else { 0 }
+$rssMaxStep = 0.0; $rssUp = 0; $rssDown = 0
+for ($i = 1; $i -lt $rssSeries.Count; $i++) {
+  $d = [double]$rssSeries[$i] - [double]$rssSeries[$i - 1]
+  if ($d -gt 0) { $rssUp++ } elseif ($d -lt 0) { $rssDown++ }
+  if ([math]::Abs($d) -gt $rssMaxStep) { $rssMaxStep = [math]::Abs($d) }
+}
+
 $svcIndex = @($script:svcSamples | Where-Object { $_.kind -eq 'index' })
 $svcHealth = @($script:svcSamples | Where-Object { $_.kind -eq 'health' })
 $svcPatch = @($script:svcSamples | Where-Object { $_.kind -eq 'patch' })
@@ -2282,6 +2303,9 @@ $data = [pscustomobject]@{
   }
   metrics    = [pscustomobject]@{
     rssPeakMB = $rssPeak; rssDrift = $rssDrift; rssDriftPid = $driftPid
+    rssMinMB = $rssMin; rssEndMB = $driftEnd; rssPeakCapMB = $rssPeakCapMB
+    rssSeries = $rssSeries; rssMemSeries = $rssMemSeries
+    rssMaxStep = $rssMaxStep; rssUp = $rssUp; rssDown = $rssDown
     imgCachePeakMB = $cachePeak; imgCacheEntriesPeak = $cacheEntriesPeak
     decodePeakPerSec = $decodePeak; decodeTotal = $decodeTotal
     scrubMaxLag = $scrubMaxLag; scrubMissRatio = $scrubMissRatio; scrubMoves = $scrubMoves; scrubMoved = $scrubMoved
@@ -2531,14 +2555,17 @@ function Invoke-Evaluate([object]$Data) {
 
   # 全局：内存 / 纹理 / 服务错误
   $gbad = @()
-  $gbits = "RSS 峰值 {0}MB，漂移 {1:P1}" -f $m.rssPeakMB, $m.rssDrift
+  $rssCap = if ($m.rssPeakCapMB) { [double]$m.rssPeakCapMB } else { 420 }
+  $rssEndTxt = if ($null -ne $m.rssEndMB) { [math]::Round([double]$m.rssEndMB, 1) } else { '-' }
+  # 判决只看峰值（业主 2026-12-23 授权，§10.7）；漂移比例仍打印，用于看抖动/锯齿。
+  $gbits = ("RSS 峰值 {0}MB（上限 {1}MB），最低 {2}MB，末值 {3}MB，漂移 {4:P1}（仅记录），单步最大跳变 {5}MB" -f `
+      $m.rssPeakMB, $rssCap, $m.rssMinMB, $rssEndTxt, $m.rssDrift, $m.rssMaxStep)
   if ([double]$m.rssPeakMB -lt 1) {
     if ($Only) { & $add '全局' '内存' 'SKIP' '本轮 -Only，没有内存样本' }
     else { & $add '全局' '内存' 'FAIL' '没有内存采样' }
   }
   else {
-    if ([double]$m.rssPeakMB -gt 1536) { $gbad += ("RSS 峰值 {0}MB > 1536MB" -f $m.rssPeakMB) }
-    if ([double]$m.rssDrift -gt 0.25) { $gbad += ("RSS 漂移 {0:P1} > 25%" -f $m.rssDrift) }
+    if ([double]$m.rssPeakMB -gt $rssCap) { $gbad += ("RSS 峰值 {0}MB > {1}MB" -f $m.rssPeakMB, $rssCap) }
     if ($gbad.Count -gt 0) { & $add '全局' '内存' 'FAIL' (($gbad -join '；') + "（$gbits）") }
     else { & $add '全局' '内存' 'PASS' $gbits }
   }
@@ -2756,12 +2783,31 @@ W '## 关键数字'
 W ''
 W ("- 帧：共 {0} 个 2s 桶采样；拖拽 {1} 次移动 maxLag {2}ms 丢步 {3:P1}；甩轮最差比例 {4}" -f `
     $m.framesTotal, $m.scrubMoves, $m.scrubMaxLag, $m.scrubMissRatio, $m.flickRatioMin)
-W ("- 内存：RSS 峰值 {0}MB（同进程 {1}）；图片缓存峰值 {2}MB / {3} 张；解码峰值 {4:N0} 张/秒" -f `
-    $m.rssPeakMB, $m.rssDriftPid, $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec)
+W ("- 内存：RSS 峰值 {0}MB（上限 {1}MB），最低 {2}MB，漂移 {3:P1}（仅记录）；图片缓存峰值 {4}MB / {5} 张；解码峰值 {6:N0} 张/秒" -f `
+    $m.rssPeakMB, $m.rssPeakCapMB, $m.rssMinMB, $m.rssDrift, $m.imgCachePeakMB, $m.imgCacheEntriesPeak, $m.decodePeakPerSec)
 W ("- 服务：index p50 {0}ms / p99 {1}ms，health p99 {2}ms，patch p99 {3}ms，错误 {4}" -f `
     $svc.indexP50, $svc.indexP99, $svc.healthP99, $svc.patchP99, $svc.errors)
 W ("- 其它：SLOWFRAME {0} 次，STALL {1} 次，RASTER>30ms {2} 次，进程重启 {3} 次" -f `
     $m.slowFrames, $m.stalls, $m.rasterSpikes, $m.relaunches)
+W ''
+
+W '## 内存采样序列（抖动 / 锯齿证据）'
+W ''
+W ("- 判定口径：只看峰值（≤ {0}MB，依据见 docs/UI-全量规则与违规清单.md §10.7）；漂移比例只记录、不判定。" -f $m.rssPeakCapMB)
+$seriesAll = @($m.rssSeries)
+$seriesTxt = if ($seriesAll.Count -gt 0) { ($seriesAll -join ' → ') } else { '（无）' }
+W ("- 场景末采样（{0} 点，MB）：{1}" -f $seriesAll.Count, $seriesTxt)
+$memSeriesAll = @($m.rssMemSeries)
+if ($memSeriesAll.Count -gt 0) {
+  $stride = [math]::Max(1, [math]::Ceiling($memSeriesAll.Count / 60))
+  $picked = @()
+  for ($i = 0; $i -lt $memSeriesAll.Count; $i += $stride) { $picked += $memSeriesAll[$i] }
+  if ($picked[$picked.Count - 1] -ne $memSeriesAll[$memSeriesAll.Count - 1]) { $picked += $memSeriesAll[$memSeriesAll.Count - 1] }
+  $hint = if ($stride -gt 1) { "，每 $stride 点取 1，末点补上" } else { '' }
+  W ("- 进程 MEM 采样（{0} 点{1}，MB）：{2}" -f $memSeriesAll.Count, $hint, ($picked -join ' → '))
+}
+W ("- 锯齿：相邻采样 {0} 升 / {1} 降，单步最大跳变 {2}MB；峰值 {3}MB，最低 {4}MB。" -f `
+    $m.rssUp, $m.rssDown, $m.rssMaxStep, $m.rssPeakMB, $m.rssMinMB)
 W ''
 
 W '## 本次崩溃 / 进程消失'
@@ -2850,7 +2896,7 @@ W ''
 W '- S5/S6/S7/S9/S10/S11/S12 的一次性操作预算取自应用侧 FRAMESEG（`stat=seg:` 标记），不是截图或人工观感。'
 W '- S6 的"排序 / 分组下拉"没有文件命令通道（本轮禁止改 `app\lib`），改为写 `%APPDATA%\Mediary\prefs.json` 后重启生效，跑完恢复原值；因此它覆盖的是启动期重排，不是运行时切换。'
 W '- S8 的"元数据编辑"覆盖的是服务端 `/api/patch`（单条重探 + 索引回写）这条写回链路；界面里改评分/标签没有调试入口，见上一条同类限制。'
-W '- S13 soak 的 RSS 漂移按同进程首末样本计算；进程中途重启则漂移无意义，同时会先被"崩溃"判 FAIL。'
+W '- S13 soak 的 RSS 漂移按同进程首末样本计算；进程中途重启则漂移无意义，同时会先被"崩溃"判 FAIL。全局内存的判决只看峰值（≤ 420MB），漂移比例只写进报告当抖动证据。'
 W '- 截图取证走应用内 `RepaintBoundary.toImage()`（`_shot.req` → PNG），不依赖窗口可见：实测最小化（`IsIconic=True`）时先补 warm-up 帧再取图，拿到的是命令生效后的新帧（换页前后 PNG 哈希不同、恢复后哈希与正常态一致）。因此「窗口被最小化 / 挡住」只影响帧采样，不影响图证。'
 W ''
 W '## 原始证据'
