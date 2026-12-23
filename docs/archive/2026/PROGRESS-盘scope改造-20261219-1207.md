@@ -1,4 +1,17 @@
+---
+doc: research
+status: historical
+drafted: 2026-12-19
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # PROGRESS · 盘＝scope 改造
+
+> **📌 仅历史记录** — 内容反映 2026-12-19 的状态，不再维护，不得作为事实依据。
 
 ## 2026-12-19 10:30–10:55：零帧定性与两条环境干扰（最新）
 
@@ -620,5 +633,3 @@ S4 每三轮发一次 `scroll=<0..12000>` 的**大跳**，一帧之内把整窗 
 3. S10 只需整轮 gate 复测（取数口径已修）。
 4. 全绿后：`test\gate.ps1 -Fast` → `git add` + 正常 commit（不加 `--no-verify`）
    → 回报 commit hash 与 gate 结果 → `Schedule` resume `b6ca7ecb`（看门狗）。
-
-

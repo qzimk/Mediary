@@ -1,4 +1,17 @@
+---
+doc: research
+status: historical
+drafted: 2026-12-13
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # Mediary GPU 偏好回退记录
+
+> **📌 仅历史记录** — 内容反映 2026-12-13 的状态，不再维护，不得作为事实依据。
 
 生成时间：2026-12-09 01:20（本地，UTC+8）
 对象可执行文件：`%USERPROFILE%\Desktop\Mediary\app\build\windows\x64\runner\Release\mediary.exe`

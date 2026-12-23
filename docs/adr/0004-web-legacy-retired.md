@@ -1,4 +1,19 @@
-# Web 版：已边缘化（保留代码，不再维护）
+---
+doc: adr
+status: active
+drafted: 2026-12-07
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
+# ADR-0004：Web 版边缘化（保留代码，不再维护）
+
+- 状态：已接受（2026-12-07 定，2026-12-23 归档为 ADR）
+- 相关：`app/web`、`serve.ps1`、项目根 `index.html`、`debug-launcher.ps1 -Web`、[`docs/项目概览.md`](../项目概览.md)
+- 来历：原文件是项目根的 `WEB-LEGACY.md`，因为内容是「决定 + 理由 + 后果」，按 ADR 收编；正文一字未改。
 
 > 状态：**边缘化**，即「代码留着、不再投入、不进测试、不做出入口」。
 > 没有删除任何文件——这是产品决定，不是清理决定。

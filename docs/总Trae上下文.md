@@ -1,6 +1,22 @@
+---
+doc: handoff
+status: active
+drafted: 2026-12-22
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # Mediary 上下文交接（总 Trae → 项目 Trae）
 
 用途：任何会话接手 Mediary 之前读这一份，避免重复问、重复试、重复踩坑。最后更新：2026-12-22。
+
+> 2026-12-23 分工调整：本文只保留**纪律、踩坑、沟通路由**（§3–§6、§9–§10）。
+> §7「已完成的关键改动」与 §8「待办与待拍板」属于进度信息，**以 [`docs/STATUS.md`](STATUS.md) 为准**；
+> 下面原文保留是为了追溯，若与 STATUS 冲突，以 STATUS 为准（例：§8 里滚动条仍是"待拍板"，
+> 实际 [ADR-0001](adr/0001-scrollbar-shape-color.md) 已接受并在 0.1.1.1 实现）。
 
 ## 1. 目标
 

@@ -1,3 +1,14 @@
+---
+doc: changelog
+status: active
+drafted: 2026-12-22
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # 变更碎片（changes）
 
 这里放「每次改动的一小段」，不是提交日志，也不是完整设计文档。

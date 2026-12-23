@@ -1,4 +1,17 @@
+---
+doc: research
+status: historical
+drafted: 2026-12-16
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # SwiftSearch 调研笔记：NTFS `$MFT` 快搜能否用于 Mediary 索引
+
+> **📌 仅历史记录** — 内容反映 2026-12-16 的状态，不再维护，不得作为事实依据。
 
 > 调研日期：2026-12-16。只读调研：没有安装、卸载或改动被测软件，没有改 `app/lib`、`test`、`.githooks`。
 >

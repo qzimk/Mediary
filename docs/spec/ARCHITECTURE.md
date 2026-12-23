@@ -1,3 +1,14 @@
+---
+doc: spec
+status: active
+drafted: 2026-12-06
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # Mediary 系统架构（PRD 2.1 + 本机静默扫描）
 
 这两件事要分开看：
@@ -1130,4 +1141,4 @@ null 立刻返回 `failed: true`，卡片和胶片条（都走 `MiniThumb → th
 
 ### 10. Web 形态边缘化（2026-12-07）
 
-产品形态只有 **Flutter Windows 原生 + 本机 Dart 索引服务**。Web 版（`app/web`、`serve.ps1`、项目根 `index.html`、`debug-launcher.ps1 -Web`）全部**保留不删**，但已退出产品路径：桌面快捷方式只指原生 exe，测试体系不覆盖 Web，Web 特有的缺陷不再修。原因很直接——浏览器沙箱里没有盘符、没有内嵌视频、音频倍速跟随浏览器设置，2026-12-06 那三条「缺陷」报告就是入口指错到 Web 造成的假象。边界与恢复条件见 `WEB-LEGACY.md`。
+产品形态只有 **Flutter Windows 原生 + 本机 Dart 索引服务**。Web 版（`app/web`、`serve.ps1`、项目根 `index.html`、`debug-launcher.ps1 -Web`）全部**保留不删**，但已退出产品路径：桌面快捷方式只指原生 exe，测试体系不覆盖 Web，Web 特有的缺陷不再修。原因很直接——浏览器沙箱里没有盘符、没有内嵌视频、音频倍速跟随浏览器设置，2026-12-06 那三条「缺陷」报告就是入口指错到 Web 造成的假象。边界与恢复条件见 `docs/adr/0004-web-legacy-retired.md`。

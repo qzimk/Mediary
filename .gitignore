@@ -20,24 +20,49 @@ _audio_demo/
 # 每跑一次都会变的测试报告
 test/reports/
 
-# 运行期日志与调试标记
-_trace.log
-_crash.log
+# 运行期日志与调试标记（只忽略仓库根与根下的 _*.log；不要用全局 *.log，
+# 否则以后想在仓库里放一份示例日志/基准日志会被静默吞掉）
+/*.log
+/_*.log
+/service/_*.log
+/test/*.log
 _trace.on
 _trace.enabled
-*.log
 
 # 门禁绕过留痕（本地状态，不入库）
 .gate-bypass
 
 # 根目录的取证截图（_t_*.png / _probe_*.png / _m_*.png 等）
 /_*.png
+/_*.jpg
 
 # 根目录的临时脚本、探针文本与录屏（一次性的取证产物，不是源码）
 /_*.ps1
 /_*.js
 /_*.txt
 /*.mp4
+/*.docx
+
+# 取证截图的各类前缀（2026-12-23 补齐：此前只写了 4 个前缀，漏了 138 张）
+/ev_*.png
+/fx_*.png
+/t_*.png
+/h*_*.png
+/sb_*.png
+/real_*.png
+/two_*.png
+/assoc*.png
+/evidence_*.png
+/rep_folder.png
+/verify_meta_fields.jpg
+
+# 一次性取证目录（截图批次、探针、源码备份）
+/shots/
+/_scope_probe/
+/.backup-*/
+
+# app 侧的一次性草稿（`/_*.txt` 只匹配根目录，这里单独写）
+/app/_*.txt
 
 # GPU 排查留档（对比脚本 + 截图 + 一次性报告）
 _gpu_ab/
@@ -60,7 +85,11 @@ _crash_forensics/
 # 编辑器/系统
 .vscode/
 .idea/
-.trae/
+# .trae/ 只忽略工具缓存与附件；rules/ 是项目规则（最高优先级约束），必须入库，
+# 否则换机器或重新 clone 就丢规则（2026-12-23 核实：此前入库文件数为 0）
+.trae/*
+!.trae/rules/
+!.trae/rules/**
 Thumbs.db
 desktop.ini
 # 单飞锁（test\runlock.ps1 的运行时文件，不入库）

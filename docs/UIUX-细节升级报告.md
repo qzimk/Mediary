@@ -1,4 +1,17 @@
+---
+doc: research
+status: historical
+drafted: 2026-12-04
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # UIUX 细节升级报告（2026-12-04）
+
+> **📌 仅历史记录** — 内容反映 2026-12-04 的状态，不再维护，不得作为事实依据。
 
 本轮不改设计方向，只做**细节层**的收敛：占位、排序、数字、动效、令牌。每一项都能指出
 

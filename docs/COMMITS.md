@@ -1,3 +1,14 @@
+---
+doc: spec
+status: active
+drafted: 2026-12-23
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # 提交规范
 
 本文件是 Mediary 的提交信息约定。钩子 `.githooks/commit-msg` 会校验第一行前缀；不合规直接拒绝提交。

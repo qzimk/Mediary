@@ -1,3 +1,14 @@
+---
+doc: adr
+status: active
+drafted: 2026-12-22
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # ADR-0001：滚动条形态与淡轨道
 
 - 状态：已接受

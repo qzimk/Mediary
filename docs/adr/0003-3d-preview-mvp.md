@@ -1,8 +1,19 @@
+---
+doc: adr
+status: active
+drafted: 2026-12-22
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # ADR-0003：3D 预览 MVP 范围
 
 - 状态：已接受（0.2.0 范围；未实现）
 - 日期：2026-12-22
-- 相关：`docs/roadmap.md` 0.2.0、`改进目标书-媒体文件主线.md`、`app/lib/src/imps/mesh.dart`、`app/lib/src/ui/preview.dart`
+- 相关：`docs/roadmap.md` 0.2.0、`docs/spec/改进目标书-媒体文件主线-20261204-1416.md`、`app/lib/src/imps/mesh.dart`、`app/lib/src/ui/preview.dart`
 
 ## 背景
 

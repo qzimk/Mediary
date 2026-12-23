@@ -1,3 +1,14 @@
+---
+doc: spec
+status: active
+drafted: 2026-12-19
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # Roadmap
 
 ## 0.2.0
@@ -13,7 +24,7 @@
 - 待定（2、3）：放在哪个位置、是否共用同一个菜单。
 - 待定（4）：浅色下语义色重定值的具体数值、高对比档的对比度档位是否两档（4.5 / 7）。
 
-### 3D 预览：事实（已核实，来源 `docs/竞品分析.md` 第 9 节）
+### 3D 预览：事实（已核实，来源 `docs/research/竞品分析-20261219-1339.md` 第 9 节）
 
 - 已实现：`app/lib/src/imps/mesh.dart` 用软件光栅化解析 `stl/obj/glb`，全盘扫描时直接出缩略图，免导入；18 个竞品里唯一。
 - 只有 Eagle 有 3D（`fbx/obj/3ds/3mf/dae/ifc/ply/stl/glb`，库内缩略图，动画需插件）；Billfish/ACDSee/XnView 无 3D；Bridge 官方写明无法生成 3D 缩略图与预览。

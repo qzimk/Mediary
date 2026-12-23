@@ -1,3 +1,14 @@
+---
+doc: spec
+status: active
+drafted: 2026-12-19
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # 版本号规则
 
 四段：`主.次.修.构建`，例：`0.1.0.1`。

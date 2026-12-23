@@ -1,4 +1,17 @@
+---
+doc: handoff
+status: historical
+drafted: 2026-12-20
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # HANDOFF · Mediary 0.1.0.1 内测收尾
+
+> **📌 仅历史记录** — 内容反映 2026-12-20 的状态，不再维护，不得作为事实依据。
 
 > 只写事实，不写计划性口号。每到一个里程碑就更新本页。
 > 更新时间：2026-12-20 07:1x
@@ -404,5 +417,3 @@
   → `shots/scroll_hover_on.png`（136489B）。
 - 一并修掉的：手动集合页打开是 0 条（成员改从 `ManualCollection.rels` 直接取，
   不等后台集合视图），修后 `PAGE col:…|list|41`。
-
-

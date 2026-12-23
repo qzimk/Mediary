@@ -1,3 +1,14 @@
+---
+doc: release
+status: active
+drafted: 2026-12-21
+reviewed: 2026-12-23
+review_scope: 路径与引用；正文未复核
+verified_commit: a2c4687
+supersedes: []
+superseded_by: null
+---
+
 # Mediary 0.1.0.1 · 内测发布说明
 
 **发布日期**：2026-12-21
