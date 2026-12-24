@@ -96,7 +96,7 @@ class MonthPicker extends StatelessWidget {
           width: w,
           padding: const EdgeInsets.symmetric(vertical: 7),
           decoration: BoxDecoration(
-            color: active ? Pal.accentSoft : const Color(0x08FFFFFF),
+            color: active ? Pal.accentSoft : Pal.veilSoft,
             borderRadius: BorderRadius.circular(Radii.control),
             border: Border.all(
                 color: active ? Pal.accentLine : Colors.transparent),

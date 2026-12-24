@@ -140,16 +140,16 @@ class EmptyLibrary extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border:
                     Border.all(color: Pal.accentLine.withValues(alpha: 0.35)),
-                gradient: const LinearGradient(
+                gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   // 冷蓝（0xFF1B2029 → 0xFF101318）改回中性两档：
                   // 空态圆盘是整页最大的面，一带蓝整屏都跟着偏色。
                   colors: [Pal.bg3, Pal.bg1],
                 ),
-                boxShadow: const [
+                boxShadow: [
                   BoxShadow(
-                      color: Color(0x66000000),
+                      color: Pal.shadow,
                       blurRadius: 40,
                       offset: Offset(0, 16))
                 ],
@@ -158,37 +158,23 @@ class EmptyLibrary extends StatelessWidget {
                   size: 38, color: Pal.accent.withValues(alpha: 0.85)),
             ),
             const SizedBox(height: 22),
-            Text(noFiles ? '还没有接入任何驱动器' : '这里还没有内容', style: Tx.h1),
-            const SizedBox(height: 10),
-            if (!noFiles)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 430),
-                child: Text(
-                  '当前「${lib.pageTitle}」下没有可展示的文件。',
-                  textAlign: TextAlign.center,
-                  style: Tx.dim.copyWith(height: 1.9, color: Pal.text3),
-                ),
-              ),
-            if (!noFiles && lib.hiddenTypes.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        '已按设置隐藏 .${lib.hiddenTypes.join(' .')} 等类型',
-                        textAlign: TextAlign.center,
-                        style: Tx.faint.copyWith(color: Pal.text4),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    const InfoDot(
-                        text: '已按设置隐藏这些类型，可在「设置 → 文件类型」里逐个打开'),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 22),
+            // 空态只留一句状态（标题本身就是那句话）。原来下面还跟着
+            // 「当前「X」下没有可展示的文件」，和标题是同一件事说两遍；
+            // 删掉之后那 10 + 22 的间距就成了一条空带，这里收成一档 24。
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(noFiles ? '还没有接入任何驱动器' : '这里还没有内容', style: Tx.h1),
+                if (!noFiles && lib.hiddenTypes.isNotEmpty) ...[
+                  const SizedBox(width: Insets.inline),
+                  // 被隐藏的类型：直出那句和这颗 i 标说的是同一件事，只留 i 标，
+                  // 并且跟着标题走，不再单独占一行。
+                  const InfoDot(
+                      text: '已按设置隐藏这些类型，可在「设置 → 文件类型」里逐个打开'),
+                ],
+              ],
+            ),
+            const SizedBox(height: Insets.x2l),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -253,7 +239,7 @@ class _PrimaryButton extends StatelessWidget {
               Icon(icon, size: 15, color: Pal.bg),
               const SizedBox(width: 7),
               Text(label,
-                  style: const TextStyle(fontSize: 12, color: Pal.bg)),
+                  style: TextStyle(fontSize: 12, color: Pal.bg)),
             ],
           ),
         ),

@@ -47,7 +47,8 @@ class _FilterPanel extends StatelessWidget {
                   child: GestureDetector(
                     onTap: lib.clearFilters,
                     child: Container(
-                      height: 30,
+                      // 高度是下限：字号放大后跟着字长高。
+                      constraints: const BoxConstraints(minHeight: 30),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: Pal.bg3,
@@ -97,17 +98,29 @@ class _FilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        // 胶囊 + 纯填充，不描边：一屏十来个 chip 各画一圈线，就是「AI 面板」的典型长相。
-        // 未选中用 4% 白做「比底纸亮一点」，选中用琥珀的浅填充，靠色而不是靠线区分。
-        decoration: BoxDecoration(
-          color: active ? Pal.accentSoft : const Color(0x0AFFFFFF),
-          borderRadius: BorderRadius.circular(Radii.pill),
+    return FocusRingBox(
+      onActivate: onTap,
+      radius: Radii.pill,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          // 胶囊 + 纯填充，不描边：一屏十来个 chip 各画一圈线，就是「AI 面板」的典型长相。
+          // 未选中用 4% 白做「比底纸亮一点」，选中用强调浅填充。
+          //
+          // 无相之后「选中的底色比未选中的深一点」在灰度里只差一档，不足以单独
+          // 承担状态：选中态补一圈 accentLine（3:1 以上的描边）。未选中留透明边
+          // 占位，尺寸不跳。
+          decoration: BoxDecoration(
+            color: active ? Pal.accentSoft : Pal.veil,
+            borderRadius: BorderRadius.circular(Radii.pill),
+            border: Border.all(
+              color: active ? Pal.accentLine : Colors.transparent,
+              width: Strokes.hairline,
+            ),
+          ),
+          child: Text(label, style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text2)),
         ),
-        child: Text(label, style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text2)),
       ),
     );
   }
@@ -144,8 +157,9 @@ class FilterChips extends StatelessWidget {
         children: [
           for (final entry in chips.entries)
             Container(
-              height: 23,
-              padding: const EdgeInsets.fromLTRB(9, 0, 5, 0),
+              // 高度是下限：字号放大后胶囊跟着字长高，不把字裁掉。
+              constraints: const BoxConstraints(minHeight: 23),
+              padding: const EdgeInsets.fromLTRB(9, 3, 5, 3),
               decoration: BoxDecoration(
                 color: Pal.bg3,
                 borderRadius: BorderRadius.circular(Radii.pill),
@@ -153,11 +167,21 @@ class FilterChips extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(entry.key, style: Tx.faint.copyWith(color: Pal.text2)),
+                  // 条件名可能很长（「已隐藏类型：.ass .log .markdown …」十几项），
+                  // 长到一整行都放不下时省略并补 tooltip 看全文，不让 Row 溢出。
+                  Flexible(
+                    child: Tooltip(
+                      message: entry.key,
+                      child: Text(entry.key,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.faint.copyWith(color: Pal.text2)),
+                    ),
+                  ),
                   const SizedBox(width: 4),
                   GestureDetector(
                     onTap: entry.value,
-                    child: const Icon(Icons.close, size: 11, color: Pal.text4),
+                    child: Icon(Icons.close, size: 11, color: Pal.text4),
                   ),
                 ],
               ),

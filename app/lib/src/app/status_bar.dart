@@ -24,14 +24,16 @@ class StatusBar extends StatelessWidget {
   Widget _build(BuildContext context) {
     // 计数每秒都在变，等宽数字避免匹配数和本机总数把底栏文字推来推去。
     final numStyle = Tx.faint.copyWith(
-        fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()]);
+        fontSize: kStatusBarFontSize,
+        height: kStatusBarLineHeight,
+        fontFeatures: const [FontFeature.tabularFigures()]);
     return Container(
-      height: kStatusBarHeight,
+      height: statusBarHeightOf(context),
       // 左右 20 与页面 gutter 同宽：底栏第一行字和上面一列的卡片左缘对齐。
       padding: const EdgeInsets.symmetric(horizontal: Insets.xl),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: Pal.line)),
-        color: Color(0x04FFFFFF),
+        color: Pal.veilFaint,
       ),
       child: Row(
         children: [
@@ -39,7 +41,7 @@ class StatusBar extends StatelessWidget {
             Container(
               width: 5,
               height: 5,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                   color: Pal.accent, shape: BoxShape.circle),
             ),
             const SizedBox(width: 6),
@@ -73,11 +75,16 @@ class StatusBar extends StatelessWidget {
           ],
           if (lib.localOnline) ...[
             Container(
-              width: 5,
-              height: 5,
+              width: 6,
+              height: 6,
               decoration: BoxDecoration(
-                color: lib.localScanning ? Pal.accent : const Color(0xFF6FD08C),
+                // 「已连接」实心 / 「扫描中」空心加环：无相下光靠灰阶换色，
+                // 两种状态在小圆点上分不出来，形状必须一起变。
+                color: lib.localScanning ? Colors.transparent : Pal.ok,
                 shape: BoxShape.circle,
+                border: lib.localScanning
+                    ? Border.all(color: Pal.ok, width: Strokes.hairline)
+                    : null,
               ),
             ),
             const SizedBox(width: 5),

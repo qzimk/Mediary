@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -28,7 +28,9 @@ import '../thumbs.dart';
 import '../imps/local_service.dart';
 import 'common.dart';
 import 'busy.dart';
+import 'file_panel.dart';
 import 'meta_editor.dart';
+import 'preview_3d.dart';
 import 'resizable_pane.dart';
 import 'thumb_pace.dart';
 import 'viewer_surface.dart';
@@ -45,6 +47,7 @@ class PreviewOverlay extends StatefulWidget {
     required this.index,
     required this.onClose,
     required this.onIndex,
+    required this.onSwitchItem,
     this.partial = false,
   });
 
@@ -55,6 +58,10 @@ class PreviewOverlay extends StatefulWidget {
   final VoidCallback onClose;
   final void Function(int index) onIndex;
 
+  /// 右栏「关联内容」点击：就地切换灯箱当前文件，不关闭灯箱。
+  /// 目标不在当前胶片条里时，由调用方重新组织会话。
+  final void Function(MediaItem item) onSwitchItem;
+
   /// 打开这一刻构视图还没跑完：`list` 只是用户看到的那一段，不是全集。
   /// 会一直跟到这个预览关掉——中途构视图跑完也不改口，因为 `list` 是快照。
   final bool partial;
@@ -62,6 +69,12 @@ class PreviewOverlay extends StatefulWidget {
   /// 取证通道：切灯箱页签（`preview` / `info`）。页签的位置随窗口宽度浮动，
   /// 注入鼠标点不准；这条通道只在预览开着时指向真实实现。
   static void Function(String tab)? debugTab;
+
+  /// 取图证据用：把右栏设成某个宽度（220 / 268 / 520）。
+  ///
+  /// 宽度是跨会话偏好，靠注入鼠标拖把手来改，坐标会随 DPI 漂移；这条通道
+  /// 只改内存与偏好，用来拍「不同宽度下按钮不截断、摘要可读」的图。
+  static void Function(double w)? debugSetRailWidth;
 
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
@@ -113,6 +126,10 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   void initState() {
     super.initState();
     PreviewOverlay.debugTab = _debugTab;
+    PreviewOverlay.debugSetRailWidth = (double w) {
+      if (!mounted) return;
+      _commitRailW(w.clamp(_railMinW, _railMaxW));
+    };
     _railOpen = lsGet('mediary.ui.preview.rail') != 'closed';
     final savedW = double.tryParse(lsGet('mediary.ui.preview.rail.w') ?? '');
     if (savedW != null && savedW.isFinite) {
@@ -180,6 +197,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   @override
   void dispose() {
     PreviewOverlay.debugTab = null;
+    PreviewOverlay.debugSetRailWidth = null;
     _strip.dispose();
     _railGhost.dispose();
     super.dispose();
@@ -205,6 +223,19 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     lsSet('mediary.ui.preview.rail', _railOpen ? 'open' : 'closed');
   }
 
+  /// 右栏头部右上角：收起、关闭。和文件板块那三颗动作不是同一排，
+  /// 也不会重复出现。尺寸跟设计稿的图标按钮走：容器 32×32、圆角 7、图标 17。
+  Widget _railTopActions() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _RailIconButton(icon: Icons.vertical_split, tooltip: '收起信息栏', onTap: _toggleRail),
+        const SizedBox(width: 4),
+        _RailIconButton(icon: Icons.close, tooltip: '关闭预览', onTap: widget.onClose),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return buildSpan('preview', () => _build(context));
@@ -220,7 +251,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
       children: [
         _Backdrop(item: item, thumbs: widget.thumbs),
         // 压暗到底：灯箱里除了图和元数据，别的都该退下去。
-        const ColoredBox(color: Color(0xF407080A)),
+        ColoredBox(color: Pal.mediaScrimStrong),
         if (_railOpen)
           Positioned(
             top: 0,
@@ -237,15 +268,16 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                     onGhost: (w) => _railGhost.value = w,
                     onCommit: _commitRailW,
                     onRestore: () => _commitRailW(_railDefaultW),
-                    child: _MetaRail(
+                    child: FileInfoPanel(
                       lib: widget.lib,
+                      thumbs: widget.thumbs,
                       item: item,
-                      onClose: widget.onClose,
-                      onToggle: _toggleRail,
-                      onEdit: () => _selectTab(1),
+                      perfTag: 'rail',
+                      topActions: _railTopActions(),
+                      onRelatedTap: widget.onSwitchItem,
                     ),
                   )
-                : const ColoredBox(color: Color(0xD90B0C0E)),
+                : ColoredBox(color: Pal.bg1),
           )
         else
           Positioned(
@@ -361,7 +393,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(Radii.chip),
                           border: Border.all(
-                            color: active ? const Color(0xFFFFFFFF) : const Color(0x1AFFFFFF),
+                            color: active ? Pal.inkMax : Pal.veilPress,
                             width: active ? 1.4 : 1,
                           ),
                         ),
@@ -379,7 +411,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                                 thumbs: widget.thumbs,
                               ),
                               if (!active)
-                                const ColoredBox(color: Color(0x80000000)),
+                                ColoredBox(color: Pal.shadowStrong),
                             ],
                           ),
                         ),
@@ -394,18 +426,18 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   children: [
                     Text(
                       '${widget.index + 1} / ${widget.list.length}',
-                      style: const TextStyle(fontSize: 10, color: Color(0x8CFFFFFF), letterSpacing: 1.2),
+                      style: TextStyle(fontSize: 10, color: Pal.inkSoft, letterSpacing: 1.2),
                     ),
                     const SizedBox(width: 10),
                     // 用户连按 ←/→ 的时候，「这一张还在取」这件事必须被说出来。
                     // 不说的话用户看到的就是「图没了」——同一块黑，两种含义。
                     BusyWatch(
                       builder: (BuildContext c, bool busy) => busy
-                          ? const Padding(
+                          ? Padding(
                               padding: EdgeInsets.only(right: 10),
                               child: Text(
                                 '· 载入中',
-                                style: TextStyle(fontSize: 10, color: Color(0xB3FFFFFF)),
+                                style: TextStyle(fontSize: 10, color: Pal.inkStrong),
                               ),
                             )
                           : const SizedBox.shrink(),
@@ -414,11 +446,11 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                     // 写清楚，比让用户滑到尽头以为「后面没有了」好。
                     Hidden(
                       hidden: !widget.partial,
-                      child: const Padding(
+                      child: Padding(
                         padding: EdgeInsets.only(right: 10),
                         child: Text(
                           '· 列表仍在整理',
-                          style: TextStyle(fontSize: 10, color: Color(0x80FFFFFF)),
+                          style: TextStyle(fontSize: 10, color: Pal.inkSoft),
                         ),
                       ),
                     ),
@@ -460,8 +492,8 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   height: 1.2,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                   color: active
-                      ? const Color(0xF2FFFFFF)
-                      : const Color(0x73FFFFFF),
+                      ? Pal.inkMax
+                      : Pal.inkSoft,
                 ),
               ),
               const SizedBox(height: 6),
@@ -498,11 +530,11 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                 item.name,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
                   height: 1.5,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xF2FFFFFF),
+                  color: Pal.inkMax,
                 ),
               ),
               const SizedBox(height: 12),
@@ -579,156 +611,38 @@ class _StripThumbState extends State<_StripThumb> {
   }
 }
 
-/// 右侧竖排元数据栏。
+/// 右栏头部的图标按钮：容器 32×32、圆角 7、图标 17（照设计稿的 IconButton）。
 ///
-/// 顺序按「先认出这是什么东西，再回答它多大、什么时候、从哪来」排：
-/// 文件名 → 格式 → 大小 → 分辨率 → 时间 → 位置。
-class _MetaRail extends StatelessWidget {
-  const _MetaRail({
-    required this.lib,
-    required this.item,
-    required this.onClose,
-    required this.onToggle,
-    required this.onEdit,
-  });
+/// 常态没有底色——头部这一块的信息密度已经够了，再给每颗钮一个方框会读成
+/// 工具栏；悬停才浮一层。
+class _RailIconButton extends StatelessWidget {
+  const _RailIconButton({required this.icon, required this.tooltip, required this.onTap});
 
-  final Library lib;
-  final MediaItem item;
-  final VoidCallback onClose;
-  final VoidCallback onToggle;
-  final VoidCallback onEdit;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return buildSpan('rail', () => _build(context));
-  }
-
-  Widget _build(BuildContext context) {
-    final fav = lib.isFav(item);
-    final rows = <List<String>>[
-      ['格式', '${item.kind.label} · ${item.ext.toUpperCase()}'],
-      ['大小', humanSize(item.size)],
-      if (item.pixelWidth != null && item.pixelHeight != null)
-        ['分辨率', '${item.pixelWidth} × ${item.pixelHeight}'],
-      if (item.width != null && item.height != null && item.pixelWidth == null)
-        ['尺寸', '${item.width} × ${item.height}'],
-      if (item.duration != null && item.duration! > 0) ['时长', fmtDur(item.duration!)],
-      if (item.pages != null) ['页数', '${item.pages}'],
-      if (item.lineCount != null) ['行数', '${item.lineCount}'],
-      if (item.camera != null) ['相机', item.camera!],
-      if (item.shotAt != null) ['拍摄时间', fmtDateTime(item.shotAt!)],
-      ['修改时间', fmtDateTime(item.modified)],
-      if (item.orientation != null) ['朝向', _orient(item.orientation!)],
-      if (item.temperature != null) ['冷暖', _temp(item.temperature!)],
-      if (item.luma != null) ['明度', '${item.luma}'],
-      if (item.audio?.sampleRate != null) ['采样率', '${item.audio!.sampleRate} Hz'],
-      if (item.audio?.bitrateKbps != null) ['码率', '${item.audio!.bitrateKbps} kbps'],
-      ['所在文件夹', item.dir],
-    ];
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xD90B0C0E),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 12, 10),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    item.name,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, height: 1.5, fontWeight: FontWeight.w600, color: Colors.white),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                // 收起键和图库那侧工具栏用的是同一个图标（`vertical_split`），
-                // 两边「信息面板」说的是同一件事，就该长得一样。
-                GestureDetector(
-                  onTap: onToggle,
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(Icons.vertical_split, size: 15, color: Color(0xB3FFFFFF)),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                GestureDetector(
-                  onTap: onClose,
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(Icons.close, size: 15, color: Color(0xB3FFFFFF)),
-                  ),
-                ),
-              ],
+    return Tooltip(
+      message: tooltip,
+      child: HoverBuilder(builder: (context, hover) {
+        return GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: Motion.hoverOut,
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: hover ? Pal.veilStrong : Colors.transparent,
+              borderRadius: BorderRadius.circular(Radii.control),
             ),
+            child: Icon(icon, size: 17, color: Pal.text2),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 12, 10),
-            child: Row(
-              children: [
-                _RailAction(
-                  icon: fav ? Icons.star_rounded : Icons.star_border_rounded,
-                  label: fav ? '已收藏' : '收藏',
-                  active: fav,
-                  onTap: () => lib.toggleFav(item),
-                ),
-                const SizedBox(width: 6),
-                _RailAction(
-                  icon: Icons.folder_open,
-                  label: '文件夹',
-                  onTap: () {
-                    copyToClipboard(item.dir);
-                    lib.toast('已复制文件夹路径');
-                  },
-                ),
-                const SizedBox(width: 6),
-                _RailAction(
-                  icon: Icons.tune,
-                  label: '元数据',
-                  onTap: onEdit,
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1, thickness: 1, color: Color(0x14FFFFFF)),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final r in rows)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 9),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(r[0], style: const TextStyle(fontSize: 10, color: Color(0x66FFFFFF), letterSpacing: 0.4)),
-                          const SizedBox(height: 2),
-                          Text(
-                            r[1],
-                            style: const TextStyle(fontSize: 12, height: 1.5, color: Color(0xD9FFFFFF)),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      }),
     );
   }
-
-  String _orient(String v) => v == 'landscape' ? '横' : (v == 'portrait' ? '竖' : '方');
-
-  String _temp(String v) => v == 'warm' ? '偏暖' : (v == 'cool' ? '偏冷' : '中性');
 }
 
 /// 右栏收起后留在右上角的展开键。
@@ -749,51 +663,17 @@ class _RailReopen extends StatelessWidget {
           width: 30,
           height: 30,
           decoration: BoxDecoration(
-            color: hover ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF),
+            color: hover ? Pal.veilFirm : Pal.veilStrong,
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: const Color(0x1AFFFFFF)),
+            border: Border.all(color: Pal.veilPress),
           ),
-          child: const Icon(Icons.vertical_split, size: 15, color: Color(0xE6FFFFFF)),
+          child: Icon(Icons.vertical_split, size: 15, color: Pal.inkHigh),
         ),
       );
     });
   }
 }
 
-class _RailAction extends StatelessWidget {
-  const _RailAction({required this.icon, required this.label, required this.onTap, this.active = false});
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool active;
-
-  @override
-  Widget build(BuildContext context) {
-    return HoverBuilder(builder: (context, hover) {
-      final fg = active ? Pal.heart : const Color(0xCCFFFFFF);
-      return GestureDetector(
-        onTap: onTap,
-        child: Container(
-          height: 26,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-            color: hover ? const Color(0x1FFFFFFF) : const Color(0x0FFFFFFF),
-            borderRadius: BorderRadius.circular(Radii.control),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 5),
-              Text(label, style: TextStyle(fontSize: 10, color: fg)),
-            ],
-          ),
-        ),
-      );
-    });
-  }
-}
 
 /// 灯箱底图：一层「很暗的低清底」。
 ///
@@ -828,12 +708,12 @@ class _BackdropState extends State<_Backdrop> {
     }
   }
 
-  static const _fallback = DecoratedBox(
+  static final _fallback = DecoratedBox(
     decoration: BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-        colors: [Color(0xFF10151B), Color(0xFF05070A)],
+        colors: [Pal.bg1, Pal.bg],
       ),
     ),
   );
@@ -863,7 +743,7 @@ class _BackdropState extends State<_Backdrop> {
                 cacheWidth: 48,
                 filterQuality: FilterQuality.low,
                 gaplessPlayback: true,
-                color: const Color(0x94000000),
+                color: Pal.shadowStrong,
                 colorBlendMode: BlendMode.srcOver,
               ),
             ],
@@ -888,7 +768,8 @@ class _OvButton extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          height: 30,
+          // 高度跟着字走：1× 字号下是 30，字号放大后按行盒长高。
+          height: math.max(30.0, MediaQuery.textScalerOf(context).scale(12) * 1.4),
           padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 10),
           constraints: BoxConstraints(minWidth: label == null ? 30 : 0),
           decoration: BoxDecoration(
@@ -896,18 +777,18 @@ class _OvButton extends StatelessWidget {
             // 原来还叠了一条常态描边 + active 时的琥珀底——
             // 一个按钮三种信号。状态只用填充深浅表达。
             color: active
-                ? const Color(0x3DFFFFFF)
-                : (hover ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF)),
+                ? Pal.outline
+                : (hover ? Pal.veilFirm : Pal.veilStrong),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 14, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
+              Icon(icon, size: 14, color: active ? Pal.accent2 : Pal.inkHigh),
               if (label != null) ...[
                 const SizedBox(width: 5),
-                Text(label!, style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
+                Text(label!, style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
               ],
             ],
           ),
@@ -937,9 +818,9 @@ class _NavButton extends StatelessWidget {
               width: 34,
               height: 34,
               decoration: BoxDecoration(
-                color: hover && enabled ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF),
+                color: hover && enabled ? Pal.veilFirm : Pal.veilStrong,
                 shape: BoxShape.circle,
-                border: Border.all(color: const Color(0x1AFFFFFF)),
+                border: Border.all(color: Pal.veilPress),
               ),
               child: Icon(icon, size: 18, color: Colors.white),
             ),
@@ -978,6 +859,11 @@ class PreviewStage extends StatelessWidget {
         return _PdfStage(item: item);
       case MediaKind.html:
         return _HtmlStage(item: item);
+      case MediaKind.model:
+        // 只有 stl / obj / glb 有内置网格解析器；其余模型格式仍走占位卡。
+        return kMeshExts.contains(item.ext)
+            ? ModelStage(item: item, onOpenExternal: onOpenExternal)
+            : _MessageStage(item: item);
       case MediaKind.markdown:
       case MediaKind.text:
       case MediaKind.code:
@@ -1096,11 +982,11 @@ class _LoadStageState extends State<_LoadStage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(widget.phase, style: const TextStyle(fontSize: 12, color: Color(0xCCFFFFFF))),
+            Text(widget.phase, style: TextStyle(fontSize: 12, color: Pal.inkStrong)),
             const SizedBox(height: 9),
             const _Bar(width: 132),
             const SizedBox(height: 7),
-            Text(sub, style: const TextStyle(fontSize: 10, color: Color(0x73FFFFFF))),
+            Text(sub, style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
           ],
         ),
       );
@@ -1138,18 +1024,18 @@ class _LoadStageState extends State<_LoadStage> {
               const SizedBox(height: 18),
               Text(
                 widget.phase,
-                style: const TextStyle(fontSize: 13, color: Color(0xD9FFFFFF), letterSpacing: 0.2),
+                style: TextStyle(fontSize: 13, color: Pal.inkHigh, letterSpacing: 0.2),
               ),
               const SizedBox(height: 7),
               Text(
                 sub,
-                style: const TextStyle(fontSize: 10, color: Color(0x66FFFFFF), letterSpacing: 0.4),
+                style: TextStyle(fontSize: 10, color: Pal.inkFaint, letterSpacing: 0.4),
               ),
               if (_stuck) ...[
                 const SizedBox(height: 10),
                 Text(
                   '还没有回来 · Esc 关掉重开，或用系统程序打开',
-                  style: const TextStyle(fontSize: 10, color: Pal.text),
+                  style: TextStyle(fontSize: 10, color: Pal.text),
                 ),
               ],
             ],
@@ -1225,7 +1111,7 @@ class _SkeletonLines extends StatelessWidget {
                       height: 8,
                       margin: const EdgeInsets.only(bottom: 10),
                       decoration: BoxDecoration(
-                        color: const Color(0x1FFFFFFF),
+                        color: Pal.veilPress,
                         borderRadius: BorderRadius.circular(Radii.dot),
                       ),
                     ),
@@ -1252,7 +1138,7 @@ class _Bar extends StatelessWidget {
       height: 3,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(2),
-        child: const ColoredBox(color: Color(0x1FFFFFFF)),
+        child: ColoredBox(color: Pal.veilPress),
       ),
     );
   }
@@ -1613,7 +1499,7 @@ class _ErrorStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Text(message, style: const TextStyle(fontSize: 12, color: Color(0x8CFFFFFF))),
+      child: Text(message, style: TextStyle(fontSize: 12, color: Pal.inkSoft)),
     );
   }
 }
@@ -1664,16 +1550,16 @@ class _DegradeStage extends StatelessWidget {
                     height: 32,
                     padding: const EdgeInsets.symmetric(horizontal: 14),
                     decoration: BoxDecoration(
-                      color: hover ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF),
+                      color: hover ? Pal.veilFirm : Pal.veilStrong,
                       borderRadius: BorderRadius.circular(Radii.control),
-                      border: Border.all(color: const Color(0x1AFFFFFF)),
+                      border: Border.all(color: Pal.veilPress),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.open_in_new, size: 13, color: Color(0xE6FFFFFF)),
+                        Icon(Icons.open_in_new, size: 13, color: Pal.inkHigh),
                         const SizedBox(width: 6),
-                        Text(actionLabel!, style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
+                        Text(actionLabel!, style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
                       ],
                     ),
                   ),
@@ -1768,7 +1654,7 @@ class _SvgStageState extends State<_SvgStage> {
           data,
           fit: BoxFit.contain,
           placeholderBuilder: (_) =>
-              const Center(child: CircularProgressIndicator(strokeWidth: 2, color: Color(0x66FFFFFF))),
+              Center(child: CircularProgressIndicator(strokeWidth: 2, color: Pal.inkFaint)),
         ),
       ),
     );
@@ -1963,7 +1849,7 @@ class _VideoStageState extends State<_VideoStage> {
                       if (!_hasFrame)
                         Positioned.fill(
                           child: ColoredBox(
-                            color: const Color(0xF2000000),
+                            color: Pal.shadowHeavy,
                             child: _LoadStage(
                               item: widget.item,
                               compact: true,
@@ -1983,11 +1869,11 @@ class _VideoStageState extends State<_VideoStage> {
                                 width: 68,
                                 height: 68,
                                 decoration: BoxDecoration(
-                                  color: const Color(0xB3000000),
+                                  color: Pal.mediaScrim,
                                   shape: BoxShape.circle,
-                                  border: Border.all(color: const Color(0x33FFFFFF)),
+                                  border: Border.all(color: Pal.outline),
                                 ),
-                                child: const Icon(Icons.play_arrow_rounded, size: 38, color: Color(0xF2FFFFFF)),
+                                child: Icon(Icons.play_arrow_rounded, size: 38, color: Pal.inkMax),
                               ),
                             ),
                           );
@@ -2033,9 +1919,9 @@ class _VideoStageState extends State<_VideoStage> {
             const SizedBox(width: 10),
             Text(
               '${_tc(pos)} / ${_tc(dur)}',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
-                color: Color(0xCCFFFFFF),
+                color: Pal.inkStrong,
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
@@ -2100,7 +1986,7 @@ class _VideoStageState extends State<_VideoStage> {
                   Container(
                     height: 3,
                     decoration: BoxDecoration(
-                      color: const Color(0x2EFFFFFF),
+                      color: Pal.veilFirm,
                       borderRadius: BorderRadius.circular(2),
                     ),
                   ),
@@ -2119,7 +2005,7 @@ class _VideoStageState extends State<_VideoStage> {
                     child: Container(
                       width: _seeking ? 12 : 9,
                       height: _seeking ? 12 : 9,
-                      decoration: const BoxDecoration(color: Color(0xF2FFFFFF), shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: Pal.inkMax, shape: BoxShape.circle),
                     ),
                   ),
                 ],
@@ -2151,16 +2037,16 @@ class _VBtn extends StatelessWidget {
         alignment: Alignment.center,
         decoration: BoxDecoration(
           // "strong"（主按钮）只靠一层更亮的填充表达；琥珀色和额外描边都去掉。
-          color: strong ? const Color(0x33FFFFFF) : const Color(0x14FFFFFF),
+          color: strong ? Pal.outline : Pal.veilStrong,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
         child: icon != null
-            ? Icon(icon, size: 17, color: enabled ? const Color(0xF2FFFFFF) : const Color(0x4DFFFFFF))
+            ? Icon(icon, size: 17, color: enabled ? Pal.inkMax : Pal.inkFaint)
             : Text(
                 label ?? '',
                 style: TextStyle(
                   fontSize: 12,
-                  color: enabled ? const Color(0xE6FFFFFF) : const Color(0x4DFFFFFF),
+                  color: enabled ? Pal.inkHigh : Pal.inkFaint,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -2610,9 +2496,9 @@ class _PdfStageState extends State<_PdfStage> {
           height: h,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: const Color(0xFFFFFFFF),
+            color: Pal.inkMax,
             borderRadius: BorderRadius.circular(Radii.card),
-            boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 14, offset: Offset(0, 4))],
+            boxShadow: [BoxShadow(color: Pal.shadow, blurRadius: 14, offset: Offset(0, 4))],
           ),
           child: RawImage(image: img, fit: BoxFit.cover, filterQuality: FilterQuality.medium),
         ),
@@ -2626,10 +2512,10 @@ class _PdfStageState extends State<_PdfStage> {
       child: Row(
         children: [
           Text('${_current + 1} / ${doc.info.pageCount}',
-              style: const TextStyle(fontSize: 11, color: Color(0xB3FFFFFF), letterSpacing: 0.4)),
+              style: TextStyle(fontSize: 11, color: Pal.inkStrong, letterSpacing: 0.4)),
           const SizedBox(width: 10),
           Text('${(_zoom * 100).round()}%',
-              style: const TextStyle(fontSize: 10, color: Color(0x66FFFFFF))),
+              style: TextStyle(fontSize: 10, color: Pal.inkFaint)),
           const Spacer(),
           _iconBtn(Icons.remove, '缩小', () => _setZoom(_zoom / 1.25)),
           const SizedBox(width: 2),
@@ -2655,7 +2541,7 @@ class _PdfStageState extends State<_PdfStage> {
         child: SizedBox(
           width: 26,
           height: 26,
-          child: Icon(icon, size: 15, color: const Color(0xB3FFFFFF)),
+          child: Icon(icon, size: 15, color: Pal.inkStrong),
         ),
       ),
     );
@@ -2718,18 +2604,18 @@ class _PdfPageBoxState extends State<_PdfPageBox> {
               children: [
                 Text(
                   '第 ${widget.index} 页 / 共 ${widget.total} 页',
-                  style: const TextStyle(fontSize: 12, color: Color(0xCCFFFFFF), letterSpacing: 0.2),
+                  style: TextStyle(fontSize: 12, color: Pal.inkStrong, letterSpacing: 0.2),
                 ),
                 const SizedBox(height: 8),
                 const _Bar(width: 118),
                 const SizedBox(height: 7),
                 Text(
                   _secs <= 0 ? '正在排版' : '正在排版 · 已等 $_secs 秒',
-                  style: const TextStyle(fontSize: 10, color: Color(0x66FFFFFF), letterSpacing: 0.4),
+                  style: TextStyle(fontSize: 10, color: Pal.inkFaint, letterSpacing: 0.4),
                 ),
                 if (stuck) ...[
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '这页还没回来 · 换页再回来看看，或用系统程序打开',
                     style: TextStyle(fontSize: 10, color: Pal.text),
                   ),
@@ -2846,7 +2732,7 @@ class _WavePainter extends CustomPainter {
           ? Pal.accent
           : inAudition
               ? Colors.white.withValues(alpha: 0.62)
-              : const Color(0x2EFFFFFF);
+              : Pal.veilFirm;
       canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, y, w, h), Radius.circular(Radii.dot)), paint);
     }
   }
@@ -2966,10 +2852,10 @@ class _AudioStageState extends State<_AudioStage> {
         width: 520,
         padding: const EdgeInsets.all(28),
         decoration: BoxDecoration(
-          color: const Color(0xB812161B),
+          color: Pal.mediaWellSoft,
           borderRadius: BorderRadius.circular(Radii.panel),
-          border: Border.all(color: const Color(0x1AFFFFFF)),
-          boxShadow: const [BoxShadow(color: Color(0x8C000000), blurRadius: 60, offset: Offset(0, 24))],
+          border: Border.all(color: Pal.veilPress),
+          boxShadow: [BoxShadow(color: Pal.shadowStrong, blurRadius: 60, offset: Offset(0, 24))],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2984,7 +2870,7 @@ class _AudioStageState extends State<_AudioStage> {
                   children: [
                     // 无封面的音频在预览里也只是「没有画面」：给一档中性面 +
                     // 一枚音符，不再按文件名哈希出一紫一红的渐变。
-                    const DecoratedBox(
+                    DecoratedBox(
                       decoration: BoxDecoration(color: Pal.bg2),
                     ),
                     Center(
@@ -2993,10 +2879,10 @@ class _AudioStageState extends State<_AudioStage> {
                         height: 108,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: const Color(0x12FFFFFF),
-                          border: Border.all(color: const Color(0x1FFFFFFF)),
+                          color: Pal.line,
+                          border: Border.all(color: Pal.veilPress),
                         ),
-                        child: const Icon(Icons.music_note_rounded, size: 40, color: Color(0xD9FFFFFF)),
+                        child: Icon(Icons.music_note_rounded, size: 40, color: Pal.inkHigh),
                       ),
                     ),
                     // 专辑封面盖在占位之上：没有封面时上面两层就是最终样子，
@@ -3016,7 +2902,7 @@ class _AudioStageState extends State<_AudioStage> {
             Text(baseOf(item.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white)),
             const SizedBox(height: 4),
             Text('${item.ext.toUpperCase()} · ${humanSize(item.size)} · ${fmtDate(item.modified)}',
-                style: const TextStyle(fontSize: 10, color: Color(0x73FFFFFF))),
+                style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
             const SizedBox(height: 16),
             SizedBox(
               height: 38,
@@ -3045,7 +2931,7 @@ class _AudioStageState extends State<_AudioStage> {
             const SizedBox(height: 2),
             Row(
               children: [
-                Text(_boot ? '--:--' : fmtDur(_pos), style: const TextStyle(fontSize: 10, color: Color(0x73FFFFFF))),
+                Text(_boot ? '--:--' : fmtDur(_pos), style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
                 const Spacer(),
                 if (item.hasAudition && !_boot)
                   GestureDetector(
@@ -3068,18 +2954,18 @@ class _AudioStageState extends State<_AudioStage> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.graphic_eq, size: 11, color: Pal.accent),
+                          Icon(Icons.graphic_eq, size: 11, color: Pal.accent),
                           const SizedBox(width: 4),
                           Text(
                             '试听片段 ${fmtDur(item.auditionStart!)}',
-                            style: const TextStyle(fontSize: 10, color: Pal.accent, fontWeight: FontWeight.w600),
+                            style: TextStyle(fontSize: 10, color: Pal.accent, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
                     ),
                   ),
                 const Spacer(),
-                Text(_boot ? '--:--' : fmtDur(_dur), style: const TextStyle(fontSize: 10, color: Color(0x73FFFFFF))),
+                Text(_boot ? '--:--' : fmtDur(_dur), style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
               ],
             ),
             const SizedBox(height: 10),
@@ -3100,9 +2986,9 @@ class _AudioStageState extends State<_AudioStage> {
                     child: SliderTheme(
                       data: SliderTheme.of(context).copyWith(
                         trackHeight: 2,
-                        activeTrackColor: const Color(0x66FFFFFF),
-                        inactiveTrackColor: const Color(0x14FFFFFF),
-                        thumbColor: const Color(0xCCFFFFFF),
+                        activeTrackColor: Pal.inkFaint,
+                        inactiveTrackColor: Pal.veilStrong,
+                        thumbColor: Pal.inkStrong,
                         overlayShape: SliderComponentShape.noOverlay,
                         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
                       ),
@@ -3124,13 +3010,13 @@ class _AudioStageState extends State<_AudioStage> {
                       width: 54,
                       height: 54,
                       decoration: BoxDecoration(
-                        color: _offline ? const Color(0x26FFFFFF) : Pal.accent,
+                        color: _offline ? Pal.veilFirm : Pal.accent,
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
                         _playing ? Icons.pause : Icons.play_arrow,
                         size: 26,
-                        color: _offline ? const Color(0x66FFFFFF) : const Color(0xFF1A1206),
+                        color: _offline ? Pal.inkFaint : Pal.onAccent,
                       ),
                     ),
                   ),
@@ -3145,16 +3031,16 @@ class _AudioStageState extends State<_AudioStage> {
                     height: 30,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     decoration: BoxDecoration(
-                      color: hover ? const Color(0x2EFFFFFF) : const Color(0x14FFFFFF),
+                      color: hover ? Pal.veilFirm : Pal.veilStrong,
                       borderRadius: BorderRadius.circular(Radii.control),
-                      border: Border.all(color: const Color(0x1AFFFFFF)),
+                      border: Border.all(color: Pal.veilPress),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.open_in_new, size: 13, color: Color(0xE6FFFFFF)),
+                        Icon(Icons.open_in_new, size: 13, color: Pal.inkHigh),
                         const SizedBox(width: 6),
-                        Text('用系统播放器打开', style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF))),
+                        Text('用系统播放器打开', style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
                       ],
                     ),
                   ),
@@ -3272,10 +3158,10 @@ class _HtmlStageState extends State<_HtmlStage> {
                           Container(
                             width: 5,
                             height: 5,
-                            decoration: const BoxDecoration(color: Pal.green, shape: BoxShape.circle),
+                            decoration: BoxDecoration(color: Pal.ok, shape: BoxShape.circle),
                           ),
                           const SizedBox(width: 6),
-                          Text('沙盒运行中 · 无法访问本地文件', style: Tx.faint.copyWith(color: const Color(0x997CFFB2))),
+                          Text('沙盒运行中 · 无法访问本地文件', style: Tx.faint.copyWith(color: Pal.ok)),
                         ],
                       ),
                     if (_mode != _HtmlMode.source)
@@ -3463,7 +3349,7 @@ class _DocStageState extends State<_DocStage> {
                       const Spacer(),
                       Text(
                         _markdown ? 'Markdown 渲染为可读版式，源码保留原始字符' : '结构化视图只读展开，源码保留原始 JSON',
-                        style: Tx.faint.copyWith(color: const Color(0x66FFFFFF)),
+                        style: Tx.faint.copyWith(color: Pal.inkFaint),
                       ),
                     ],
                   ),
@@ -3493,26 +3379,26 @@ class _NativePlainView extends StatelessWidget {
   const _NativePlainView({required this.text});
   final String text;
 
-  static const _mono = TextStyle(
+  static TextStyle get _mono => TextStyle(
     fontFamily: 'Consolas',
-    fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
+    fontFamilyFallback: const ['Menlo', 'DejaVu Sans Mono', 'monospace'],
     fontSize: 12,
     height: 1.75,
-    color: Color(0xD9DFE4EC),
+    color: Pal.text,
   );
-  static const _gutter = TextStyle(
+  static TextStyle get _gutter => TextStyle(
     fontFamily: 'Consolas',
-    fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
+    fontFamilyFallback: const ['Menlo', 'DejaVu Sans Mono', 'monospace'],
     fontSize: 12,
     height: 1.75,
-    color: Color(0xFF3D4552),
+    color: Pal.text4,
   );
 
   @override
   Widget build(BuildContext context) {
     final lines = text.replaceAll('\r', '').split('\n');
     return ColoredBox(
-      color: const Color(0xFF0D1014),
+      color: Pal.bg,
       child: SelectionArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(0, 16, 24, 80),
@@ -3553,11 +3439,11 @@ class _NativeMarkdownView extends StatelessWidget {
   const _NativeMarkdownView({required this.text});
   final String text;
 
-  static const _base = TextStyle(
+  static TextStyle get _base => TextStyle(
     fontFamily: 'NotoSansSC',
     fontSize: 13,
     height: 1.85,
-    color: Color(0xFFDFE4EC),
+    color: Pal.text,
   );
   static const _mono = TextStyle(
     fontFamily: 'Consolas',
@@ -3565,11 +3451,11 @@ class _NativeMarkdownView extends StatelessWidget {
     fontSize: 12,
     height: 1.75,
   );
-  static const _inlineCode = TextStyle(
+  static TextStyle get _inlineCode => TextStyle(
     fontFamily: 'Consolas',
     fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
     fontSize: 12,
-    backgroundColor: Color(0x14FFFFFF),
+    backgroundColor: Pal.veilStrong,
   );
 
   @override
@@ -3588,7 +3474,7 @@ class _NativeMarkdownView extends StatelessWidget {
     }
     if (blocks.isEmpty) return _NativePlainView(text: text);
     return ColoredBox(
-      color: const Color(0xFF0D1014),
+      color: Pal.bg,
       child: SelectionArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(30, 24, 30, 80),
@@ -3624,7 +3510,7 @@ class _NativeMarkdownView extends StatelessWidget {
         return Padding(
           padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
           child: Container(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               border: Border(left: BorderSide(color: Pal.lineStrong, width: 2)),
             ),
             padding: const EdgeInsets.only(left: 14),
@@ -3635,9 +3521,9 @@ class _NativeMarkdownView extends StatelessWidget {
           ),
         );
       case 'hr':
-        return const Padding(
+        return Padding(
           padding: EdgeInsets.symmetric(vertical: 14),
-          child: Divider(color: Color(0x14FFFFFF), height: 1),
+          child: Divider(color: Pal.veilStrong, height: 1),
         );
       case 'table':
         return _table(node);
@@ -3667,7 +3553,7 @@ class _NativeMarkdownView extends StatelessWidget {
       padding: EdgeInsets.only(top: top, bottom: bottom),
       child: Container(
         decoration: border
-            ? const BoxDecoration(border: Border(bottom: BorderSide(color: Color(0x14FFFFFF))))
+            ? BoxDecoration(border: Border(bottom: BorderSide(color: Pal.veilStrong)))
             : null,
         padding: border ? const EdgeInsets.only(bottom: 6) : null,
         child: Text.rich(
@@ -3686,8 +3572,8 @@ class _NativeMarkdownView extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Container(
         decoration: BoxDecoration(
-          color: const Color(0xFF0A0C10),
-          border: Border.all(color: const Color(0x12FFFFFF)),
+          color: Pal.mediaWell,
+          border: Border.all(color: Pal.line),
           borderRadius: BorderRadius.circular(9),
         ),
         padding: const EdgeInsets.all(14),
@@ -3745,8 +3631,8 @@ class _NativeMarkdownView extends StatelessWidget {
         children: [
           for (var r = 0; r < rows.length; r++)
             Container(
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: Color(0x12FFFFFF))),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: Pal.line)),
               ),
               padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 10),
               child: Row(
@@ -3759,7 +3645,7 @@ class _NativeMarkdownView extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.5,
-                          color: r == 0 ? Pal.accent2 : const Color(0xFFDFE4EC),
+                          color: r == 0 ? Pal.accent2 : Pal.text,
                         ),
                       ),
                     ),
@@ -3813,7 +3699,7 @@ class _NativeMarkdownView extends StatelessWidget {
             out.add(TextSpan(style: _inlineCode, children: [TextSpan(text: node.textContent)]));
           case 'a':
             out.add(TextSpan(
-              style: const TextStyle(color: Pal.text2),
+              style: TextStyle(color: Pal.text2),
               children: _inline(node.children),
             ));
           case 'br':
@@ -3841,10 +3727,10 @@ String jsonTreeBody(String text) {
   for (final line in lines) {
     final trimmed = line.trimLeft();
     final indent = line.length - trimmed.length;
-    String color = '#c8d0dc';
-    if (trimmed.startsWith('"') && trimmed.contains('":')) color = '#8fd3ff';
+    String color = _css(Pal.text2);
+    if (trimmed.startsWith('"') && trimmed.contains('":')) color = _css(Pal.info);
     else if (RegExp(r'^(true|false|null|,?)').hasMatch(trimmed)) color = _css(Pal.text);
-    else if (RegExp(r'^[-0-9]').hasMatch(trimmed)) color = '#9fe2b8';
+    else if (RegExp(r'^[-0-9]').hasMatch(trimmed)) color = _css(Pal.warn);
     buffer.writeln('<div class="jline" style="padding-left:${indent * 9}px;color:$color">${_esc(trimmed)}</div>');
   }
   buffer.writeln('</div>');
@@ -3860,7 +3746,7 @@ class _MessageStage extends StatelessWidget {
   Widget build(BuildContext context) {
     final note = switch (item.kind) {
       MediaKind.office => 'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造预览；用 Word / Excel / PowerPoint 打开可保留完整排版。',
-      MediaKind.model => '3D 资产（glTF / OBJ / FBx）已记录格式与体积。MVP 不做网格预览，避免用一个空转的查看器假装支持。',
+      MediaKind.model => '内置 3D 预览只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
       MediaKind.design => 'PSD / AI / Figma 是分层源文件，需要对应的设计工具打开。Mediary 只保留索引、标签与所在集合。',
       MediaKind.archive => '压缩包只索引外层信息，不展开内部文件，以免在你不知情时解压写入磁盘。',
       MediaKind.font => '字体文件已记录格式。预览会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
@@ -3875,15 +3761,17 @@ class _MessageStage extends StatelessWidget {
           children: [
             Icon(item.kind.icon, size: 46, color: Colors.white.withValues(alpha: 0.25)),
             const SizedBox(height: 18),
-            Text('${item.kind.label} 暂不支持预览', style: const TextStyle(fontSize: 15, color: Colors.white)),
-            const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Text(
-                note,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, height: 1.9, color: Colors.white.withValues(alpha: 0.5)),
-              ),
+            // 标题是用户必须看见的判断（「这一类打不开」），留在外面；
+            // 为什么打不开、用什么打开，整段收进 i 标——原来它是标题下
+            // 一段 2–3 行的常驻说明，把这个本就没有内容的舞台又空出一块。
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('${item.kind.label} 暂不支持预览',
+                    style: const TextStyle(fontSize: 15, color: Colors.white)),
+                const SizedBox(width: Insets.inline),
+                InfoDot(text: note),
+              ],
             ),
             const SizedBox(height: 18),
             Wrap(
@@ -3895,14 +3783,14 @@ class _MessageStage extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(
-                      color: const Color(0x14FFFFFF),
+                      color: Pal.veilStrong,
                       borderRadius: BorderRadius.circular(Radii.card),
-                      border: Border.all(color: const Color(0x1AFFFFFF)),
+                      border: Border.all(color: Pal.veilPress),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(cap.icon, size: 10, color: const Color(0x99FFFFFF)),
+                        Icon(cap.icon, size: 10, color: Pal.ink),
                         const SizedBox(width: 4),
                         Text(cap.label, style: TextStyle(fontSize: 10, color: Colors.white.withValues(alpha: 0.6))),
                       ],
@@ -4014,7 +3902,7 @@ String docShell(String body, {bool wide = false, bool codeStyle = false}) {
 <style>
   :root{color-scheme:dark}
   *{box-sizing:border-box}
-  html,body{margin:0;background:#0d1014;color:#dfe4ec;}
+  html,body{margin:0;background:#101010;color:#f4f4f4;}
   ::-webkit-scrollbar{width:9px;height:9px}
   ::-webkit-scrollbar-track{background:transparent}
   ::-webkit-scrollbar-thumb{background:#ffffff24;border-radius:5px}
@@ -4025,16 +3913,16 @@ String docShell(String body, {bool wide = false, bool codeStyle = false}) {
   p{margin:0 0 1em}
   a{color:${_css(Pal.accent)}}
   code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:12px;background:#ffffff0d;padding:2px 5px;border-radius:4px}
-  pre{background:#0a0c10;border:1px solid #ffffff12;border-radius:9px;padding:14px;overflow:auto;margin:1.2em 0}
+  pre{background:#0a0a0a;border:1px solid #ffffff12;border-radius:9px;padding:14px;overflow:auto;margin:1.2em 0}
   pre code{background:none;padding:0;font-size:11.5px;line-height:1.75}
-  blockquote{border-left:2px solid ${_css(Pal.accentLine)};margin:1.2em 0;padding:.2em 0 .2em 16px;color:#b9c0cb}
+  blockquote{border-left:2px solid ${_css(Pal.accentLine)};margin:1.2em 0;padding:.2em 0 .2em 16px;color:#b8b8b8}
   ul,ol{padding-left:22px;margin:0 0 1em}
   table{border-collapse:collapse;width:100%;margin:1em 0;font-size:12px}
   th,td{border:1px solid #ffffff17;padding:7px 10px;text-align:left}
   th{background:#ffffff0a;color:${_css(Pal.text2)};font-weight:500}
   img{max-width:100%;border-radius:8px}
-  .code-wrap{display:flex;align-items:flex-start;background:#0a0c10;min-height:100%;}
-  .gutter{flex:none;padding:16px 0 80px;width:52px;text-align:right;color:#3d4552;font:12px/1.75 ui-monospace,Consolas,monospace;user-select:none;border-right:1px solid #ffffff0a}
+  .code-wrap{display:flex;align-items:flex-start;background:#0a0a0a;min-height:100%;}
+  .gutter{flex:none;padding:16px 0 80px;width:52px;text-align:right;color:#525252;font:12px/1.75 ui-monospace,Consolas,monospace;user-select:none;border-right:1px solid #ffffff0a}
   .gutter span{display:block;padding-right:14px}
   pre.code{margin:0;border:none;border-radius:0;background:transparent;padding:16px 24px 80px 18px;flex:1}
   .table-wrap{padding:22px 24px 60px}
@@ -4057,15 +3945,16 @@ class _Tab extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        height: 26,
+        // 高度跟着字走：1× 字号下是 26，字号放大后按行盒长高（否则上下裁字）。
+        height: math.max(26.0, MediaQuery.textScalerOf(context).scale(12) * 1.4),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: active ? const Color(0x26FFFFFF) : const Color(0x0FFFFFFF),
+          color: active ? Pal.veilFirm : Pal.veilHover,
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: active ? const Color(0x26FFFFFF) : const Color(0x12FFFFFF)),
+          border: Border.all(color: active ? Pal.veilFirm : Pal.line),
         ),
-        child: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : const Color(0x80FFFFFF))),
+        child: Text(label, style: TextStyle(fontSize: 12, color: active ? Colors.white : Pal.inkSoft)),
       ),
     );
   }

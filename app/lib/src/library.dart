@@ -28,12 +28,21 @@ import 'thumbs.dart';
 part 'core/library/models.dart';
 part 'core/library/demo_files.dart';
 
-/// 一次页面回退的落点：页 + 视图 + 查询。
+/// 一次页面回退的落点：页 + 视图 + 查询 + 那一页的选中项。
 class NavPoint {
-  const NavPoint({required this.page, required this.view, required this.query});
+  const NavPoint({
+    required this.page,
+    required this.view,
+    required this.query,
+    this.selection = const [],
+  });
   final String page;
   final LibraryView view;
   final String query;
+
+  /// 离开这一页时选中的条目 id。回退时按它在索引里重新解析，
+  /// 让「退回去」的那一页连同选中一起回到原样。
+  final List<String> selection;
 }
 
 class Library extends ChangeNotifier {
@@ -108,6 +117,13 @@ class Library extends ChangeNotifier {
 
   /// 集合页的排法：true = 行式列表，false = 封面墙。记住选择。
   bool collectionRows = false;
+
+  /// 集合页当前的页签：`smart` / `tag` / `manual`。
+  ///
+  /// 放在 Library 而不是集合页的 State 里：点进集合详情再退回来
+  /// 时页面是重建的，State 里的页签会被重置成「智能集合」——用户看到的
+  /// 就是「返回把刚才那一档弄丢了」。
+  String collectionsTab = 'smart';
   String sortId = 'modified-desc';
 
   /// 用户选择的分组方式，见 [kGroupModes]。默认按天，不是按中心。
@@ -3441,10 +3457,15 @@ class Library extends ChangeNotifier {
 
   /// 从 [from] 到 [to] 是不是「同一栏里继续往下一层」。
   ///
-  /// 只有这两种算往下钻，其余（切中心、切来源、平级换目录）都是第一性导航：
+  /// 三种算往下钻，其余（切中心、切来源、平级换目录）都是第一性导航：
   /// - 盘页 → 这个盘里的目录（`drive:C` → `path:C:/Users`）
   /// - 目录页 → 它自己的子目录（`path:C:/Users` → `path:%USERPROFILE%`）
+  /// - 任何页 → 集合详情（`col:…`）：集合是从当前这一页点开的一层，
+  ///   它自己有明确的来路，「退回去」就是回到点开它的那一页。
   bool _drillsInto(String from, String to) {
+    // 集合详情没有「上一级目录」这个概念，它只能退回点开它的那一页；
+    // 不留这一步，顶栏的回退键就永远不亮，用户进去之后没有出口。
+    if (to.startsWith('col:')) return true;
     if (!to.startsWith('path:')) return false;
     final target = normalizeDir(to.substring(5));
     if (from.startsWith('path:')) {
@@ -3460,9 +3481,29 @@ class Library extends ChangeNotifier {
   }
 
   void _pushNav() {
-    _nav.add(NavPoint(page: page, view: view, query: query));
+    _nav.add(NavPoint(
+      page: page,
+      view: view,
+      query: query,
+      selection: selected.toList(growable: false),
+    ));
     // 栈不是日志，40 步足够，再深也没人会按那么多次。
     if (_nav.length > 40) _nav.removeAt(0);
+  }
+
+  /// 按 id 在当前索引里还原一份选中，供 [goBack] 用。
+  ///
+  /// 只认还解析得到的 id：文件被移走 / 被筛掉的不硬造条目，选中数量
+  /// 因此可能少于离开时，但不会指向一个不存在的东西。
+  void _restoreSelection(List<String> ids) {
+    if (ids.isEmpty) return;
+    final want = ids.toSet();
+    for (final i in items) {
+      if (!want.remove(i.id)) continue;
+      selected.add(i.id);
+      _selectedItems[i.id] = i;
+      if (want.isEmpty) break;
+    }
   }
 
   /// 回退一步。返回 false 表示已经在起点。
@@ -3482,6 +3523,8 @@ class Library extends ChangeNotifier {
     selected.clear();
     _selectedItems.clear();
     anchorId = null;
+    // 选中跟着一起回来：退回去的是「刚离开的那一页」，不是一页空壳。
+    _restoreSelection(p.selection);
     _bumpSelection();
     notifyListeners();
     if (query.trim().isNotEmpty && localOnline) _searchLocal(query.trim());
@@ -3645,6 +3688,13 @@ class Library extends ChangeNotifier {
     if (rows == collectionRows) return;
     collectionRows = rows;
     _persistPrefs();
+    notifyListeners();
+  }
+
+  /// 集合页页签：`smart` / `tag` / `manual`。
+  void setCollectionsTab(String tab) {
+    if (tab == collectionsTab) return;
+    collectionsTab = tab;
     notifyListeners();
   }
 

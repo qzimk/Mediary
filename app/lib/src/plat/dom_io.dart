@@ -232,3 +232,53 @@ Future<bool> openItemExternally(String? absPath) async {
   if (absPath == null || absPath.isEmpty) return false;
   return openWithSystem(absPath);
 }
+
+/// 在系统文件管理器里定位并选中这个文件。
+///
+/// Windows 用 `explorer /select,<路径>`；`/select,` 必须和路径粘在同一个
+/// 参数里，拆成两个会被当成两张要打开的路径。explorer 把命令转交给已有
+/// 窗口后会立刻退出，退出码不可靠（成功也可能是 1），所以只以「进程起没起来」
+/// 判断成败；路径不存在则在调用前就返回。
+Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
+  if (absPath == null || absPath.isEmpty) return ExternalOpenResult.missing;
+  if (!File(absPath).existsSync()) return ExternalOpenResult.missing;
+  try {
+    if (Platform.isWindows) {
+      final winPath = absPath.replaceAll('/', r'\');
+      await Process.start('explorer.exe', ['/select,$winPath'], mode: ProcessStartMode.detached);
+      return ExternalOpenResult.ok;
+    }
+    if (Platform.isMacOS) {
+      final r = await Process.run('open', ['-R', absPath]);
+      return r.exitCode == 0 ? ExternalOpenResult.ok : ExternalOpenResult.failed;
+    }
+    if (Platform.isLinux) {
+      final r = await Process.run('xdg-open', [File(absPath).parent.path]);
+      return r.exitCode == 0 ? ExternalOpenResult.ok : ExternalOpenResult.failed;
+    }
+    return ExternalOpenResult.unsupported;
+  } catch (_) {
+    return ExternalOpenResult.failed;
+  }
+}
+
+/// 弹系统的「打开方式」选择框。
+///
+/// Windows 走 `rundll32 shell32.dll,OpenAs_RunDLL`；它没有可用的退出码，
+/// 进程能起来就说明选择框已经交给系统。macOS / Linux 没有等价的、可无 UI
+/// 触发的选择框，明确返回不支持，由界面给一句能看懂的提示。
+Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
+  if (absPath == null || absPath.isEmpty) return ExternalOpenResult.missing;
+  if (!File(absPath).existsSync()) return ExternalOpenResult.missing;
+  if (!Platform.isWindows) return ExternalOpenResult.unsupported;
+  try {
+    await Process.start(
+      'rundll32.exe',
+      ['shell32.dll,OpenAs_RunDLL', absPath],
+      mode: ProcessStartMode.detached,
+    );
+    return ExternalOpenResult.ok;
+  } catch (_) {
+    return ExternalOpenResult.failed;
+  }
+}

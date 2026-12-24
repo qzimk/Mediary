@@ -88,7 +88,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: Pal.accent,
-                        boxShadow: const [
+                        boxShadow: [
                           BoxShadow(
                               color: Pal.accentSoft,
                               blurRadius: 6,
@@ -123,7 +123,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0x0AFFFFFF),
+                            color: Pal.veil,
                             borderRadius: BorderRadius.circular(Radii.card),
                           ),
                           child: Text(

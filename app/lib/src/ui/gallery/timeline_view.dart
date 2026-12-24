@@ -362,7 +362,7 @@ class _TimelineViewState extends State<TimelineView> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
-          color: active ? Pal.accentSoft : const Color(0x0AFFFFFF),
+          color: active ? Pal.accentSoft : Pal.veil,
           borderRadius: BorderRadius.circular(Radii.pill),
           border: Border.all(color: active ? Pal.accentLine : Colors.transparent),
         ),

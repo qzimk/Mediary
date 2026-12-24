@@ -40,7 +40,7 @@ class Sidebar extends StatelessWidget {
       decoration: BoxDecoration(
         color: Pal.bg,
         border: Border(
-            right: BorderSide(color: collapsed ? const Color(0x0AFFFFFF) : Pal.line)),
+            right: BorderSide(color: collapsed ? Pal.veil : Pal.line)),
       ),
       child: collapsed
           ? _collapsedBody(counts, pinnedCollections)
@@ -72,7 +72,7 @@ class Sidebar extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Mediary',
+                      Text('Mediary',
                           style: TextStyle(
                               fontSize: 15,
                               height: 1.1,
@@ -142,7 +142,7 @@ class Sidebar extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(9 + Insets.lg, 2, 9, 8),
                   child: GestureDetector(
                     onTap: onAddDrive,
-                    child: const Text('还没有添加盘符',
+                    child: Text('还没有添加盘符',
                         style: TextStyle(
                             fontSize: 10, color: Pal.text4, height: 1.7)),
                   ),
@@ -167,10 +167,23 @@ class Sidebar extends StatelessWidget {
                       onTap: onAddDrive,
                       tooltip: '添加盘符（索引以盘为单位）')),
               if (lib.folderSources.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(9 + Insets.x3l, 2, 9, 8),
-                  child: InfoDot(
-                      text: '索引以盘为单位，整机文件已经在上面「磁盘」里\n这里只列你另外挑进来的单个文件夹'),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(9 + Insets.x3l, 2, 9, 8),
+                  child: Row(
+                    children: [
+                      // 空态先给一句状态（R25 允许），再给那颗解释用的 i 标；
+                      // 之前这里只有一颗孤零零的 i，等于把「什么都没有」这件事
+                      // 交给一个图标去说。
+                      Flexible(
+                        child: Text('还没有添加文件夹',
+                            style: TextStyle(
+                                fontSize: 10, color: Pal.text4, height: 1.7)),
+                      ),
+                      const SizedBox(width: Insets.inline),
+                      const InfoDot(
+                          text: '索引以盘为单位，整机文件已经在上面「磁盘」里\n这里只列你另外挑进来的单个文件夹'),
+                    ],
+                  ),
                 )
               else
                 for (final source in lib.folderSources)
@@ -208,12 +221,12 @@ class Sidebar extends StatelessWidget {
                     margin: const EdgeInsets.fromLTRB(4, 2, 4, 2),
                     padding: const EdgeInsets.fromLTRB(8, 8, 8, 9),
                     decoration: BoxDecoration(
-                      color: const Color(0x06FFFFFF),
+                      color: Pal.veilFaint,
                       borderRadius: BorderRadius.circular(Radii.control),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
+                        Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text('还没有钉固的集合',
@@ -247,9 +260,9 @@ class Sidebar extends StatelessWidget {
         ),
         Container(
           padding: const EdgeInsets.all(12),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(top: BorderSide(color: Pal.line)),
-            color: Color(0x05FFFFFF),
+            color: Pal.veilFaint,
           ),
           child: Column(
             children: [
@@ -258,7 +271,7 @@ class Sidebar extends StatelessWidget {
                 child: Container(
                   height: 34,
                   decoration: BoxDecoration(
-                    color: const Color(0x0AFFFFFF),
+                    color: Pal.veil,
                     borderRadius: BorderRadius.circular(Radii.control),
                   ),
                   child: Row(
@@ -269,12 +282,12 @@ class Sidebar extends StatelessWidget {
                       // 165 Hz 机器实测 1.6 个核）。索引是分钟级的活，转圈只会让人
                       // 以为「一直在转，整个应用跟着卡」。改静态图标 + 同一句文案。
                       if (lib.heavyRunning)
-                        const Icon(Icons.sync, size: 14, color: Pal.text3)
+                        Icon(Icons.sync, size: 14, color: Pal.text3)
                       else
-                        const Icon(Icons.add_circle_outline, size: 14, color: Pal.text3),
+                        Icon(Icons.add_circle_outline, size: 14, color: Pal.text3),
                       const SizedBox(width: 7),
                       Text(lib.heavyRunning ? '正在索引…' : '添加盘符',
-                          style: const TextStyle(fontSize: 12, color: Pal.text3)),
+                          style: TextStyle(fontSize: 12, color: Pal.text3)),
                     ],
                   ),
                 ),
@@ -324,7 +337,7 @@ class Sidebar extends StatelessWidget {
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: hovering
-                          ? const Color(0x0AFFFFFF)
+                          ? Pal.veil
                           : Colors.transparent,
                       borderRadius: BorderRadius.circular(Radii.control),
                     ),
@@ -428,7 +441,7 @@ class Sidebar extends StatelessWidget {
 /// 标签——正是「AI 生成的界面」最好认的一处排版。Figma 的 section-name 是
 /// 12px medium，读起来是目录项，不是装饰。
 TextStyle _sectionStyle() =>
-    const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
+    TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
 
 /// 分组头：固定 28 高、上边距 16、下边距 4。
 ///
@@ -513,7 +526,7 @@ class _NavIconState extends State<_NavIcon> {
                       // 图标从灰转白。颜色只有明度，没有色相。
                       color: active
                           ? Pal.bg3
-                          : (_hover ? const Color(0x0AFFFFFF) : Colors.transparent),
+                          : (_hover ? Pal.veil : Colors.transparent),
                       borderRadius: BorderRadius.circular(Radii.control),
                     ),
                     child: Icon(widget.icon,
@@ -562,7 +575,7 @@ class _RecentModes extends StatelessWidget {
           margin: const EdgeInsets.only(right: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: active ? Pal.accentSoft : const Color(0x0AFFFFFF),
+            color: active ? Pal.accentSoft : Pal.veil,
             borderRadius: BorderRadius.circular(Radii.pill),
           ),
           child: Text('$label $n', style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
@@ -650,10 +663,18 @@ class _AttentionPanelState extends State<_AttentionPanel> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('「${lib.view.label}」的关注度', style: Tx.body2.copyWith(color: Pal.text)),
-            const SizedBox(height: 3),
-            Text('分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。',
-                style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
+            Row(
+              children: [
+                Flexible(
+                    child: Text('「${lib.view.label}」的关注度',
+                        style: Tx.body2.copyWith(color: Pal.text))),
+                const SizedBox(width: Insets.inline),
+                // 说明句收进 i 标：原来这行讲口径的话常驻在标题下面，
+                // 标题与滑块之间因此多出一整行。
+                const InfoDot(
+                    text: '分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。'),
+              ],
+            ),
             const SizedBox(height: 10),
             Row(
               children: [
@@ -683,14 +704,18 @@ class _AttentionPanelState extends State<_AttentionPanel> {
                 ),
               ],
             ),
-            if (cutValue == 0)
-              const InfoDot(text: '不隐藏：低关注度只排到每组末尾')
-            else
-              Text(
-                '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
-                style: Tx.faint.copyWith(
-                    fontSize: 10, height: 1.5, color: Pal.accent2),
-              ),
+            // 两种阈值状态各说一句，同一行高度：0 是状态（不隐藏，只改排序），
+            // 大于 0 是后果（这一档以下看不见）。之前 0 的那句收成了一颗孤零零
+            // 的 i 标，既没有线索说能点，也在滑块下面留出一条 14px 的空行。
+            Text(
+              cutValue == 0
+                  ? '不隐藏：低关注度只排到每组末尾'
+                  : '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
+              style: Tx.faint.copyWith(
+                  fontSize: 10,
+                  height: 1.5,
+                  color: cutValue > 0 ? Pal.accent2 : Pal.text4),
+            ),
             const SizedBox(height: 8),
             GestureDetector(
               onTap: lib.toggleAttentionShown,
@@ -731,7 +756,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
             ),
             // 排序统一走工具栏的「排序」菜单：关注度面板只负责阈值与降权规则。
             // 这里原来还有一条「按关注度排序 · 高→低」，与排序菜单重复，已去掉。
-            const Divider(height: 12, color: Pal.line),
+            Divider(height: 12, color: Pal.line),
             Row(
               children: [
                 GestureDetector(
@@ -774,10 +799,10 @@ class AttentionOfferCard extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 13, 14, 12),
       decoration: BoxDecoration(
         // 0xF214181E 是换 zinc 之前的冷蓝残渣，浮在内容上会看出来偏蓝。
-        color: const Color(0xF218181B),
+        color: Pal.bg2,
         borderRadius: BorderRadius.circular(Radii.card),
         border: Border.all(color: Pal.lineStrong),
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))],
+        boxShadow: [BoxShadow(color: Pal.shadow, blurRadius: 24, offset: Offset(0, 8))],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -785,14 +810,18 @@ class AttentionOfferCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.auto_awesome, size: 14, color: Pal.accent),
+              Icon(Icons.auto_awesome, size: 14, color: Pal.accent),
               const SizedBox(width: 7),
-              Text('「${view.label}」里有 $n 个文件关注度很低', style: Tx.body2.copyWith(color: Pal.text)),
+              Flexible(
+                  child: Text('「${view.label}」里有 $n 个文件关注度很低',
+                      style: Tx.body2.copyWith(color: Pal.text))),
+              const SizedBox(width: Insets.inline),
+              // 解释跟着标题走。原来它是正文里单独一颗 i 标，上下各留 5 / 11，
+              // 读完标题会先遇到一小片什么都没有的空白。
+              const InfoDot(
+                  text: '多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。'),
             ],
           ),
-          const SizedBox(height: 5),
-          const InfoDot(
-              text: '多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。'),
           const SizedBox(height: 11),
           Row(
             children: [
@@ -833,7 +862,7 @@ class _OfferButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: filled ? Pal.accentSoft : const Color(0x0AFFFFFF),
+          color: filled ? Pal.accentSoft : Pal.veil,
           borderRadius: BorderRadius.circular(Radii.pill),
         ),
         child: Text(label, style: Tx.dim.copyWith(color: filled ? Pal.accent2 : Pal.text3, fontSize: 10)),
@@ -904,7 +933,7 @@ class _TypeMenu extends StatelessWidget {
               ),
             ),
           ),
-        const Divider(height: 12, color: Pal.line),
+        Divider(height: 12, color: Pal.line),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: Row(
@@ -975,7 +1004,7 @@ class _NavItemState extends State<_NavItem> {
           height: 31,
           padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
           decoration: BoxDecoration(
-            color: active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+            color: active ? Pal.accentSoft : (_hover ? Pal.veilSoft : Colors.transparent),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
@@ -987,7 +1016,7 @@ class _NavItemState extends State<_NavItem> {
                   widget.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: active ? Colors.white : Pal.text2),
+                  style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text2),
                 ),
               ),
               if (widget.count != null && widget.count! > 0)
@@ -1030,11 +1059,11 @@ class _SourceItemState extends State<_SourceItem> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
-        title: const Text('移出这个文件夹？', style: TextStyle(fontSize: 15, color: Pal.text)),
+        title: Text('移出这个文件夹？', style: TextStyle(fontSize: 15, color: Pal.text)),
         content: Text('只会从媒体库移除索引，不会删除或修改「${widget.name}」中的任何文件。', style: Tx.dim),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('移除', style: TextStyle(color: Pal.accent))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text('移除', style: TextStyle(color: Pal.accent))),
         ],
       ),
     );
@@ -1055,7 +1084,7 @@ class _SourceItemState extends State<_SourceItem> {
           height: 31,
           padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
           decoration: BoxDecoration(
-            color: widget.active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+            color: widget.active ? Pal.accentSoft : (_hover ? Pal.veilSoft : Colors.transparent),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
@@ -1064,7 +1093,7 @@ class _SourceItemState extends State<_SourceItem> {
                 width: 6,
                 height: 6,
                 decoration: BoxDecoration(
-                  color: widget.isDemo ? const Color(0xFF8EC7FF) : Pal.green,
+                  color: widget.isDemo ? Pal.info : Pal.ok,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -1074,13 +1103,13 @@ class _SourceItemState extends State<_SourceItem> {
                   widget.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: widget.active ? Colors.white : Pal.text2),
+                  style: TextStyle(fontSize: 12, color: widget.active ? Pal.accent2 : Pal.text2),
                 ),
               ),
               if (_hover)
                 GestureDetector(
                   onTap: _confirmRemove,
-                  child: const Padding(
+                  child: Padding(
                     padding: EdgeInsets.only(left: 4),
                     child: Icon(Icons.close, size: 11, color: Pal.text3),
                   ),
@@ -1195,7 +1224,7 @@ class _FolderNodeState extends State<_FolderNode> {
               decoration: BoxDecoration(
                 color: active
                     ? Pal.accentSoft
-                    : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+                    : (_hover ? Pal.veilSoft : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control),
               ),
               child: Row(
@@ -1243,7 +1272,7 @@ class _FolderNodeState extends State<_FolderNode> {
                           fontSize: 12,
                           color: offline
                               ? Pal.text4
-                              : (active ? Colors.white : Pal.text2)),
+                              : (active ? Pal.accent2 : Pal.text2)),
                     ),
                   ),
                   if (offline)
@@ -1327,7 +1356,7 @@ class _DriveRailItemState extends State<_DriveRailItem> {
                   padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
                   child: Row(
                     children: [
-                      const Icon(Icons.storage_rounded,
+                      Icon(Icons.storage_rounded,
                           size: 14, color: Pal.text3),
                       const SizedBox(width: 7),
                       Text(widget.offline ? '$letter 盘 · 离线' : '$letter 盘',
@@ -1346,7 +1375,7 @@ class _DriveRailItemState extends State<_DriveRailItem> {
                     ],
                   ),
                 ),
-                const Divider(height: 1, color: Pal.line),
+                Divider(height: 1, color: Pal.line),
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),

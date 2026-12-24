@@ -86,7 +86,7 @@ class _DupsPageState extends State<DupsPage> {
               Expanded(
                 child: Row(
                   children: [
-                    const Text(
+                    Text(
                       '重复图片',
                       style: TextStyle(
                           fontSize: 18,
@@ -134,7 +134,7 @@ class _DupsPageState extends State<DupsPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(
+          SizedBox(
             width: 18,
             height: 18,
             child:
@@ -143,7 +143,7 @@ class _DupsPageState extends State<DupsPage> {
           const SizedBox(height: Insets.md),
           Text(
             widget.lib.localOnline ? '正在比对索引里的 dHash…' : '本机索引服务未连接',
-            style: const TextStyle(fontSize: 12, color: Pal.text3),
+            style: TextStyle(fontSize: 12, color: Pal.text3),
           ),
         ],
       ),
@@ -155,14 +155,14 @@ class _DupsPageState extends State<DupsPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.filter_none, size: 26, color: Pal.text4),
+          Icon(Icons.filter_none, size: 26, color: Pal.text4),
           const SizedBox(height: Insets.md),
-          const Text('没有发现重复副本',
+          Text('没有发现重复副本',
               style: TextStyle(fontSize: 13, color: Pal.text2)),
           const SizedBox(height: Insets.xs),
           Text(
             '已比对 ${report.scanned} 张可解码的图片',
-            style: const TextStyle(fontSize: 12, color: Pal.text4),
+            style: TextStyle(fontSize: 12, color: Pal.text4),
           ),
         ],
       ),
@@ -192,7 +192,7 @@ class _Stat extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 5),
-        Text(unit, style: const TextStyle(fontSize: 10, color: Pal.text4)),
+        Text(unit, style: TextStyle(fontSize: 10, color: Pal.text4)),
       ],
     );
   }
@@ -240,7 +240,7 @@ class _GroupRow extends StatelessWidget {
               child: Center(
                 child: Text(
                   '+$hidden',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
                 ),
               ),
@@ -254,19 +254,19 @@ class _GroupRow extends StatelessWidget {
                   original.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: Pal.text2),
+                  style: TextStyle(fontSize: 12, color: Pal.text2),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   '${group.files.length} 份 · 原件 ${_fmtBytes(original.size)}'
                   '${original.width != null ? ' · ${original.width}×${original.height}' : ''}',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12, color: Pal.text4, fontFeatures: _tnum),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '可回收 ${_fmtBytes(group.redundantBytes)}',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12, color: Pal.accent, fontFeatures: _tnum),
                 ),
               ],
@@ -364,16 +364,16 @@ class _DupThumbState extends State<_DupThumb> {
                 Container(
                   alignment: Alignment.bottomCenter,
                   padding: const EdgeInsets.only(bottom: 5),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0xCC000000)],
+                      colors: [Colors.transparent, Pal.shadowHeavy],
                     ),
                   ),
                   child: Text(
                     _fmtBytes(widget.file.size),
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontSize: 10, color: Pal.text2, fontFeatures: _tnum),
                   ),
                 ),

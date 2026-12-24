@@ -34,9 +34,9 @@ class MediaPlaceholder extends StatelessWidget {
 
 /// 三档中性面，对齐底色层级 bg1 / bg2 / bg3：占位永远比卡片底纸亮一档，
 /// 用户才看得出「这里将来会有一张图」，而不是「这里少了一块」。
-const Color _toneDark = Pal.bg1;
-const Color _toneMid = Pal.bg2;
-const Color _toneLight = Pal.bg3;
+Color get _toneDark => Pal.bg1;
+Color get _toneMid => Pal.bg2;
+Color get _toneLight => Pal.bg3;
 
 /// 暗图给最深的一档，亮图给最浅的一档，其余居中。
 ///

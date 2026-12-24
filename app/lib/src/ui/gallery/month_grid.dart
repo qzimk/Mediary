@@ -29,7 +29,7 @@ class DayThumb extends StatelessWidget {
           height: 64,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(Radii.control),
-            color: const Color(0x08FFFFFF),
+            color: Pal.veilSoft,
           ),
           clipBehavior: Clip.antiAlias,
           child: MiniThumb(item: item, thumbs: thumbs),
@@ -151,7 +151,7 @@ class MonthGrid extends StatelessWidget {
           decoration: BoxDecoration(
             color: isToday
                 ? Pal.accentSoft
-                : (n > 0 ? Pal.bg1 : const Color(0x06FFFFFF)),
+                : (n > 0 ? Pal.bg1 : Pal.veilFaint),
             borderRadius: BorderRadius.circular(Radii.control),
             border:
                 Border.all(color: isToday ? Pal.accentLine : Colors.transparent),

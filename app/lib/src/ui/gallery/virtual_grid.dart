@@ -1033,14 +1033,14 @@ class _PlainCardState extends State<_PlainCard> {
       );
     } else if (peaks != null && peaks.isNotEmpty) {
       art = CustomPaint(
-        painter: _PlainWave(peaks, const Color(0x7AFFFFFF)),
+        painter: _PlainWave(peaks, Pal.inkSoft),
         child: const SizedBox.expand(),
       );
     }
     return ClipRRect(
       borderRadius: BorderRadius.circular(Radii.card),
       child: DecoratedBox(
-        decoration: const BoxDecoration(color: Pal.bg2),
+        decoration: BoxDecoration(color: Pal.bg2),
         child:
             art == null ? const SizedBox.expand() : SizedBox.expand(child: art),
       ),

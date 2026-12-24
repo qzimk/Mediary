@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
@@ -26,7 +26,9 @@ class CollectionsPage extends StatefulWidget {
 }
 
 class _CollectionsPageState extends State<CollectionsPage> {
-  String _tab = 'smart';
+  /// 当前页签。存在 Library 上：从集合详情退回来时这一页是重建的，
+  /// 只放在 State 里会被重置回「智能集合」。
+  String get _tab => widget.lib.collectionsTab;
 
   /// 封面墙 ⇄ 行式列表，选择存在 Library 里（跟着偏好一起持久化）。
   /// 封面墙适合「挑」，行式适合「核」——一个集合有多少成员、规则是什么，
@@ -88,11 +90,21 @@ class _CollectionsPageState extends State<CollectionsPage> {
                   children: [
                     Row(
                       children: [
-                        _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => setState(() => _tab = 'smart')),
+                        _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => widget.lib.setCollectionsTab('smart')),
                         const SizedBox(width: 6),
-                        _Tab(label: '标签集合 ${tag.length}', active: _tab == 'tag', onTap: () => setState(() => _tab = 'tag')),
+                        _Tab(label: '标签集合 ${tag.length}', active: _tab == 'tag', onTap: () => widget.lib.setCollectionsTab('tag')),
                         const SizedBox(width: 6),
-                        _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => setState(() => _tab = 'manual')),
+                        _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => widget.lib.setCollectionsTab('manual')),
+                        const SizedBox(width: Insets.inline),
+                        // 这三种集合怎么算出来的，跟着页签走。原来它是一整段
+                        // 常驻说明，清文案后只剩一颗 i 标浮在页签和封面墙之间，
+                        // 上下还各撑着 12 / 16 的空当。
+                        const InfoDot(
+                          text: '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
+                              '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
+                              '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'
+                              '封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
+                        ),
                         const Spacer(),
                         _LayoutToggle(
                           rows: _rows,
@@ -110,7 +122,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
                               color: Pal.accentSoft,
                               borderRadius: BorderRadius.circular(Radii.control),
                             ),
-                            child: const Row(
+                            child: Row(
                               children: [
                                 Icon(Icons.add, size: 14, color: Pal.accent2),
                                 SizedBox(width: 5),
@@ -121,14 +133,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    const InfoDot(
-                      text: '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
-                          '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
-                          '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'
-                          '封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
-                    ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: Insets.lg),
                   ],
                 ),
               ),
@@ -139,10 +144,10 @@ class _CollectionsPageState extends State<CollectionsPage> {
                 sliver: SliverToBoxAdapter(
                   child: Row(
                     children: [
-                      const SizedBox(
+                      SizedBox(
                         width: 13,
                         height: 13,
-                        child: CircularProgressIndicator(strokeWidth: 1.4, color: Color(0x55FFFFFF)),
+                        child: CircularProgressIndicator(strokeWidth: 1.4, color: Pal.inkFaint),
                       ),
                       const SizedBox(width: 9),
                       Text('正在后台整理集合，页面可以先看手动集合', style: Tx.faint.copyWith(fontSize: 12)),
@@ -228,7 +233,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(Icons.visibility_off_outlined, size: 11, color: Pal.text4),
+                                    Icon(Icons.visibility_off_outlined, size: 11, color: Pal.text4),
                                     const SizedBox(width: 5),
                                     Text('${v.collection.name} · 恢复', style: Tx.faint.copyWith(color: Pal.text3)),
                                   ],
@@ -268,7 +273,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
-        title: const Text('新建手动集合', style: TextStyle(fontSize: 15, color: Pal.text)),
+        title: Text('新建手动集合', style: TextStyle(fontSize: 15, color: Pal.text)),
         content: SizedBox(
           width: 360,
           child: Column(
@@ -290,7 +295,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('创建', style: TextStyle(color: Pal.accent)),
+            child: Text('创建', style: TextStyle(color: Pal.accent)),
           ),
         ],
       ),
@@ -298,7 +303,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
     if (created == true) {
       final seed = widget.lib.items.where((i) => widget.lib.selected.contains(i.id)).toList();
       widget.lib.createManualCollection(nameCtrl.text.trim().isEmpty ? '未命名集合' : nameCtrl.text.trim(), desc: descCtrl.text.trim().isEmpty ? null : descCtrl.text.trim(), seed: seed);
-      setState(() => _tab = 'manual');
+      widget.lib.setCollectionsTab('manual');
       widget.lib.toast('手动集合已创建');
     }
     nameCtrl.dispose();
@@ -335,11 +340,11 @@ class _CollectionsPageState extends State<CollectionsPage> {
           context: context,
           builder: (context) => AlertDialog(
             backgroundColor: Pal.bg2,
-            title: const Text('重命名集合', style: TextStyle(fontSize: 15, color: Pal.text)),
+            title: Text('重命名集合', style: TextStyle(fontSize: 15, color: Pal.text)),
             content: _field(ctrl, '集合名称'),
             actions: [
               TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('保存', style: TextStyle(color: Pal.accent))),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: Text('保存', style: TextStyle(color: Pal.accent))),
             ],
           ),
         );
@@ -352,11 +357,11 @@ class _CollectionsPageState extends State<CollectionsPage> {
           context: context,
           builder: (context) => AlertDialog(
             backgroundColor: Pal.bg2,
-            title: const Text('删除这个集合？', style: TextStyle(fontSize: 15, color: Pal.text)),
+            title: Text('删除这个集合？', style: TextStyle(fontSize: 15, color: Pal.text)),
             content: Text('只会删除集合本身，不会删除或移动任何文件。', style: Tx.dim.copyWith(color: Pal.text3)),
             actions: [
               TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('删除', style: TextStyle(color: Pal.danger))),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: Text('删除', style: TextStyle(color: Pal.danger))),
             ],
           ),
         );
@@ -472,7 +477,7 @@ class CollectionRow extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
           decoration: BoxDecoration(
             // hover 只提亮底色；描边留给「钉固」这种真正的状态。
-            color: hover ? const Color(0x0AFFFFFF) : Colors.transparent,
+            color: hover ? Pal.veil : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
@@ -485,7 +490,7 @@ class CollectionRow extends StatelessWidget {
                   width: 88,
                   height: 88,
                   child: DecoratedBox(
-                    decoration: const BoxDecoration(color: Pal.bg1),
+                    decoration: BoxDecoration(color: Pal.bg1),
                     child: CoverMosaic(view: view, thumbs: lib.thumbs),
                   ),
                 ),
@@ -507,7 +512,7 @@ class CollectionRow extends StatelessWidget {
                         ),
                         if (pinned) ...[
                           const SizedBox(width: 6),
-                          const Icon(Icons.push_pin, size: 11, color: Pal.text3),
+                          Icon(Icons.push_pin, size: 11, color: Pal.text3),
                         ],
                       ],
                     ),
@@ -605,12 +610,15 @@ class CollectionCard extends StatelessWidget {
                     AnimatedOpacity(
                       duration: const Duration(milliseconds: 140),
                       opacity: hover ? 1 : 0,
-                      child: const DecoratedBox(
+                      child: DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Color(0x33080A0D), Color(0x99080A0D)],
+                            colors: [
+                              Pal.mediaScrimSoft.withValues(alpha: 0.2),
+                              Pal.mediaScrimSoft,
+                            ],
                           ),
                         ),
                       ),
@@ -621,11 +629,11 @@ class CollectionCard extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: const Color(0xB3080A0D),
+                          color: Pal.mediaScrim,
                           borderRadius: BorderRadius.circular(Radii.chip),
                         ),
                         child: Text(c.tag ? '标签' : (c.smart ? '智能' : '手动'),
-                          style: Tx.faint.copyWith(fontSize: 10, color: const Color(0xCCFFFFFF)),
+                          style: Tx.faint.copyWith(fontSize: 10, color: Pal.inkStrong),
                         ),
                       ),
                     ),
@@ -657,7 +665,7 @@ class CollectionCard extends StatelessWidget {
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text, fontWeight: FontWeight.w600)),
                 ),
                 const SizedBox(width: 6),
-                Text('${view.count}', style: const TextStyle(fontSize: 12, color: Pal.text3)),
+                Text('${view.count}', style: TextStyle(fontSize: 12, color: Pal.text3)),
               ],
             ),
             const SizedBox(height: Insets.xs),
@@ -731,7 +739,7 @@ class CoverMosaic extends StatelessWidget {
     // 集合的封面底色都不一样，纯随机），二是在四格上再盖一层 0x14FFFFFF →
     // 0x33000000 的斜向渐变，注释写着「让平面色块有一点实体封面的转折」。
     // 那层光就是用户说的「静态扫光」：它不表达任何信息，只是给空位化了个妆。
-    const shades = <Color>[Pal.bg1, Pal.bg2, Pal.bg3, Pal.bg2];
+    final shades = <Color>[Pal.bg1, Pal.bg2, Pal.bg3, Pal.bg2];
     Color shade(int steps) => shades[steps % shades.length];
     const gap = 2.0;
     final layout = (seed ~/ 7) % 2;
@@ -853,7 +861,7 @@ class _MiniMenu extends StatelessWidget {
               width: 24,
               height: 24,
               decoration: BoxDecoration(
-                color: lit ? const Color(0xF2080A0D) : const Color(0xB3080A0D),
+                color: lit ? Pal.mediaScrimStrong : Pal.mediaScrim,
                 borderRadius: BorderRadius.circular(Radii.control),
                 // 悬停不再画白边；钉固才戴一条强调边。
                 border: pinned ? Border.all(color: Pal.accentLine) : null,
@@ -986,7 +994,7 @@ class _Empty extends StatelessWidget {
 
 /// Re-exported helper so other pages can reuse the same menu styling.
 /// 改 07 日：底色 0xFF14181E（冷蓝残渣）→ bg3；圆角对齐 Radii.sheet；内边距 8。
-MenuStyle menuStyle() => const MenuStyle(
+MenuStyle menuStyle() => MenuStyle(
       backgroundColor: WidgetStatePropertyAll(Pal.bg3),
       elevation: WidgetStatePropertyAll(24),
       shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
@@ -1008,7 +1016,7 @@ class CollectionChip extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 4),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
-          color: const Color(0x08FFFFFF),
+          color: Pal.veilSoft,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
         child: Row(

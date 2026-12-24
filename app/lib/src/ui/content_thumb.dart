@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -89,13 +89,13 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
     }
     final vt = _viewType;
     if (vt == null) {
-      return const ColoredBox(
-        color: Color(0xFF11151B),
+      return ColoredBox(
+        color: Pal.bg1,
         child: Center(
           child: SizedBox(
             width: 14,
             height: 14,
-            child: CircularProgressIndicator(strokeWidth: 1.3, color: Color(0x33FFFFFF)),
+            child: CircularProgressIndicator(strokeWidth: 1.3, color: Pal.outline),
           ),
         ),
       );
@@ -127,12 +127,12 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                   decoration: BoxDecoration(
-                    color: const Color(0xCC101318),
+                    color: Pal.mediaWellSoft,
                     borderRadius: BorderRadius.circular(Radii.chip),
                   ),
-                  child: const Text(
+                  child: Text(
                     '网页 渲染结果',
-                    style: TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2),
+                    style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
                   ),
                 ),
               ),
@@ -167,13 +167,13 @@ class _AuditionButton extends StatelessWidget {
               width: size,
               height: size,
               decoration: BoxDecoration(
-                color: playing ? Pal.accent : const Color(0xB30A0C0F),
+                color: playing ? Pal.accent : Pal.mediaScrim,
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
                 size: dense ? 16 : 20,
-                color: playing ? const Color(0xFF1A1206) : const Color(0xE6FFFFFF),
+                color: playing ? Pal.onAccent : Pal.inkHigh,
               ),
             ),
           ),
@@ -202,7 +202,7 @@ class DescriptionCard extends StatelessWidget {
     return DecoratedBox(
       // 中性面。原来这里按文件名哈希取色相做对角渐变：颜色和「这份文档是什么」
       // 没有任何关系，一屏文档卡就是一块随机调色板。
-      decoration: const BoxDecoration(color: Pal.bg2),
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -260,12 +260,12 @@ class DescriptionCard extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0x66101318),
+                color: Pal.mediaWellFaint,
                 borderRadius: BorderRadius.circular(Radii.chip),
               ),
               child: Text(
                 item.ext.toUpperCase(),
-                style: const TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2),
+                style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
               ),
             ),
           ),
@@ -376,7 +376,7 @@ class _ContentThumbState extends State<ContentThumb> {
           Positioned(
             left: 8,
             top: 8,
-            child: _pill('PDF 首页', const Color(0xCC101318)),
+            child: _pill('PDF 首页', Pal.mediaWellSoft),
           ),
         ],
       );
@@ -388,7 +388,7 @@ class _ContentThumbState extends State<ContentThumb> {
     if (!item.isTextLike) return KindArtwork(item: item, dense: widget.dense);
 
     return DecoratedBox(
-      decoration: const BoxDecoration(color: Pal.bg2),
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -415,7 +415,7 @@ class _ContentThumbState extends State<ContentThumb> {
             bottom: 8,
             child: _pill(
               item.lineCount != null ? '${item.lineCount} 行' : (item.kind == MediaKind.html ? '可运行' : '文本'),
-              const Color(0x66101318),
+              Pal.mediaWellFaint,
             ),
           ),
         ],
@@ -429,7 +429,7 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     final peek = item.textPeek;
     if (peek == null || peek.trim().isEmpty) {
-      return Center(child: Icon(item.kind.icon, size: 26, color: const Color(0x4DFFFFFF)));
+      return Center(child: Icon(item.kind.icon, size: 26, color: Pal.text4));
     }
     switch (item.kind) {
       case MediaKind.csv:
@@ -457,10 +457,10 @@ class _ContentThumbState extends State<ContentThumb> {
                 fontSize: widget.dense ? 7.5 : 8.5,
                 height: 1.55,
                 color: line.startsWith('#')
-                    ? Pal.accent2
+                    ? Pal.text
                     : line.startsWith('<')
-                        ? const Color(0xFF9CC7FF)
-                        : const Color(0xB8FFFFFF),
+                        ? Pal.text2
+                        : Pal.text3,
                 fontFamily: 'Consolas',
                 fontFamilyFallback: const ['NotoSansSC', 'monospace'],
               ),
@@ -480,7 +480,7 @@ class _ContentThumbState extends State<ContentThumb> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 2),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: r == 0 ? Pal.lineStrong : const Color(0x12FFFFFF))),
+              border: Border(bottom: BorderSide(color: r == 0 ? Pal.lineStrong : Pal.line)),
             ),
             child: Row(
               children: [
@@ -494,7 +494,7 @@ class _ContentThumbState extends State<ContentThumb> {
                         overflow: TextOverflow.ellipsis,
                         style: Tx.mono.copyWith(
                           fontSize: 7.5,
-                          color: r == 0 ? Pal.accent2 : const Color(0xB8FFFFFF),
+                          color: r == 0 ? Pal.text : Pal.text3,
                         ),
                       ),
                     ),
@@ -526,7 +526,7 @@ class _ContentThumbState extends State<ContentThumb> {
           overflow: TextOverflow.ellipsis,
           style: Tx.mono.copyWith(
             fontSize: 7.5,
-            color: isKey ? const Color(0xFF8FD3FF) : const Color(0xA6FFFFFF),
+            color: isKey ? Pal.text2 : Pal.text3,
             height: 1.5,
           ),
         ),
@@ -538,7 +538,7 @@ class _ContentThumbState extends State<ContentThumb> {
   Widget _pill(String text, Color bg) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.chip)),
-        child: Text(text, style: const TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2)),
+        child: Text(text, style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2)),
       );
 
   /// Resample the decoded envelope down to the number of bars we draw.
@@ -700,7 +700,7 @@ class _ContentThumbState extends State<ContentThumb> {
       // 中性面色。以前是按文件名哈希出来的色相渐变——颜色不携带任何信息，
       // 一屏二十首歌就是二十种渐变，这是「随机配色」最直白的来源。
       // 卡与卡的区别由封面、标题、时长、波形承担，不由底色承担。
-      decoration: const BoxDecoration(color: Pal.bg2),
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         children: [
           Positioned.fill(
@@ -819,7 +819,7 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 物，它的职责是让这块方形不空着，不是让每首歌长出不同的颜色。
   Widget _disc(double d) {
     return DecoratedBox(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: Pal.bg3,
       ),
@@ -827,7 +827,7 @@ class _ContentThumbState extends State<ContentThumb> {
         child: Container(
           width: d * 0.22,
           height: d * 0.22,
-          decoration: const BoxDecoration(color: Pal.bg1, shape: BoxShape.circle),
+          decoration: BoxDecoration(color: Pal.bg1, shape: BoxShape.circle),
         ),
       ),
     );
@@ -850,12 +850,12 @@ class _ContentThumbState extends State<ContentThumb> {
           right: 0,
           bottom: 0,
           height: big ? 88 : (compact ? 26 : 44),
-          child: const DecoratedBox(
+          child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.bottomCenter,
                 end: Alignment.topCenter,
-                colors: [Color(0xB3000000), Color(0x00000000)],
+                colors: [Pal.mediaScrim, Colors.transparent],
               ),
             ),
           ),
@@ -877,7 +877,7 @@ class _ContentThumbState extends State<ContentThumb> {
                     fontSize: big ? 15 : 11,
                     height: 1.2,
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xF2FFFFFF),
+                    color: Pal.inkMax,
                   ),
                 ),
                 // 方图给不出三行：主位 + 次位两级，再往下就压住封面本身了。
@@ -889,7 +889,7 @@ class _ContentThumbState extends State<ContentThumb> {
                     style: TextStyle(
                       fontSize: big ? 10 : 8.5,
                       height: 1.3,
-                      color: const Color(0xA6FFFFFF),
+                      color: Pal.ink,
                     ),
                   ),
                 if (big && _audioBy(item) != null)
@@ -897,10 +897,10 @@ class _ContentThumbState extends State<ContentThumb> {
                     _audioBy(item)!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10,
                       height: 1.3,
-                      color: Color(0x8CFFFFFF),
+                      color: Pal.inkSoft,
                     ),
                   ),
               ],
@@ -916,7 +916,7 @@ class _ContentThumbState extends State<ContentThumb> {
               style: TextStyle(
                 fontSize: big ? 12 : 10,
                 height: 1.2,
-                color: const Color(0xD9FFFFFF),
+                color: Pal.inkHigh,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -958,7 +958,7 @@ class _ContentThumbState extends State<ContentThumb> {
 
     return DecoratedBox(
       // 与宽卡同一档中性面：无封面不等于换个颜色，只是没有画面可放。
-      decoration: const BoxDecoration(color: Pal.bg2),
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -978,10 +978,10 @@ class _ContentThumbState extends State<ContentThumb> {
               bottom: 8,
               child: Text(
                 fmtDur(item.duration!),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10,
                   height: 1.2,
-                  color: Color(0xD9FFFFFF),
+                  color: Pal.inkHigh,
                   fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
@@ -994,11 +994,11 @@ class _ContentThumbState extends State<ContentThumb> {
               child: IgnorePointer(
                 child: Container(
                   padding: const EdgeInsets.fromLTRB(Insets.sm + 2, 30, 46, 9),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0xBB000000)],
+                      colors: [Colors.transparent, Pal.shadowHeavy],
                     ),
                   ),
                   child: Column(
@@ -1009,14 +1009,14 @@ class _ContentThumbState extends State<ContentThumb> {
                         _audioTitle(item),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Color(0xF2FFFFFF)),
+                        style: TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Pal.inkMax),
                       ),
                       if (_audioFile(item) != null)
                         Text(
                           _audioFile(item)!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 9, height: 1.35, color: Color(0xA6FFFFFF)),
+                          style: TextStyle(fontSize: 9, height: 1.35, color: Pal.ink),
                         ),
                       if (third.isNotEmpty)
                         Padding(
@@ -1025,11 +1025,11 @@ class _ContentThumbState extends State<ContentThumb> {
                             third,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 8.5,
                               height: 1.3,
                               letterSpacing: 0.2,
-                              color: Color(0x99FFFFFF),
+                              color: Pal.ink,
                             ),
                           ),
                         ),

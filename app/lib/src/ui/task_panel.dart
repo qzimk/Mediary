@@ -11,6 +11,7 @@ import '../design/tokens.dart';
 import '../meta/task_source.dart';
 import '../perf/tasks.dart';
 import '../theme.dart';
+import 'common.dart';
 
 class TaskPanel extends StatefulWidget {
   const TaskPanel({super.key, MetaTaskSource? source}) : _source = source;
@@ -51,9 +52,13 @@ class _TaskPanelState extends State<TaskPanel> {
             ? '${inFlight.length} 进行中'
             : latest.stepText;
 
-        return MenuAnchor(
+        return Padding(
+          // 与左边那颗面板开关之间的 8px 由这里出：空态整块不渲染时，
+          // 顶栏右侧就不会留下一条没有内容的间距。
+          padding: const EdgeInsets.only(left: Insets.sm),
+          child: MenuAnchor(
           style: MenuStyle(
-            backgroundColor: const WidgetStatePropertyAll(Pal.bg3),
+            backgroundColor: WidgetStatePropertyAll(Pal.bg3),
             elevation: const WidgetStatePropertyAll(24),
             // 浮层圆角走 [Radii.panel]（12）：与 context_menu.dart 的菜单面同一档
             // （docs/设计系统.md §4：panel/menu/sheet 同为 12，浮层菜单归这一档）。
@@ -77,10 +82,12 @@ class _TaskPanelState extends State<TaskPanel> {
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: Container(
-                  height: 32,
+                  // 高度跟着字走：1× 字号下是 32，字号放大后按行盒长高。
+                  height: textBoxHeight(context,
+                      designHeight: 32, fontSize: 12, lineHeight: 1.5),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: inFlight.isNotEmpty ? Pal.accentSoft : const Color(0x0FFFFFFF),
+                    color: inFlight.isNotEmpty ? Pal.accentSoft : Pal.veilHover,
                     borderRadius: BorderRadius.circular(Radii.pill),
                     border: Border.all(
                       color: inFlight.isNotEmpty ? Pal.accentLine : Colors.transparent,
@@ -105,6 +112,7 @@ class _TaskPanelState extends State<TaskPanel> {
               ),
             );
           },
+          ),
         );
       },
     );
@@ -247,7 +255,7 @@ class _TaskRow extends StatelessWidget {
               vertical: Insets.sm,
               horizontal: Insets.sm,
             ),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: Pal.line)),
             ),
             child: Row(
@@ -310,7 +318,7 @@ class _TaskRow extends StatelessWidget {
                 if (!snapshot.inFlight)
                   GestureDetector(
                     onTap: () => source.dismiss(snapshot.id),
-                    child: const Padding(
+                    child: Padding(
                       padding: EdgeInsets.only(left: Insets.xs),
                       child: Icon(Icons.close, size: 13, color: Pal.text4),
                     ),
@@ -347,7 +355,7 @@ class _PanelButton extends StatelessWidget {
           vertical: Insets.xs,
         ),
         decoration: BoxDecoration(
-          color: const Color(0x0FFFFFFF),
+          color: Pal.veilHover,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
         child: Text(label, style: Tx.faint.copyWith(color: Pal.text2)),

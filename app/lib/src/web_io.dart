@@ -130,7 +130,7 @@ web.HTMLIFrameElement buildIframe(String html, {String sandbox = ''}) {
   iframe.style.width = '100%';
   iframe.style.height = '100%';
   iframe.style.border = 'none';
-  iframe.style.background = '#0d1014';
+  iframe.style.background = '#101010';
   return iframe;
 }
 

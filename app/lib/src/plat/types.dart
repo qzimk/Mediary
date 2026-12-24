@@ -40,6 +40,12 @@ class HttpBytes {
   final Uint8List bytes;
 }
 
+/// 平台「在系统里打开」类操作的结果。
+///
+/// 比 bool 多两态：界面要能区分「文件没了」「这个平台做不到」「调起了但失败」，
+/// 否则只能给一句含糊的“打开失败”，用户不知道该去修路径还是换平台。
+enum ExternalOpenResult { ok, missing, unsupported, failed }
+
 /// 图片的固有尺寸，外加一张很小的采样图。
 ///
 /// 采样图给「主色 / 构图重心 / 画面评分」用。Web 侧来自 canvas，桌面侧来自

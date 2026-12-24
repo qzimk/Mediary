@@ -1,9 +1,10 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
@@ -142,13 +143,80 @@ class _FadeGate {
   }
 }
 
+/// 键盘焦点环 + Enter/Space 激活。
+///
+/// 为什么单独抽一层：仓库里的可点元素几乎都是 `GestureDetector`，天生拿不到
+/// 键盘焦点，`FocusRing.color` 曾经零引用。这里给它们补上「能被 Tab 找到、
+/// 焦点可见、回车/空格能按」这三件事，视觉上**只有键盘落点才画环**，鼠标
+/// 点选与截图都没有变化。
+///
+/// 环用 `foregroundDecoration` 画在最上层：不参与布局，获得/失去焦点时
+/// 控件尺寸不动，行内 chips 不会左右抖。
+class FocusRingBox extends StatefulWidget {
+  const FocusRingBox({
+    super.key,
+    required this.child,
+    this.onActivate,
+    this.radius = Radii.control,
+  });
+
+  final Widget child;
+
+  /// 回车 / 空格触发。为空表示这个元素不可激活（也不进 Tab 序列）。
+  final VoidCallback? onActivate;
+
+  final double radius;
+
+  @override
+  State<FocusRingBox> createState() => _FocusRingBoxState();
+}
+
+class _FocusRingBoxState extends State<FocusRingBox> {
+  bool _focused = false;
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final k = event.logicalKey;
+    if (k == LogicalKeyboardKey.enter ||
+        k == LogicalKeyboardKey.numpadEnter ||
+        k == LogicalKeyboardKey.space) {
+      widget.onActivate?.call();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: widget.onActivate != null,
+      onFocusChange: (f) {
+        if (f != _focused) setState(() => _focused = f);
+      },
+      onKeyEvent: _onKey,
+      child: Container(
+        foregroundDecoration: _focused
+            ? BoxDecoration(
+                border: Border.all(
+                  color: FocusRing.color,
+                  width: FocusRing.width,
+                ),
+                borderRadius: BorderRadius.circular(widget.radius),
+              )
+            : null,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 class Surface extends StatelessWidget {
-  const Surface({
+  Surface({
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(12),
     this.radius = Radii.panel,
-    this.color = Pal.bg2,
+    this.color,
     this.border,
     this.margin,
   });
@@ -156,7 +224,9 @@ class Surface extends StatelessWidget {
   final Widget child;
   final EdgeInsets padding;
   final double radius;
-  final Color color;
+  /// 底色默认取当前主题的卡片底（`Pal.bg2`）。主题是运行时的，所以默认值
+  /// 只能是 null，在 build 里落值。
+  final Color? color;
 
   /// 默认不描边。要在底色几乎相同的两块面之间分层时，才显式传一条线；
   /// 「每块面板都围一圈 1px」会让整页看起来像线框图，这是旧版的主要问题。
@@ -169,7 +239,7 @@ class Surface extends StatelessWidget {
       margin: margin,
       padding: padding,
       decoration: BoxDecoration(
-        color: color,
+        color: color ?? Pal.bg2,
         borderRadius: BorderRadius.circular(radius),
         border: border == null
             ? null
@@ -218,7 +288,7 @@ class _ToolButtonState extends State<ToolButton> {
     // 之前去掉描边后只剩一层 4% 白，静止态太糊，反而更廉价。
     final Color fill = widget.active
         ? Pal.accentSoft
-        : (_hover && !_down ? const Color(0x12FFFFFF) : (_down ? const Color(0x1CFFFFFF) : Colors.transparent));
+        : (_hover && !_down ? Pal.line : (_down ? Pal.veilPress : Colors.transparent));
     final Color ink = widget.active
         ? Pal.accent2
         : (_hover ? Pal.text : Pal.text2);
@@ -242,7 +312,9 @@ class _ToolButtonState extends State<ToolButton> {
           curve: Motion.standard,
           child: AnimatedContainer(
             duration: Motion.hoverOut,
-            height: 32,
+            // 高度是下限，不是定值：字号放大后按钮跟着字长高，
+            // 标签不会被裁成半行（底部状态条、筛选条都吃这一条）。
+            constraints: const BoxConstraints(minHeight: 32),
             width: widget.iconOnly ? 32 : null,
             padding: EdgeInsets.symmetric(horizontal: widget.iconOnly ? 0 : 10),
             decoration: BoxDecoration(
@@ -266,21 +338,22 @@ class _ToolButtonState extends State<ToolButton> {
         ),
       ),
     );
+    final framed = FocusRingBox(onActivate: widget.onTap, child: content);
     return widget.tooltip == null
-        ? content
-        : Tooltip(message: widget.tooltip!, child: content);
+        ? framed
+        : Tooltip(message: widget.tooltip!, child: framed);
   }
 }
 
 class SoftIconButton extends StatefulWidget {
-  const SoftIconButton({
+  SoftIconButton({
     super.key,
     required this.icon,
     this.onTap,
     this.tooltip,
     this.size = 28,
-    this.color = Pal.text3,
-    this.hoverColor = Pal.accent,
+    this.color,
+    this.hoverColor,
     this.active = false,
   });
 
@@ -288,8 +361,10 @@ class SoftIconButton extends StatefulWidget {
   final VoidCallback? onTap;
   final String? tooltip;
   final double size;
-  final Color color;
-  final Color hoverColor;
+
+  /// 默认取当前主题的辅助字色 / 强调色；主题是运行时的，所以留 null 在 build 里落值。
+  final Color? color;
+  final Color? hoverColor;
   final bool active;
 
   @override
@@ -312,18 +387,21 @@ class _SoftIconButtonState extends State<SoftIconButton> {
           width: widget.size,
           height: widget.size,
           decoration: BoxDecoration(
-            color: _hover ? const Color(0x14FFFFFF) : Colors.transparent,
+            color: _hover ? Pal.veilStrong : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Icon(
             widget.icon,
             size: widget.size * 0.52,
-            color: widget.active ? Pal.accent : (_hover ? widget.hoverColor : widget.color),
+            color: widget.active
+                ? Pal.accent
+                : (_hover ? (widget.hoverColor ?? Pal.accent) : (widget.color ?? Pal.text3)),
           ),
         ),
       ),
     );
-    return widget.tooltip == null ? button : Tooltip(message: widget.tooltip!, child: button);
+    final framed = FocusRingBox(onActivate: widget.onTap, child: button);
+    return widget.tooltip == null ? framed : Tooltip(message: widget.tooltip!, child: framed);
   }
 }
 
@@ -669,15 +747,15 @@ class KindArtwork extends StatelessWidget {
       return DecoratedBox(
         // 同样去色：这里原来按文件名取 hue，一个目录里的音频就有十几种底色，
         // 拼成一面墙之后完全无法预期。类型本身已经用图标和文字表达了。
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFF1A1F27), Color(0xFF15191F)],
+            colors: [Pal.bg2, Pal.bg1],
           ),
         ),
         child: Center(
-          child: Icon(item.kind.icon, size: 15, color: const Color(0x8CFFFFFF)),
+          child: Icon(item.kind.icon, size: 15, color: Pal.text3),
         ),
       );
     }
@@ -685,15 +763,15 @@ class KindArtwork extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DecoratedBox(
-          decoration: BoxDecoration(color: Color(0xFF181D24)),
+        DecoratedBox(
+          decoration: BoxDecoration(color: Pal.bg2),
         ),
         Positioned(
           right: 12,
           top: 11,
           child: Text(
             item.ext.toUpperCase(),
-            style: const TextStyle(fontSize: 10, color: Color(0x4DFFFFFF), letterSpacing: 1.2),
+            style: TextStyle(fontSize: 10, color: Pal.text4, letterSpacing: 1.2),
           ),
         ),
         if (isTextLike)
@@ -711,7 +789,7 @@ class KindArtwork extends StatelessWidget {
                       child: Container(
                         height: 3,
                         decoration: BoxDecoration(
-                          color: Color(0x1FFFFFFF),
+                          color: Pal.veilPress,
                           borderRadius: BorderRadius.circular(Radii.dot),
                         ),
                       ),
@@ -723,7 +801,7 @@ class KindArtwork extends StatelessWidget {
           )
         else
           Center(
-            child: Icon(item.kind.icon, size: dense ? 26 : 36, color: const Color(0x59FFFFFF)),
+            child: Icon(item.kind.icon, size: dense ? 26 : 36, color: Pal.text4),
           ),
         Positioned(
           left: 13,
@@ -732,44 +810,11 @@ class KindArtwork extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(item.kind.label, style: const TextStyle(fontSize: 10, color: Color(0x8CFFFFFF))),
+              Text(item.kind.label, style: TextStyle(fontSize: 10, color: Pal.text3)),
             ],
           ),
         ),
       ],
-    );
-  }
-}
-
-class KvRow extends StatelessWidget {
-  const KvRow({super.key, required this.k, required this.v, this.mono = false});
-  final String k;
-  final String v;
-  final bool mono;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 74,
-            child: Text(k, style: Tx.faint.copyWith(color: Pal.text4)),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              v,
-              textAlign: TextAlign.right,
-              style: mono
-                  ? Tx.mono.copyWith(fontSize: 10, color: Pal.text2)
-                  : Tx.dim.copyWith(color: Pal.text2),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -803,16 +848,18 @@ class SectionLabel extends StatelessWidget {
 /// 方块（实心 + 描边），它只有 20px 时像两个叠起来的空白卡片，不像字标，
 /// 也不和原型的品牌位对应——现在按原型的 `Brand()` 路径一比一画。
 class MediaryMark extends StatelessWidget {
-  const MediaryMark({super.key, this.size = 22, this.color = Pal.text});
+  /// 颜色默认取当前主题的主文字色；主题色是运行时的，所以这里留 null，
+  /// 不能写成 `const` 的默认值。
+  const MediaryMark({super.key, this.size = 22, this.color});
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(painter: _MarkPainter(color)),
+      child: CustomPaint(painter: _MarkPainter(color ?? Pal.text)),
     );
   }
 }
@@ -876,11 +923,11 @@ class ToastView extends StatelessWidget {
       padding: const EdgeInsets.symmetric(
           horizontal: Insets.md, vertical: Insets.sm),
       decoration: BoxDecoration(
-        color: const Color(0xF2212124),
+        color: Pal.bg3,
         borderRadius: BorderRadius.circular(Radii.sheet),
         // 浮层是唯一该有描边的对象：它盖在任意内容上，需要一条边界把自己托起来。
         border: Border.all(color: Pal.lineStrong, width: Strokes.hairline),
-        boxShadow: const [BoxShadow(color: Color(0x88000000), blurRadius: 24, offset: Offset(0, 8))],
+        boxShadow: [BoxShadow(color: Pal.shadowStrong, blurRadius: 24, offset: Offset(0, 8))],
       ),
       child: Text(
         message,
@@ -945,33 +992,72 @@ const double kFieldLineHeight = 1.2;
 /// 壳内图标的名义尺寸。
 const double kFieldIconSize = 14;
 
+/// 壳内一行字的行盒高度（1× 字号）。
+const double kFieldLineBox = kFieldFontSize * kFieldLineHeight;
+
+/// 壳内上下的留白：1× 字号时正好把 32 的壳分完 —— (32 - 14.4) / 2。
+///
+/// 字号放大后这一档**不跟着放大**（留白是装饰，不是内容）：壳高度改成
+/// 「行盒 + 两份留白」，字有多高壳就有多高。之前壳高写死 32、字盒写死 14.4，
+/// 放大到 200% 时 28.8 的行盒被压进 14.4 的框里，`RenderParagraph` 会直接
+/// 把上下裁掉——搜索框里只剩半个「搜索」就是这个原因。
+const double kFieldPadY = (kFieldHeight - kFieldLineBox) / 2;
+
+/// 「至少放得下一行字」的容器高度。
+///
+/// 参数是设计稿上的像素值（1× 字号那一版）：它当**下限**，字号放大后按
+/// 「行盒 + 上下留白」长高。留白取设计稿里剩下的那一半，最少 4。
+///
+/// 为什么要有这个函数：仓库里一排小容器（元数据输入框 27、标签输入框 27、
+/// 小按钮 26）原本都是写死像素高度，字号到 200% 时行盒已经比容器高，
+/// `RenderParagraph` 会把字的上下沿裁掉。规则只有这一份，别再各写一遍
+/// `height: 27`。
+double textBoxHeight(
+  BuildContext context, {
+  required double designHeight,
+  required double fontSize,
+  required double lineHeight,
+}) {
+  final line = MediaQuery.textScalerOf(context).scale(fontSize) * lineHeight;
+  final pad = ((designHeight - fontSize * lineHeight) / 2).clamp(4.0, double.infinity);
+  final want = line + pad * 2;
+  return want > designHeight ? want : designHeight;
+}
+
 /// 单行输入的外壳：高度、内边距、圆角、聚焦细环都从这里出。
 ///
 /// `child` 自己排（通常是 Row：图标 + 输入 + 清除键），壳只负责几何与底色。
 class FieldBox extends StatelessWidget {
-  const FieldBox({
+  FieldBox({
     super.key,
     required this.child,
     this.width,
     this.height = kFieldHeight,
     this.focused = false,
-    this.color = Pal.bg3,
+    this.color,
   });
 
   final Widget child;
   final double? width;
   final double height;
   final bool focused;
-  final Color color;
+
+  /// 默认取当前主题的嵌入层底色（`Pal.bg3`）；主题是运行时的，所以留 null 在 build 里落值。
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    // 壳的高度是「内容说了算」：行盒（字号 × 倍率 × 文本缩放）+ 两份留白。
+    // 1× 字号下这个数正好等于 [height]（32），观感不变；放大字号时壳跟着长高，
+    // 不再把字压扁、裁掉上下沿。
+    final lineBox = MediaQuery.textScalerOf(context).scale(kFieldFontSize) * kFieldLineHeight;
+    final minH = lineBox + kFieldPadY * 2;
     return Container(
       width: width,
-      height: height,
+      constraints: BoxConstraints(minHeight: math.max(height, minH)),
       padding: const EdgeInsets.symmetric(horizontal: kFieldPadX),
       decoration: BoxDecoration(
-        color: color,
+        color: color ?? Pal.bg3,
         borderRadius: BorderRadius.circular(Radii.field),
         border: focused
             ? Border.all(color: Pal.accentLine, width: Strokes.hairline)
@@ -1019,6 +1105,11 @@ class FieldInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 行盒与墨迹校正都跟字号一起放大：行盒由 kFieldFontSize 的**实际**缩放后
+    // 尺寸算出，校正量按同一个比例线性放大（墨迹偏移是字体的几何属性，正比于
+    // 字号）。字被放大而这两个数不动，就是「搜索框上下裁字」的成因。
+    final scaledFont = MediaQuery.textScalerOf(context).scale(kFieldFontSize);
+    final ratio = scaledFont / kFieldFontSize;
     TextStyle metrics(TextStyle? base) => (base ?? Tx.dim).copyWith(
           fontSize: kFieldFontSize,
           height: kFieldLineHeight,
@@ -1028,10 +1119,10 @@ class FieldInput extends StatelessWidget {
       // 把输入框的高度钉成「一行」：Material 的 InputDecorator 在拿到更高
       // 的容器时会按自己的规则往上堆内边距（实测字被压到壳的下半截），
       // 给它一个正好等于行盒的高度，再由外层 Row 居中，字才谈得上「居中」。
-      height: kFieldFontSize * kFieldLineHeight,
+      height: scaledFont * kFieldLineHeight,
       child: Transform.translate(
         // 光学校正：见 [kFieldInkShift]（按墨迹包围盒实测，不靠手感）。
-        offset: const Offset(0, kFieldInkShift),
+        offset: Offset(0, kFieldInkShift * ratio),
         child: TextField(
           controller: controller,
           focusNode: focusNode,
@@ -1072,10 +1163,10 @@ class FieldInput extends StatelessWidget {
 /// 自己画：1.2 描边的圆 + 衬线小写 i（一个点、一根竖笔、一道底衬线），
 /// 常态 Pal.text4，悬停 Pal.text2。
 ///
-/// 交互：点开/点关，点外面自动关（MenuAnchor 自带）。浮层宽度上限 280，
-/// 再宽就读不成一行一句了。
+/// 交互：点开/点关，点外面自动关（MenuAnchor 自带）。浮层宽度上限见
+/// [OverlayStyle.infoMaxWidth]，再宽就读不成一行一句了。
 class InfoDot extends StatefulWidget {
-  const InfoDot({super.key, required this.text, this.size = 14});
+  const InfoDot({super.key, required this.text, this.size = Chrome.infoDot});
   final String text;
   final double size;
 
@@ -1091,7 +1182,7 @@ class _InfoDotState extends State<InfoDot> {
     return MenuAnchor(
       menuChildren: [
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 280),
+          constraints: const BoxConstraints(maxWidth: OverlayStyle.infoMaxWidth),
           child: Padding(
             padding: const EdgeInsets.all(Insets.md),
             child: Text(
@@ -1114,22 +1205,73 @@ class _InfoDotState extends State<InfoDot> {
         alignment: Alignment.centerLeft,
         child: SizedBox.square(
           dimension: widget.size,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            onEnter: (_) => setState(() => _hover = true),
-            onExit: (_) => setState(() => _hover = false),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () =>
-                  controller.isOpen ? controller.close() : controller.open(),
-              child: CustomPaint(
-                painter: _InfoDotPainter(_hover ? Pal.text2 : Pal.text4),
+          // 命中区按 Chrome.infoDotHit 放大，视觉与布局仍是 14：
+          // 用透明 padding 撑到 24 会把每一行标题行都撑高 7px。
+          child: _HitExpand(
+            target: Chrome.infoDotHit,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) => setState(() => _hover = true),
+              onExit: (_) => setState(() => _hover = false),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () =>
+                    controller.isOpen ? controller.close() : controller.open(),
+                child: CustomPaint(
+                  painter: _InfoDotPainter(_hover ? Pal.text2 : Pal.text4),
+                ),
               ),
             ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// 保持布局尺寸不变、只把命中区放大到 [target] 的包装。
+///
+/// 做法是重写 `hitTest`：指针落在中心 ±(target − 框宽)/2 的方形范围内都算
+/// 命中，位置再夹回框内交给子节点（内部的 GestureDetector 不必知道自己被
+/// 放大了）。父级 Row/Flex 的 `hitTestChildren` 不会先判断子节点边界，
+/// 所以框外这 5px 真的能收到事件。
+class _HitExpand extends SingleChildRenderObjectWidget {
+  const _HitExpand({required this.target, required Widget super.child});
+  final double target;
+
+  @override
+  _RenderHitExpand createRenderObject(BuildContext context) =>
+      _RenderHitExpand(target);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderHitExpand renderObject) =>
+      renderObject.target = target;
+}
+
+class _RenderHitExpand extends RenderProxyBox {
+  _RenderHitExpand(this._target);
+  double _target;
+
+  set target(double v) {
+    if (v == _target) return;
+    _target = v;
+    markNeedsLayout();
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final pad = math.max(0.0, (_target - size.width) / 2);
+    if (position.dx < -pad ||
+        position.dy < -pad ||
+        position.dx > size.width + pad ||
+        position.dy > size.height + pad) {
+      return false;
+    }
+    final clamped = Offset(
+      position.dx.clamp(0.0, math.max(0.0, size.width - 0.01)),
+      position.dy.clamp(0.0, math.max(0.0, size.height - 0.01)),
+    );
+    return hitTestChildren(result, position: clamped);
   }
 }
 

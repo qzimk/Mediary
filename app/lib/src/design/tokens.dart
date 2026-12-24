@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'palette.dart';
+
 /// ------------------------------------------------------------
 /// 设计令牌：只放「会被反复用到、且必须一致」的那几个数。
 ///
@@ -37,6 +39,35 @@ class Insets {
   static const double gutter = x2l;
   /// 页面底部的余白：比顶部的密，内容才不会「悬在半空」。
   static const double gutterBottom = x5l;
+
+  /// 行内最小间隔：一句话与紧跟其后的 i 标之间。
+  ///
+  /// 这一档不在 4 的标尺上，也不该在：它由「字面右缘到圆边」的视觉缝决定，
+  /// 跟栅格无关。收口前仓库里有两个字面量——行标题 5、分组标题 6；取较大的
+  /// 6 是因为 5 在 12.5px 的行标题上圆边会蹭到字，6 在两档字号上都留得住一线缝。
+  static const double inline = 6;
+}
+
+/// 常驻界面骨架（工具栏、状态栏、面板标题行）里那些既不是控件、也不是排版的尺寸。
+class Chrome {
+  const Chrome._();
+
+  /// 解释入口（i 标）的视觉直径。硬约束：任何父级都不得改它（UI 规则 §2.4.1）。
+  static const double infoDot = 14;
+
+  /// 同一颗 i 标的命中区：视觉仍是 [infoDot]，命中区靠 HitTest 放大，不占布局。
+  static const double infoDotHit = 24;
+}
+
+/// 浮层（菜单、i 标说明、提示条）的公共约束。
+///
+/// 名字不叫 `Overlay`：那个名字被 Flutter 的 `Overlay` 控件占着，同文件里
+/// 同时 import `material.dart` 与这里就会变成二义引用。语义不变，只差个后缀。
+class OverlayStyle {
+  const OverlayStyle._();
+
+  /// 说明浮层的宽度上限：再宽就读不成「一行一句」。
+  static const double infoMaxWidth = 280;
 }
 
 /// 可滚视图右侧的滚动区预留（R21）。
@@ -207,7 +238,8 @@ class Elevation {
 /// 焦点环：键盘用户唯一能看见的落点。鼠标点选不显示（focus-visible 语义）。
 class FocusRing {
   const FocusRing._();
-  static const Color color = Color(0x99FFFFFF);
+  /// 取值来自当前主题的 [Slot.focusRing]，这里不写字面量。
+  static Color get color => slot(Slot.focusRing);
   static const double width = 1.6;
   static const double offset = 2;
 }

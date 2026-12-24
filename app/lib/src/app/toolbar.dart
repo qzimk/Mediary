@@ -33,9 +33,16 @@ class Toolbar extends StatelessWidget {
   Widget _build(BuildContext context) {
     final isLibrary = lib.page != 'recap' && lib.page != 'collections' && lib.page != 'settings';
     return LayoutBuilder(builder: (context, box) {
+    // 字号放大后同一行控件要占的宽度也跟着涨：判断「挤不挤」的阈值和搜索框
+    // 宽度都乘上这个比例，否则 200% 字号下顶栏还按 100% 的宽度算，右侧控件
+    // 就压到一起了。1× 时比例是 1，几何与以前逐像素一致。
+    final textRatio = MediaQuery.textScalerOf(context).scale(12) / 12;
     // 信息面板改成「占位挤压」之后，顶栏真的会变窄一截。窄到放不下时先丢
     // 掉冗余文字（文件总数、按钮上的字），页面名必须留着——它是定位用的。
-    final tight = box.maxWidth < 1120;
+    final tight = box.maxWidth < 1120 * textRatio;
+    // 搜索框跟着字长宽，但不超过这一行的一半：剩下的宽度留给页面名。
+    final searchW = math.min((tight ? 172.0 : 226.0) * textRatio,
+        box.maxWidth * 0.5);
     return Padding(
       // 左边 20 与页面 gutter 同宽：页面名和下面一列卡片的左缘在同一条线上。
       // 以前是 16 / 14，标题比网格多出 4px，整屏看着「上面一栏像是别人的」。
@@ -83,15 +90,19 @@ class Toolbar extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 if (!tight)
-                  Text(
-                    lib.viewLoading
-                        ? '${lib.viewScanned}/${lib.viewSourceTotal} · ${lib.viewMatched}'
-                        // 首页是模块墙，不是「这一页装了 179 个文件」的列表页；
-                        // 照搬别的页面的「N 个文件」会让顶栏读成一个筛选结果。
-                        : lib.page == 'recap'
-                            ? '本地索引 · ${lib.items.length} 项'
-                            : '${lib.filteredTotal} 个文件',
-                    style: Tx.num.copyWith(fontSize: 12, color: Pal.text3),
+                  Flexible(
+                    child: Text(
+                      lib.viewLoading
+                          ? '${lib.viewScanned}/${lib.viewSourceTotal} · ${lib.viewMatched}'
+                          // 首页是模块墙，不是「这一页装了 179 个文件」的列表页；
+                          // 照搬别的页面的「N 个文件」会让顶栏读成一个筛选结果。
+                          : lib.page == 'recap'
+                              ? '本地索引 · ${lib.items.length} 项'
+                              : '${lib.filteredTotal} 个文件',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Tx.num.copyWith(fontSize: 12, color: Pal.text3),
+                    ),
                   ),
               ],
             ),
@@ -116,11 +127,11 @@ class Toolbar extends StatelessWidget {
           // search：常态无描边，靠比底纸亮一档的填充定位；聚焦时才给一圈琥珀细环。
           // 几何全部来自 [FieldBox]/[FieldInput]：高度、字号、左右内边距只有一处。
           FieldBox(
-            width: tight ? 172 : 226,
+            width: searchW,
             focused: searchFocus.hasFocus,
             child: Row(
               children: [
-                const Icon(Icons.search, size: kFieldIconSize, color: Pal.text4),
+                Icon(Icons.search, size: kFieldIconSize, color: Pal.text4),
                 const SizedBox(width: 7),
                 Expanded(
                   child: FieldInput(
@@ -137,7 +148,7 @@ class Toolbar extends StatelessWidget {
                       searchCtrl.clear();
                       lib.setQuery('');
                     },
-                    child: const Icon(Icons.close, size: 13, color: Pal.text4),
+                    child: Icon(Icons.close, size: 13, color: Pal.text4),
                   ),
                 const SizedBox(width: 5),
                 const InfoDot(
@@ -156,7 +167,10 @@ class Toolbar extends StatelessWidget {
             tooltip: '信息面板',
             onTap: onToggleInspector,
           ),
-          const SizedBox(width: 8),
+          // 这里不再垫 8px：任务面板空态返回 `SizedBox.shrink()`，那个间距
+          // 就成了一段谁也没占的空白，信息面板开关因此离工具栏右缘多出 8px
+          // （实测 20 的 gutter + 8 的孤儿 = 28）。间距改由任务面板自己在
+          // 有内容时才加（见 [TaskPanel]）。
           // 任务面板：顶栏右侧同一行。空态不渲染任何东西；有任务时是小药丸，
           // 点开为下拉浮层，只订阅 MetaTaskSource 快照。
           const TaskPanel(),
@@ -168,11 +182,17 @@ class Toolbar extends StatelessWidget {
               // 侧栏文字走同一条边线：没有回退键时从 gutter 20 起，有回退键
               // 时整体让出「箭头 24 + 间隙 8」。以前写死 26，两头都对不上。
               padding: EdgeInsets.only(left: lib.canGoBack ? 32 : 0, top: 6),
-              child: Row(children: [
+              // 这一行在一行里放不下时必须能折到第二行：字号放大到 200% 时
+              // 五个带文字的钮已经比「100% 字号的一整行」还宽，硬排成 Row 就会
+              // 互相压住（Row 溢出时不换行、只往右画）。Wrap 在 1× 字号下
+              // 每项宽度之和本来就小于行宽，几何与以前的 Row 完全一致。
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
           _TypeMenu(lib: lib, view: lib.view, iconOnly: false),
-          const SizedBox(width: 8),
           _AttentionMenu(lib: lib, iconOnly: false),
-          const SizedBox(width: 8),
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
@@ -187,7 +207,6 @@ class Toolbar extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(width: 8),
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
@@ -203,7 +222,7 @@ class Toolbar extends StatelessWidget {
                     child: Row(
                       children: [
                         Expanded(child: Text(sort.label, style: Tx.body2.copyWith(color: lib.sortId == sort.id ? Pal.accent2 : Pal.text2))),
-                        if (lib.sortId == sort.id) const Icon(Icons.check, size: 13, color: Pal.accent),
+                        if (lib.sortId == sort.id) Icon(Icons.check, size: 13, color: Pal.accent),
                       ],
                     ),
                   ),
@@ -219,9 +238,8 @@ class Toolbar extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(width: 8),
           // 中心页的结构由中心自己决定（按类型），不给一个用不上的分组开关。
-          if (!lib.page.startsWith('center:')) ...[
+          if (!lib.page.startsWith('center:'))
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
@@ -247,7 +265,7 @@ class Toolbar extends StatelessWidget {
                             ],
                           ),
                         ),
-                        if (lib.groupId == g.id) const Icon(Icons.check, size: 13, color: Pal.accent),
+                        if (lib.groupId == g.id) Icon(Icons.check, size: 13, color: Pal.accent),
                       ],
                     ),
                   ),
@@ -264,8 +282,11 @@ class Toolbar extends StatelessWidget {
               );
             },
           ),
-          const SizedBox(width: 8),
-          ],
+          // 视图切换与密度是一组：它们之间只隔 6，和这一行其余项之间的 8
+          // 不一样。包成一颗子项，1× 字号下的间距才和以前的 Row 一致。
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
           Container(
             height: 34,
             padding: const EdgeInsets.all(3),
@@ -301,7 +322,10 @@ class Toolbar extends StatelessWidget {
           // 只在吃密度的视图上出现：文件夹是树、时间轴是月格，两者的尺寸
           // 由层级和日历格子决定，摆一个点了没反应的按钮比不摆更糟。
           if (lib.viewSupportsDensity) _DensityButton(lib: lib),
-              ]),
+            ],
+          ),
+                ],
+              ),
             ),
         ],
       ),
@@ -311,7 +335,7 @@ class Toolbar extends StatelessWidget {
 }
 
 MenuStyle menuStyle() {
-  return const MenuStyle(
+  return MenuStyle(
     // 浮层用 bg3（#212124）这一档中性面。原来 0xFF14181E 是换 zinc 之前
     // 那套冷蓝的残渣：菜单比底纸偏蓝，和刚统一的中性灰放一起就显脏。
     backgroundColor: WidgetStatePropertyAll(Pal.bg3),
@@ -424,7 +448,7 @@ class _ViewButtonState extends State<_ViewButton> {
                 // 段内按钮：选中是实心浅面，悬停是更淡的一层，静止透明。
                 color: widget.active
                     ? Pal.bg3
-                    : (_hover ? const Color(0x0FFFFFFF) : Colors.transparent),
+                    : (_hover ? Pal.veilHover : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control - 2),
               ),
               child: widget.icon,
@@ -610,7 +634,7 @@ class _BackArrow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: '返回（Alt+← / 鼠标侧键）',
+      message: '返回（Alt+←）',
       waitDuration: const Duration(milliseconds: 520),
       child: MouseRegion(
         cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -624,7 +648,7 @@ class _BackArrow extends StatelessWidget {
               height: 24,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: enabled ? const Color(0x0FFFFFFF) : Colors.transparent,
+                color: enabled ? Pal.veilHover : Colors.transparent,
                 borderRadius: BorderRadius.circular(Radii.chip),
               ),
               child: Icon(

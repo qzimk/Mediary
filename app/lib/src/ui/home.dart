@@ -168,9 +168,14 @@ class _WelcomeLine extends StatelessWidget {
     final now = DateTime.now();
     final date = '${now.year} / ${_two(now.month)} / ${_two(now.day)}';
     return Padding(
-      padding: const EdgeInsets.only(top: 24, bottom: 40),
+      // 欢迎块现在只剩一行日期：原来这里还有 24px 的招呼语和一行统计，
+      // 上 24 / 下 40 是照着那三行的重心留的。只剩一行时，40 就成了
+      // 首页顶部一块没人用的空白，收到 24（模块之间仍是 40）。
+      padding: const EdgeInsets.only(top: Insets.xl, bottom: Insets.x2l),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        // 左边一行日期、右边一颗搜索胶囊和一个视图切换，高度差一倍；
+        // 顶端对齐时日期会飘在上面，居中对齐才是同一条基线。
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Column(
@@ -234,7 +239,7 @@ class _ModuleCard extends StatelessWidget {
           child: Row(
             children: [
               Text(module.title,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 13,
                       height: 1.1,
                       fontWeight: FontWeight.w500,
@@ -415,7 +420,7 @@ class _HomeSplit extends StatelessWidget {
       child: Row(
         children: [
           Text(name,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13,
                   height: 1.1,
                   fontWeight: FontWeight.w500,
@@ -461,7 +466,7 @@ class _AudioLine extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border: Border.all(color: Pal.line, width: Strokes.hairline),
               ),
-              child: const Icon(Icons.play_arrow_rounded,
+              child: Icon(Icons.play_arrow_rounded,
                   size: 16, color: Pal.text2),
             ),
             const SizedBox(width: 12),
@@ -473,7 +478,7 @@ class _AudioLine extends StatelessWidget {
                   Text(item.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 13, height: 1.3, color: Pal.text)),
                   const SizedBox(height: 2),
                   Text(item.dir,
@@ -568,7 +573,7 @@ class _ReadingCard extends StatelessWidget {
             Text(item.name,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 17,
                     height: 1.35,
                     fontWeight: FontWeight.w500,
@@ -579,7 +584,7 @@ class _ReadingCard extends StatelessWidget {
             const SizedBox(height: 14),
             Row(
               children: [
-                const Icon(Icons.arrow_forward, size: 12, color: Pal.text3),
+                Icon(Icons.arrow_forward, size: 12, color: Pal.text3),
                 const SizedBox(width: 6),
                 Text('继续阅读', style: Tx.faint.copyWith(color: Pal.text3)),
               ],
@@ -616,7 +621,7 @@ class _HomeSearchPill extends StatelessWidget {
             decoration: BoxDecoration(
               // 无描边：这是一颗「可以点」的胶囊，不是一个输入框。
               // 常态就有 4% 白填充，hover 提到 8%，两级足够了。
-              color: hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF),
+              color: hover ? Pal.veilStrong : Pal.veil,
               borderRadius: BorderRadius.circular(Radii.pill),
             ),
             child: Row(
@@ -655,7 +660,7 @@ class _HomeViewSwitch extends StatelessWidget {
       decoration: BoxDecoration(
         // 分段控件本身就是一条「浅槽」，槽和里面的钮靠填充深浅分层；
         // 再围一条 1px 只会变成「槽外面还有一个盒子」。
-        color: const Color(0x0AFFFFFF),
+        color: Pal.veil,
         borderRadius: BorderRadius.circular(Radii.control),
       ),
       child: Row(
@@ -671,7 +676,7 @@ class _HomeViewSwitch extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 9),
                   decoration: BoxDecoration(
                     color: view == e.$1
-                        ? const Color(0x1FFFFFFF)
+                        ? Pal.veilPress
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(Radii.chip),
                   ),
@@ -771,7 +776,7 @@ class _BrowseBody extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text('全部内容',
+            Text('全部内容',
                 style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -841,8 +846,8 @@ class _TypeChip extends StatelessWidget {
               // 以前两颗胶囊都戴着描边（未选还带一条常态 Pal.line），一排小胶囊
               // 变成一排线框，鼠标扫过时描边和填充一起变，看着像廉价的高亮。
               color: active
-                  ? const Color(0x1FFFFFFF)
-                  : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
+                  ? Pal.veilPress
+                  : (hover ? Pal.line : Colors.transparent),
               borderRadius: BorderRadius.circular(Radii.pill),
             ),
             child: Text(
@@ -1032,7 +1037,7 @@ class _BrowseRow extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 1),
             padding: const EdgeInsets.symmetric(horizontal: 6),
             decoration: BoxDecoration(
-              color: hover ? const Color(0x08FFFFFF) : Colors.transparent,
+              color: hover ? Pal.veilSoft : Colors.transparent,
               borderRadius: BorderRadius.circular(Radii.control),
             ),
             child: Row(
@@ -1191,7 +1196,7 @@ class _ListBody extends StatelessWidget {
                 margin: const EdgeInsets.only(bottom: 2),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                 decoration: BoxDecoration(
-                  color: hover ? const Color(0x08FFFFFF) : Colors.transparent,
+                  color: hover ? Pal.veilSoft : Colors.transparent,
                   borderRadius: BorderRadius.circular(Radii.control),
                 ),
                 child: Row(
@@ -1270,12 +1275,12 @@ class _CollectionsRow extends StatelessWidget {
                             opacity: 0.62,
                             child: CoverMosaic(view: view, thumbs: lib.thumbs),
                           ),
-                        const DecoratedBox(
+                        DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: [Color(0x0D0B0D10), Color(0xF20B0D10)],
+                              colors: [Pal.mediaVeil, Pal.mediaScrimStrong],
                             ),
                           ),
                         ),
@@ -1297,7 +1302,7 @@ class _CollectionsRow extends StatelessWidget {
                                   ),
                                   const Spacer(),
                                   Text('${view.count}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w600,
                                           color: Pal.text)),
@@ -1396,10 +1401,10 @@ class _HomeTileState extends State<HomeTile> {
                       child: Container(
                         width: 30,
                         height: 30,
-                        decoration: const BoxDecoration(
-                            color: Color(0x99080A0D), shape: BoxShape.circle),
-                        child: const Icon(Icons.play_arrow_rounded,
-                            size: 18, color: Color(0xE6FFFFFF)),
+                        decoration: BoxDecoration(
+                            color: Pal.mediaScrimSoft, shape: BoxShape.circle),
+                        child: Icon(Icons.play_arrow_rounded,
+                            size: 18, color: Pal.inkHigh),
                       ),
                     ),
                   // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
@@ -1411,11 +1416,11 @@ class _HomeTileState extends State<HomeTile> {
                       bottom: 0,
                       child: Container(
                         padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
-                        decoration: const BoxDecoration(
+                        decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Color(0x00000000), Color(0xD9000000)],
+                            colors: [Colors.transparent, Pal.shadowHeavy],
                           ),
                         ),
                         child: Column(
@@ -1431,8 +1436,8 @@ class _HomeTileState extends State<HomeTile> {
                                 '${item.kind.label} · ${fmtDate(item.when)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 8.5, color: Color(0x99FFFFFF)),
+                                style: TextStyle(
+                                    fontSize: 8.5, color: Pal.ink),
                               ),
                           ],
                         ),
@@ -1457,10 +1462,10 @@ class _HomeTileState extends State<HomeTile> {
                           height: 18,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                              color: const Color(0xCC0A0C0F),
+                              color: Pal.mediaWellSoft,
                               borderRadius: BorderRadius.circular(Radii.chip)),
-                          child: const Icon(Icons.more_horiz_rounded,
-                              size: 14, color: Color(0xE6FFFFFF)),
+                          child: Icon(Icons.more_horiz_rounded,
+                              size: 14, color: Pal.inkHigh),
                         ),
                       ),
                     )
@@ -1474,11 +1479,11 @@ class _HomeTileState extends State<HomeTile> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 4, vertical: 1.5),
                         decoration: BoxDecoration(
-                            color: const Color(0xB30A0C0F),
+                            color: Pal.mediaScrim,
                             borderRadius: BorderRadius.circular(Radii.chip)),
                         child: Text(fmtDur(item.duration!),
-                            style: const TextStyle(
-                                fontSize: 8.5, color: Color(0xE6FFFFFF))),
+                            style: TextStyle(
+                                fontSize: 8.5, color: Pal.inkHigh)),
                       ),
                     ),
                 ],
@@ -1507,7 +1512,7 @@ class _StatusModule extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: const Color(0x08FFFFFF),
+        color: Pal.veilSoft,
         borderRadius: BorderRadius.circular(Radii.panel),
       ),
       child: Column(
@@ -1515,10 +1520,10 @@ class _StatusModule extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.monitor_heart_outlined,
+              Icon(Icons.monitor_heart_outlined,
                   size: 13, color: Pal.text3),
               const SizedBox(width: 7),
-              const Text('内容状态',
+              Text('内容状态',
                   style: TextStyle(fontSize: 12, color: Pal.text2)),
               const Spacer(),
               Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览',
@@ -1563,9 +1568,9 @@ class _EmptyHome extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const Icon(Icons.auto_awesome, size: 26, color: Pal.accent),
+          Icon(Icons.auto_awesome, size: 26, color: Pal.accent),
           const SizedBox(height: 10),
-          const Text('还没有可以编排的内容',
+          Text('还没有可以编排的内容',
               style: TextStyle(
                   fontSize: 15, color: Pal.text, fontWeight: FontWeight.w600)),
           const SizedBox(height: 14),
@@ -1602,7 +1607,7 @@ class _MiniButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(Radii.control),
         ),
         child: Text(label,
-            style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+            style: TextStyle(fontSize: 12, color: Pal.accent2)),
       ),
     );
   }

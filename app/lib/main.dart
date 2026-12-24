@@ -1,12 +1,14 @@
 import 'dart:async';
+import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart' show kBackMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'src/centers.dart';
+import 'src/design/palette.dart';
+import 'src/design/theme_controller.dart';
 import 'src/design/tokens.dart';
 import 'src/library.dart';
 import 'src/meta/edit.dart';
@@ -25,10 +27,12 @@ import 'src/plat/shot.dart';
 import 'src/plat/trace.dart';
 import 'src/plat/tray.dart';
 import 'src/ui/common.dart';
+import 'src/ui/file_panel.dart';
 import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
 import 'src/ui/batch_meta.dart';
 import 'src/ui/preview.dart';
+import 'src/ui/preview_3d.dart';
 import 'src/ui/resizable_pane.dart';
 import 'src/ui/scroll_memory.dart';
 import 'src/ui/task_panel.dart';
@@ -45,6 +49,13 @@ var _rootBuilds = 0;
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
+  // 主题必须在 runApp 之前落定：先读存档 + 系统明暗/高对比，首帧就是最终配色。
+  // 放到首帧之后再切，用户会看到一次「深色闪一下变浅色」。
+  final dispatcher = WidgetsBinding.instance.platformDispatcher;
+  themeController.load(
+    systemBrightness: dispatcher.platformBrightness,
+    systemHighContrast: dispatcher.accessibilityFeatures.highContrast,
+  );
   // 崩溃/内存取证先装：后面任何一步炸了都要留下线索。
   installCrashHandlers();
   installMemoryWatch();
@@ -263,10 +274,41 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
   /// 取证用的手动焦点（`focus=on|off`）。正常路径上这里是 null。
   FocusHandle? _manualFocus;
 
+  /// 取证用的字号放大（`textscale=2`）：只用于验收「200% 字号不破版」。
+  /// 默认 null = 跟随系统，不改变用户看到的东西。
+  double? _debugTextScale;
+
+  /// 主题控制器每次落值后重建整棵树。
+  ///
+  /// 不用换 key 的办法（那会重建 State，滚动位置和展开状态全丢）：这里 rebuild
+  /// 会让 MaterialApp → Shell → 各页逐层拿到新的 build 结果，State 原地保留。
+  void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncThemeFromSystem() {
+    final d = WidgetsBinding.instance.platformDispatcher;
+    themeController.syncSystem(
+      systemBrightness: d.platformBrightness,
+      systemHighContrast: d.accessibilityFeatures.highContrast,
+    );
+  }
+
+  /// 系统明暗（Win11 的「应用模式」）变了：跟随系统时立刻换。
+  @override
+  void didChangePlatformBrightness() => _syncThemeFromSystem();
+
+  /// 系统「高对比度」开关变了：跟随系统时优先用高对比档。
+  @override
+  void didChangeAccessibilityFeatures() => _syncThemeFromSystem();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    themeController.addListener(_onThemeChanged);
+    // 启动到首帧之间系统状态也可能改过，这里再对齐一次（不改变用户的选择）。
+    _syncThemeFromSystem();
     thumbs = ThumbEngine();
     lib = Library(thumbs);
     // 首屏缩略图在卡片布局之前就要排队解码：先用窗口尺寸给 grid 面估一个
@@ -282,6 +324,36 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       DebugCmd.on = (line) {
         if (line.startsWith('page=')) {
           lib.setPage(line.substring(5));
+        } else if (line.startsWith('theme=')) {
+          // 换主题：system / dark / light / dark-hc / light-hc。
+          // 截图工具靠这条一次跑完四套配色，不必点设置页。
+          final v = line.substring(6).trim();
+          for (final c in ThemeChoice.values) {
+            if (c.id == v) themeController.set(c);
+          }
+          traceLog('DBG theme=${themeController.choice.id} '
+              'palette=${themeController.palette.name}');
+        } else if (line.startsWith('textscale=')) {
+          // 字号验收：把全局 textScaler 钉到指定倍率（1 = 正常，2 = 200%）。
+          final v = double.tryParse(line.substring(10).trim());
+          setState(() => _debugTextScale = v == null || v <= 0 ? null : v);
+          traceLog('DBG textscale=${_debugTextScale ?? 1}');
+        } else if (line == 'demo=1') {
+          // 取图用：载入示例库并直接切到「示例库」这页。截图要对着同一批素材，
+          // 不受本机索引内容与修改时间排序影响。
+          unawaited(lib.loadDemo().then((_) {
+            // 注意是 sources 不是 folderSources：后者把示例库排除了。
+            for (final s in lib.sources) {
+              if (s.isDemo) {
+                final p = 'source:${s.id}';
+                lib.setPage(p);
+                // 取图脚本靠这行拿到示例库的页面 id，直接切过去。
+                traceLog('DBG demo page=$p');
+                break;
+              }
+            }
+          }));
+          traceLog('DBG demo requested');
         } else if (line.startsWith('focus=')) {
           // 手动起/停一个焦点：验证「焦点在时 visible/bulk 真的归零」。
           final v = line.substring(6).trim();
@@ -328,10 +400,33 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           Shell.debugOpenFirstVideo?.call();
         } else if (line.startsWith('openfirst=')) {
           Shell.debugOpenFirstKind?.call(line.substring(10).trim());
+        } else if (line.startsWith('opennamed=')) {
+          Shell.debugOpenNamed?.call(line.substring(10).trim());
         } else if (line == 'side=expand') {
           Shell.debugExpandSidebar?.call();
         } else if (line == 'side=collapse') {
           Shell.debugCollapseSidebar?.call();
+        } else if (line.startsWith('inspector=')) {
+          // 信息面板开关：开合是跨会话偏好，截一张带面板的图没法靠注入鼠标。
+          final v = line.substring(10).trim();
+          Shell.debugSetInspector?.call(v != 'closed');
+          traceLog('DBG inspector cmd=$v ready=${Shell.debugSetInspector != null}');
+        } else if (line.startsWith('inspectorw=')) {
+          // 信息面板宽度：取 264 / 560 两档的截图时用。
+          final w = double.tryParse(line.substring(11).trim());
+          if (w != null) Shell.debugSetInspectorWidth?.call(w);
+          traceLog('DBG inspectorw cmd=$w ready=${Shell.debugSetInspectorWidth != null}');
+        } else if (line.startsWith('railw=')) {
+          // 灯箱右栏宽度：取 220 / 268 两档的截图时用。
+          final w = double.tryParse(line.substring(6).trim());
+          if (w != null) PreviewOverlay.debugSetRailWidth?.call(w);
+          traceLog('DBG railw cmd=$w ready=${PreviewOverlay.debugSetRailWidth != null}');
+        } else if (line == 'info=panel') {
+          // 面板顶部「信息」那颗按钮：滚到元数据区并聚焦第一个可写字段。
+          // 按钮坐标会随窗口/DPI 漂移，这里调的是同一个处理函数。
+          final hook = FileInfoPanel.debugInfo;
+          hook?.call();
+          traceLog('DBG info ready=${hook != null}');
         } else if (line == 'close') {
           Shell.debugClosePreview?.call();
         } else if (line == 'back') {
@@ -405,6 +500,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           final v = line.substring(5).trim();
           traceLog('DBG ptab=$v ready=${PreviewOverlay.debugTab != null}');
           PreviewOverlay.debugTab?.call(v);
+        } else if (line.startsWith('p3d=')) {
+          // 3D 预览：拖动/缩放/复位都是鼠标动作，坐标同样会随 DPI 漂移。
+          // 这条通道直接改相机并让舞台出一帧，用来量帧时间与拍图。
+          ModelStage.debug?.call(line.substring(4).trim());
         } else if (line.startsWith('tedit=')) {
           // 表格视图的「双击进编辑」是鼠标事件，注入双击的坐标会随 DPI、
           // 侧栏宽度漂移（PostMessage 已经证明不可靠）。这条通道直接把
@@ -421,6 +520,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         } else if (line.startsWith('tcommit=')) {
           // 表格视图：把正在编辑的单元格改成这段文字并提交（= 打字 + 回车）。
           TableView.debugCommitEdit?.call(line.substring(8));
+        } else if (line.startsWith('tcell=')) {
+          // 表格视图：按 `行0,列0,行1,列1` 框选一个矩形。拖拽是鼠标手势，
+          // 坐标随窗口漂移；截图要证明的是「选区与批量栏长什么样」。
+          TableView.debugSelectCell?.call(line.substring(6).trim());
         } else if (line.startsWith('fold=')) {
           // 文件夹视图：按序号折叠 / 展开第 n 段（点标题是鼠标事件，同理）。
           FolderView.debugToggleIndex
@@ -512,6 +615,7 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    themeController.removeListener(_onThemeChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -558,6 +662,18 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       title: 'Mediary',
       debugShowCheckedModeBanner: false,
       theme: mediaryTheme(),
+      // 换主题要「立刻」：Material 默认给主题切换做 200ms 插值，而我们的
+      // Pal.* 是全局直读，自定义控件会瞬间换色、Material 控件却在中间态，
+      // 一帧里出现两套颜色。这里把插值关掉，整屏同一帧换完。
+      themeAnimationDuration: Duration.zero,
+      // 只给验收用的字号放大留一个入口（默认 null，正式使用不改变任何东西）。
+      builder: _debugTextScale == null
+          ? null
+          : (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                    textScaler: TextScaler.linear(_debugTextScale!)),
+                child: child!,
+              ),
       scrollBehavior: const AppScrollBehavior(),
       home: kTracePointer
           ? Listener(

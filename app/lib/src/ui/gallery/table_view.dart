@@ -1,179 +1,234 @@
-/// 表格视图：一行一个文件，一列一种信息，元数据可以直接在格子里改。
+﻿/// 表格视图：一行一个文件，一列一种信息，元数据可以直接在格子里改。
 ///
-/// 参照的是 Notion / Flowus / Wolai 那种「真表格」：有表框、有表头、列与列
-/// 之间有分隔线，每一格是独立的单元格。上一版是「一行文本排了几段」——缩略图
-/// 挤在名称格子里、没有列线、表头只是几个灰字，看着像列表而不是表格。
+/// 骨架照 Figma「Mediary · 文件表格」8:319（表头 40 / 分组条 30 / 行 44 /
+/// 外框 1px 圆角 12），**表内没有任何分隔线**：层次只靠四档底色
+/// （分组条 / 表头 / 选中行号与选中列头 / 表体），不靠格线。
 ///
-/// 这一版的结构：
-/// * **缩略图单独一列**（自己在表头里占一个格子），名称格里只有名字；
-/// * 表头 + 表体共用同一套列宽，格子之间画竖线，行与行画横线，外面一圈表框；
-/// * 表头可点：名称 / 类型 / 大小 / 修改时间 / 拍摄时间 按列排序，点第二次反向；
-/// * 双击可改的格子进编辑（回车写入、Esc 取消、点别处也算写入），写入仍只走
-///   [MetaEditController]（单文件锁、段级快照、索引回写）。
+/// 两条硬规则，是这一版重做的原因：
+/// * **列宽由列定义**：宽度写在 [_kCols] 里，表头、分组条、每一行读同一份，
+///   格子固定宽、内容超长省略。上一版让容器按内容自适应，同一列在不同行里
+///   能差出 40px（色彩空间列：表头 69 / 第 1 行 79 / 第 7 行 32），那就不是表格。
+/// * **分组条宽度 = 该组列宽合计**：不再手抄一个数字，省得改列宽时忘一处。
 ///
-/// 元数据（标题 / 关键词）不在索引里，读一次要起一个 exiftool 进程，所以只读
-/// 当前视口那几十行，串行排队、读完缓存；读失败显示「读不出」，与「没有值」
-/// 区分开。
+/// 两套选择语义并存、不混：
+/// * **勾选行**（行号格里的方框 / 表头的全选框）＝ 选中整个文件，进 [Library.selected]；
+/// * **框选**（拖拽）＝ 选中单元格，只活在这张表里，驱动批量修改栏。
 part of '../gallery.dart';
 
-/// 单元格之间的线。比 [Pal.line] 淡一档：一屏几十条竖线，用分组标题那条线
-/// 的强度会变成栅格纸。
-const Color _kCellLine = Color(0x14FFFFFF);
+// ─────────────────────────── 骨架尺寸（全部来自 8:319） ───────────────────────────
 
-const double _kTableRowH = 36;
-const double _kTableHeadH = 32;
-const double _kTableCheckW = 34;
-const double _kTableThumbW = 62;
-const double _kTableNameW = 240;
-const double _kTableKindW = 78;
-const double _kTableSizeW = 84;
-const double _kTableModW = 102;
+const double _kRowH = 44;
+const double _kHeadH = 40;
+const double _kGroupH = 30;
+/// 横向滚动位置那一行：滑块 6px + 上下各留一点。
+const double _kStripH = 36;
+/// 表格摘要那一行。
+const double _kFootH = 44;
+const double _kRowNoW = 36;
+const double _kNameW = 300;
 
-/// 一列元数据：列宽、表头文字、读哪个字段，全部写在声明里。
-///
-/// 表头与表体必须用同一份声明，不然每加一列就要在两处各改一次宽度，漏一处
-/// 就是表头和格子错列——这次一次铺开二十多列，手抄两遍一定会错。
-class _MetaColumn {
-  const _MetaColumn({
-    required this.width,
+// ─────────────────────────── 四档底色 ───────────────────────────
+//
+// 稿子里是 #111113 / #141417 / #18181B / #232328 四级。主题只有 surface1–4
+// 四档（#111111 / #181818 / #212121 / #272727），没有 1.5 那一档，所以按
+// **明度高低**一一落位：分组条比表体亮一档、表头再亮一档、选区覆盖到的行号
+// 与列头最亮。四档仍是四档，层次方向与稿子一致。
+// 【缺口】稿子分组条那一级（#141417，介于 surface1 与 surface2 之间）主题里
+// 没有对应标记，这里没有自造色值，落在 surface2 上。
+Color get _cBody => Pal.bg1;
+Color get _cGroupBar => Pal.bg2;
+Color get _cHead => Pal.bg3;
+Color get _cPick => Pal.bg4;
+/// 只读格的底：比表体更沉一档，读作「这是背景板，不是输入位」。
+Color get _cReadonly => Pal.bg;
+/// 表框：稿子 1px #2B2B30，落在标记 `lineStrong` 上。
+Color get _cFrame => Pal.lineStrong;
+
+// ─────────────────────────── 列定义（唯一真源） ───────────────────────────
+
+enum _ColKind { rowNo, name, meta }
+
+class _TCol {
+  const _TCol({
     required this.label,
-    required this.fields,
-    this.editable = false,
+    required this.width,
+    required this.group,
+    this.kind = _ColKind.meta,
+    this.fields = const <MetaField>[],
+    this.tint = false,
     this.sort,
-    this.info,
+    this.right = false,
   });
 
-  final double width;
   final String label;
+  final double width;
+  final String group;
+  final _ColKind kind;
 
-  /// 同一列在不同容器里指向不同字段：图片的标题是 XMP Title，音频是 ID3
-  /// Title，视频是 ItemList Title。按顺序取第一个这个格式支持的。
+  /// 这一列读哪个字段。同一列在不同容器里指向不同字段（标题：图片 XMP、
+  /// 音频 ID3、视频 ItemList），按顺序取第一个这个格式支持的。
   final List<MetaField> fields;
 
-  /// 这一列允许双击进编辑。字段本身只读（拍摄参数、视频字段）时仍然不可改。
-  final bool editable;
+  /// 只读底 + 表头弱字。表达的是「这一格永远不会有编辑态」——它与分组是
+  /// 两个独立的轴：「格式」落在媒体元数据组里，但它是解码器验出来的真实
+  /// 格式，只读。
+  final bool tint;
   final _SortCol? sort;
 
-  /// 表头里的 ℹ：说明这个值是从文件里哪个 tag 读的。null 表示不必解释。
-  final String? info;
+  /// 数值列右对齐（体积）。
+  final bool right;
+
+  bool get frozen => kind != _ColKind.meta;
 }
 
-/// 元数据列的顺序即界面顺序，跟 [metaSpecs] 的先后一致。
-const List<_MetaColumn> _kMetaColumns = [
-  _MetaColumn(
-    width: 134,
-    label: '拍摄时间',
-    fields: [MetaField.shotAt],
-    editable: true,
-    sort: _SortCol.shotAt,
-    info: '优先用文件里的 EXIF 拍摄时间，没有才退到索引里的时间。',
+const String _gFile = '文件';
+const String _gBasic = '基本信息';
+const String _gMedia = '媒体元数据';
+const String _gAttrs = '文件属性 · 只读';
+
+/// 列的顺序即界面顺序；宽度一处声明，表头 / 分组条 / 每一行都读它。
+const List<_TCol> _kCols = <_TCol>[
+  // 冻结在左边、不参与横滚的两列
+  _TCol(label: '', width: _kRowNoW, group: _gFile, kind: _ColKind.rowNo),
+  _TCol(
+    label: '文件名',
+    width: _kNameW,
+    group: _gFile,
+    kind: _ColKind.name,
+    sort: _SortCol.name,
   ),
-  _MetaColumn(
-    width: 200,
+
+  // 基本信息：能改的那几列
+  _TCol(
     label: '标题',
-    fields: [MetaField.title, MetaField.audioTitle, MetaField.videoTitle],
-    editable: true,
-    info: '图片读 XMP:Title，音频读 ID3/ItemList:Title，视频读 ItemList:Title。',
-  ),
-  _MetaColumn(
     width: 200,
-    label: '关键词',
-    fields: [MetaField.keywords],
-    editable: true,
-    info: 'XMP:Subject。写入时与文件里已有的关键词取并集，不覆盖。',
+    group: _gBasic,
+    fields: <MetaField>[MetaField.title, MetaField.audioTitle, MetaField.videoTitle],
   ),
-  _MetaColumn(width: 110, label: '相机厂商', fields: [MetaField.make]),
-  _MetaColumn(width: 110, label: '相机型号', fields: [MetaField.model]),
-  _MetaColumn(width: 120, label: '镜头', fields: [MetaField.lens]),
-  _MetaColumn(
-    width: 72,
-    label: 'ISO',
-    fields: [MetaField.iso],
-    info: 'EXIF:ISO，相机记录的感光度。',
+  _TCol(label: '标签', width: 120, group: _gBasic, fields: <MetaField>[MetaField.keywords]),
+  _TCol(
+    label: '备注',
+    width: 150,
+    group: _gBasic,
+    fields: <MetaField>[MetaField.caption, MetaField.audioComment],
   ),
-  _MetaColumn(
-    width: 78,
-    label: '光圈',
-    fields: [MetaField.aperture],
-    info: 'EXIF:FNumber，镜头的 F 值。',
+
+  // 媒体元数据：解码 / 索引读出来的事实，多数只读
+  _TCol(label: '分辨率', width: 108, group: _gMedia),
+  _TCol(label: '时长', width: 72, group: _gMedia),
+  _TCol(
+    label: '拍摄时间',
+    width: 140,
+    group: _gMedia,
+    fields: <MetaField>[MetaField.shotAt],
+    sort: _SortCol.shotAt,
   ),
-  _MetaColumn(
-    width: 88,
-    label: '快门',
-    fields: [MetaField.shutter],
-    info: 'EXIF:ExposureTime，曝光时间，形如 1/250。',
+  _TCol(label: '相机', width: 120, group: _gMedia, fields: <MetaField>[MetaField.model]),
+  _TCol(label: '镜头', width: 84, group: _gMedia, fields: <MetaField>[MetaField.lens]),
+  _TCol(label: 'ISO', width: 64, group: _gMedia, fields: <MetaField>[MetaField.iso]),
+  _TCol(label: '光圈', width: 72, group: _gMedia, fields: <MetaField>[MetaField.aperture]),
+  _TCol(label: '快门', width: 80, group: _gMedia, fields: <MetaField>[MetaField.shutter]),
+  _TCol(label: '焦距', width: 72, group: _gMedia, fields: <MetaField>[MetaField.focal]),
+  _TCol(label: '视频编码', width: 92, group: _gMedia, fields: <MetaField>[MetaField.videoCodec]),
+  _TCol(label: '采样率', width: 84, group: _gMedia),
+  _TCol(label: '声道', width: 72, group: _gMedia),
+  _TCol(label: '页数', width: 64, group: _gMedia),
+  // 格式 = 解码器验出来的真实格式（签名说了算，不看扩展名），只读。
+  _TCol(label: '格式', width: 72, group: _gMedia, tint: true),
+
+  // 文件属性：索引里的事实，只读
+  _TCol(
+    label: '大小',
+    width: 90,
+    group: _gAttrs,
+    tint: true,
+    sort: _SortCol.size,
+    right: true,
   ),
-  _MetaColumn(
-    width: 78,
-    label: '焦距',
-    fields: [MetaField.focal],
-    info: 'EXIF:FocalLength，单位毫米。',
-  ),
-  _MetaColumn(
-    width: 68,
-    label: '方向',
-    fields: [MetaField.orientation],
-    info: 'EXIF:Orientation，1=正常 6=顺时针90° 8=逆时针90°。',
-  ),
-  _MetaColumn(width: 96, label: '纬度', fields: [MetaField.gpsLat]),
-  _MetaColumn(width: 96, label: '经度', fields: [MetaField.gpsLon]),
-  _MetaColumn(width: 76, label: '海拔', fields: [MetaField.gpsAlt]),
-  _MetaColumn(width: 200, label: '说明', fields: [MetaField.caption]),
-  _MetaColumn(width: 110, label: '作者', fields: [MetaField.creator]),
-  _MetaColumn(width: 120, label: '版权', fields: [MetaField.copyright]),
-  _MetaColumn(
-    width: 68,
-    label: '评级',
-    fields: [MetaField.rating],
-    info: 'XMP:Rating，0–5 星，与 Eagle 同一口径。',
-  ),
-  _MetaColumn(width: 110, label: '艺人', fields: [MetaField.audioArtist]),
-  _MetaColumn(width: 120, label: '专辑', fields: [MetaField.audioAlbum]),
-  _MetaColumn(width: 100, label: '专辑艺人', fields: [MetaField.audioAlbumArtist]),
-  _MetaColumn(width: 70, label: '年份', fields: [MetaField.audioYear]),
-  _MetaColumn(width: 68, label: '曲目', fields: [MetaField.audioTrack]),
-  _MetaColumn(width: 88, label: '流派', fields: [MetaField.audioGenre]),
-  _MetaColumn(width: 160, label: '备注', fields: [MetaField.audioComment]),
-  _MetaColumn(
-    width: 134,
-    label: '创建时间',
-    fields: [MetaField.videoCreated],
-    info: 'QuickTime:CreateDate，视频容器自带的时间。',
-  ),
-  _MetaColumn(
-    width: 120,
-    label: '编码',
-    fields: [MetaField.videoCodec],
-    info: 'QuickTime:CompressorID，如 avc1（H.264）。',
-  ),
-  _MetaColumn(width: 78, label: '时长', fields: [MetaField.videoDuration]),
+  _TCol(label: '修改时间', width: 150, group: _gAttrs, tint: true, sort: _SortCol.when),
+  _TCol(label: '来源', width: 120, group: _gAttrs, tint: true),
 ];
 
-/// 冻结在左边、不参与横向滚动的三列：勾选 / 缩略图 / 名称。
-const double _kTableFixedW = _kTableCheckW + _kTableThumbW + _kTableNameW;
+/// 冻结列的合计宽度：行号 + 文件名。横滚只发生在它右边。
+const double _kFrozenW = _kRowNoW + _kNameW;
 
-/// 右边这些元数据列的总宽。横向滚动的内容宽度就是它。
-final double _kTableMetaW = _kTableKindW +
-    _kTableSizeW +
-    _kTableModW +
-    _kMetaColumns.fold<double>(0, (sum, c) => sum + c.width);
-
-/// 每列相对元数据区左缘的偏移（含前面的类型 / 大小 / 修改时间三列）。
-/// 只用来算「这一列在不在可视窗里」——31 列 × 30 行每帧全建，单帧 build 会到
-/// 150ms 以上（压测 S5 抓到的尖峰），所以横向滚出去的列只留占位宽度。
-final List<double> _kMetaOffsets = () {
+/// 每列左缘在全表坐标系里的偏移（第 0 列从 0 开始）。
+/// 表头、分组条、每一行、选区的边框与填充柄全按这一份算，绝不各算一份。
+final List<double> _kColX = () {
   final out = <double>[];
-  var x = _kTableKindW + _kTableSizeW + _kTableModW;
-  for (final c in _kMetaColumns) {
+  var x = 0.0;
+  for (final c in _kCols) {
     out.add(x);
     x += c.width;
   }
   return out;
 }();
 
-/// 可排序的列。标题 / 关键词不参与排序：它们要先读文件才知道值，按「还没读到」
-/// 排序会得到一堆空值堆在顶上的假顺序。
-enum _SortCol { name, kind, size, when, shotAt }
+/// 右侧滚动区的总宽（不含冻结列）。
+final double _kMetaW = _kColX.last + _kCols.last.width - _kFrozenW;
+
+/// 分组条上的一格：宽度 = 组内列宽合计。
+class _TGroup {
+  const _TGroup(this.name, this.width, {required this.frozen});
+  final String name;
+  final double width;
+  final bool frozen;
+  bool get lock => name == _gAttrs;
+}
+
+/// 连续同组的列拼成一格。列定义改了，分组条自己跟着变，不会有第二个真值。
+final List<_TGroup> _kGroups = () {
+  final out = <_TGroup>[];
+  for (final c in _kCols) {
+    if (out.isNotEmpty && out.last.name == c.group) {
+      final last = out.removeLast();
+      out.add(_TGroup(last.name, last.width + c.width, frozen: last.frozen));
+    } else {
+      out.add(_TGroup(c.group, c.width, frozen: c.frozen));
+    }
+  }
+  return out;
+}();
+
+final List<_TGroup> _kFrozenGroups = [for (final g in _kGroups) if (g.frozen) g];
+final List<_TGroup> _kMetaGroups = [for (final g in _kGroups) if (!g.frozen) g];
+
+/// 可排序的列。标题 / 标签 / 备注不参与排序：它们的值要读完文件才知道，
+/// 按「还没读到」排会得到一堆空值堆在顶上的假顺序。
+enum _SortCol { name, size, when, shotAt }
+
+/// `yyyy-MM-dd HH:mm`。与 `MetaEditController.displayValue` 同一口径（横线），
+/// 不在同一张表里混两种日期写法。
+String _ymdHm(DateTime d) =>
+    '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+
+/// 一个矩形选区。归一化：`r0<=r1`、`c0<=c1`。
+///
+/// `ar/ac` 是起点，也就是**活动单元格**：它用更强的高亮单独标出来，键盘删除
+/// 只作用于它——不然用户不知道删的是哪一格。
+class _CellSel {
+  _CellSel(this.ar, this.ac)
+      : r0 = ar,
+        r1 = ar,
+        c0 = ac,
+        c1 = ac;
+
+  final int ar;
+  final int ac;
+  int r0, r1, c0, c1;
+
+  void extendTo(int r, int c) {
+    r0 = math.min(ar, r);
+    r1 = math.max(ar, r);
+    c0 = math.min(ac, c);
+    c1 = math.max(ac, c);
+  }
+
+  bool has(int r, int c) => r >= r0 && r <= r1 && c >= c0 && c <= c1;
+  int get rows => r1 - r0 + 1;
+  int get cols => c1 - c0 + 1;
+  int get cells => rows * cols;
+}
 
 class TableView extends StatefulWidget {
   const TableView({
@@ -188,28 +243,23 @@ class TableView extends StatefulWidget {
   /// 取证通道：把可见行里第一个能改的单元格切到编辑态。
   ///
   /// 为什么需要它：双击进编辑是鼠标事件，测试环境里注入双击的坐标会随 DPI
-  /// 与侧栏宽度漂移（PostMessage 那条路已经证明不可靠），而截图要证明的
-  /// 恰恰是「格子里真的能改」。只在 trace 打开时由命令通道调用。
+  /// 与侧栏宽度漂移，而截图要证明的恰恰是「格子里真的能改」。
   static void Function(String fieldName)? debugBeginEdit;
 
   /// 取证通道：按列排序一次（等价于点一下表头）。
-  ///
-  /// 表头的位置随窗口宽度浮动（名称是弹性列），注入鼠标点击的坐标一换窗口
-  /// 就点偏；这条通道只在这条命令下调用 [_sortBy]，走的是同一条路径。
   static void Function(String col)? debugSort;
 
   /// 取证通道：把右侧元数据列横向滚到某个位移（负数 = 滚到最右）。
-  ///
-  /// 横向滚动条只有 10px 高、thumb 位置随窗口变，鼠标注入点不准；截图要证明
-  /// 的恰恰是「窄窗口下能一路横滚到最后一列」。
   static void Function(double px)? debugHScroll;
 
   /// 取证通道：把正在编辑的单元格改成这段文字并提交（等价于「打字 + 回车」）。
-  ///
-  /// 无人值守环境里没有能聚焦到 TextField 的键盘注入（应用是 NOACTIVATE 的），
-  /// 而验收要证明的正是「格子里的改动真的写进了文件」。这条命令只做那两步
-  /// 按键动作，后面走的是同一条 [_commitEdit] → 控制器 → exiftool。
   static void Function(String text)? debugCommitEdit;
+
+  /// 取证通道：按 `行0,列0,行1,列1` 框选一个矩形（列下标见 [_kCols]）。
+  ///
+  /// 拖拽是鼠标手势，坐标随窗口与 DPI 漂移；截图要证明的是「框选长什么样、
+  /// 批量栏生成了哪几个输入框」，所以给一条走同一条赋值路径的通道。
+  static void Function(String range)? debugSelectCell;
 
   final Library lib;
   final ThumbEngine thumbs;
@@ -235,13 +285,47 @@ class _TableViewState extends State<TableView> {
   /// 是否已经有一条泵在跑（见 [_pumpMeta] 里的说明）。
   bool _pumpRunning = false;
 
-  _TableEdit? _editing;
+  /// 右侧元数据列的横向滚动。表头是唯一挂在这个控制器上的滚动体，表体每一行
+  /// 按它的位移做同样的平移——表头与表体因此永远同步，不会「表头走了、格子没走」。
+  final ScrollController _h = ScrollController();
+
+  /// 表体的竖向位移。行是虚拟化的，选区边框要按它算屏幕坐标，所以单独记一份。
+  final ValueNotifier<double> _vOff = ValueNotifier<double>(0);
+
+  /// 当前悬停在哪一格：行号格换勾选框、格子底色与光标。
+  int? _hoverRow;
+  int? _hoverCol;
+
+  /// 框选状态。null = 没有选中任何单元格。
+  _CellSel? _sel;
+
+  /// 正在拖：填充柄跟着手走，不固定在右下角。
+  bool _dragging = false;
+  int _dragRow = 0;
+  int _dragCol = 0;
+
+  /// 双击判定（与列表视图同一个：第一下当单击，不等到 300ms 之后才响应）。
   final _DoubleTap _dbl = _DoubleTap();
 
-  /// 右侧元数据列的横向滚动。表头是唯一挂在这个控制器上的滚动体（一个
-  /// 控制器只能挂一个位置），表体每一行按它的位移做同样的平移——表头与
-  /// 表体因此永远同步，不会出现「表头走了、格子没走」的错列。
-  final ScrollController _h = ScrollController();
+  /// 单元格编辑态。
+  _TableEdit? _edit;
+
+  /// 键盘焦点：Delete 清空活动单元格、Esc 收起选区。
+  final FocusNode _focus = FocusNode(debugLabel: 'table');
+
+  /// 批量修改栏的输入框：列下标 → 控制器。选区变了就重建（见 [_syncBar]）。
+  final Map<int, TextEditingController> _barCtrl = <int, TextEditingController>{};
+
+  /// 用户手动改过的列：只有这几列会真正写盘，预填的「原值」不算改动。
+  final Set<int> _barDirty = <int>{};
+
+  /// 这一列在选中的几行里是不是「多个值」。
+  final Map<int, bool> _barMixed = <int, bool>{};
+
+  /// 输入解析失败的直出原因：列下标 → 人话。
+  final Map<int, String> _barError = <int, String>{};
+
+  bool _applying = false;
 
   _SortCol? _sortCol;
   bool _asc = true;
@@ -250,9 +334,12 @@ class _TableViewState extends State<TableView> {
   _SortCol? _sortedFor;
   bool? _sortedAsc;
 
-  /// 当前这一帧真正显示的行顺序。选中要按它算：排过序之后，按住 Shift
-  /// 框选的范围必须跟眼睛看到的顺序一致，不能按原始未排序的下标算。
+  /// 当前这一帧真正显示的行顺序。框选与勾选都按它算：排过序之后，眼睛看到的
+  /// 第 3 行就是第 3 行，不能按原始未排序的下标算。
   List<MediaItem> _visibleRows = const <MediaItem>[];
+
+  /// 表体可视区高度（底部摘要算「显示第几到第几项」用）。
+  double _bodyH = 0;
 
   @override
   void initState() {
@@ -261,14 +348,24 @@ class _TableViewState extends State<TableView> {
     TableView.debugSort = _debugSort;
     TableView.debugHScroll = _debugHScroll;
     TableView.debugCommitEdit = _debugCommitEdit;
+    TableView.debugSelectCell = _debugSelectCell;
     _h.addListener(_onHScroll);
     // 先把读取引擎叫起来：第一次读要付一次冷启动（约 450ms），别让它落在
     // 第一屏那几行上。
     unawaited(_ctl.warmUp());
   }
 
-  /// 横向滚动时表体要跟着横移，这一下只能靠重建：行里的平移量是 build 期
-  /// 读的。滚的是一次只重建可见的那二三十行，代价就是一次普通布局。
+  @override
+  void didUpdateWidget(covariant TableView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 数据换了一份（换筛选 / 换页面）：下标已经指向别的文件，选区必须作废，
+    // 否则「应用到 N 行」会写到用户根本没选的那几行上。
+    if (!identical(oldWidget.items, widget.items) && _sel != null) {
+      _dropCellSel();
+    }
+  }
+
+  /// 横向滚动时表体要跟着横移，这一下只能靠重建：行里的平移量是 build 期读的。
   void _onHScroll() {
     if (mounted) setState(() {});
   }
@@ -279,15 +376,21 @@ class _TableViewState extends State<TableView> {
     TableView.debugSort = null;
     TableView.debugHScroll = null;
     TableView.debugCommitEdit = null;
+    TableView.debugSelectCell = null;
     _h.dispose();
+    _vOff.dispose();
+    _focus.dispose();
     _metaTimer?.cancel();
     _queue.clear();
-    _editing?.controller.dispose();
-    _editing?.focus.dispose();
+    for (final c in _barCtrl.values) {
+      c.dispose();
+    }
+    _edit?.controller.dispose();
+    _edit?.focus.dispose();
     super.dispose();
   }
 
-  // ---------------- 排序 ----------------
+  // ───────────────────────────── 排序 ─────────────────────────────
 
   void _sortBy(_SortCol col) {
     setState(() {
@@ -299,6 +402,8 @@ class _TableViewState extends State<TableView> {
       }
       _sorted = null;
     });
+    // 行顺序变了，行下标对应的文件也变了：选区作废，不把框选平移到别的行上。
+    _dropCellSel();
   }
 
   /// 排过序的行。源 items 与排序状态任一变就重算一次，其余时间复用——
@@ -319,11 +424,6 @@ class _TableViewState extends State<TableView> {
     switch (col) {
       case _SortCol.name:
         list.sort(byName);
-      case _SortCol.kind:
-        list.sort((a, b) {
-          final c = a.kind.index.compareTo(b.kind.index);
-          return c != 0 ? dir * c : byName(a, b);
-        });
       case _SortCol.size:
         list.sort((a, b) {
           final c = a.size.compareTo(b.size);
@@ -354,10 +454,10 @@ class _TableViewState extends State<TableView> {
     return list;
   }
 
-  // ---------------- 元数据读取 ----------------
+  // ─────────────────────────── 元数据读取 ───────────────────────────
 
-  /// 把「这一行要读」排进队列。合并 260ms 内的重复请求：
-  /// 滚动时一帧会掠过十几行，不合并就是十几条 exiftool 一起被拉起来。
+  /// 把「这一行要读」排进队列。合并 220ms 内的重复请求：滚动时一帧会掠过
+  /// 十几行，不合并就是十几条 exiftool 一起被拉起来。
   void _wantMeta(MediaItem item) {
     final key = item.cacheKey;
     if (_meta.containsKey(key) || _reading.contains(key) || _queued.contains(key)) {
@@ -371,32 +471,22 @@ class _TableViewState extends State<TableView> {
     }
     _queued.add(key);
     _queue.add(item);
-    // 这一行什么时候出现在屏幕上：和 METAREAD 的完成时间相减，就是
-    // 「行出现 → 值填上」的真实耗时（取证用，MEDIARY_TRACE 关掉时零开销）。
     traceLog('METAQ ${item.name}');
-    // 快速滚动时一帧换一屏，队列会一直长。只留最近的那几十行：留在前头的
-    // 早就滚出视口了，读它们只是在白起 exiftool 进程。
+    // 快速滚动时一帧换一屏，队列会一直长。只留最近的那几十行。
     while (_queue.length > 30) {
       _queued.remove(_queue.removeAt(0).cacheKey);
     }
-    // 首次进来先快一拍（60ms）把第一屏送出去：这一屏空着等 260ms 再开始读，
-    // 用户看到的就是「读不出来」。之后的批次才用 220ms 合并快速滚动。
     _metaTimer ??= Timer(
         Duration(milliseconds: _meta.isEmpty ? 60 : 220), _pumpMeta);
   }
 
   Future<void> _pumpMeta() async {
     _metaTimer = null;
-    // 同一时刻只允许一条泵在跑。`_metaTimer` 只表示「定时器在不在」，
-    // 不表示「上一批回来了没有」：第一批还在 await 时新入队的行会再起一个
-    // 定时器，于是两条泵并发读同一条 exiftool 管道——那次 20.4 秒的
-    // 「整屏读不出」就是这么来的。真在跑就把收尾交给这一轮 while 的下一次循环。
+    // 同一时刻只允许一条泵在跑，否则两条泵会并发读同一条 exiftool 管道。
     if (_pumpRunning) return;
     _pumpRunning = true;
     try {
       while (_queue.isNotEmpty && mounted) {
-        // 一次读一整批：一屏 30 行逐行读 = 30 次 exiftool 起停，实测 4–8 秒；
-        // 合成一条命令后是「1 次启动 + 30 次解析」。
         final batch = <MediaItem>[];
         while (_queue.isNotEmpty && batch.length < 24) {
           final item = _queue.removeAt(0);
@@ -414,31 +504,29 @@ class _TableViewState extends State<TableView> {
         for (final item in batch) {
           _reading.remove(item.cacheKey);
         }
-        // fallback=1 表示这批不是常驻进程给的：常驻通道超时/坏掉，杀了重起
-        // 之后走了一次性进程。正常批一律是 0，grep 这个字段就能捞出异常批。
         traceLog('METAREAD n=${batch.length} '
             'ms=${DateTime.now().difference(t0).inMilliseconds} '
             'fallback=${_ctl.lastReadFellBack ? 1 : 0} '
             'names=${batch.map((e) => e.name).join(',')}');
         if (!mounted) return;
-        setState(() => _meta.addAll(got));
+        setState(() {
+          _meta.addAll(got);
+          // 读到值之后批量栏的「原值 / 多个值」才算得出来。
+          _syncBar(reset: false);
+        });
       }
     } finally {
       _pumpRunning = false;
     }
-    // 收尾时队列又长了（这一轮最后一个 await 期间入队的行）：再排一拍，
-    // 不然它们会一直挂在「读取中…」上等下一次滚动。
     if (mounted && _queue.isNotEmpty) {
       _metaTimer ??= Timer(const Duration(milliseconds: 60), _pumpMeta);
     }
   }
 
-  // ---------------- 字段与列 ----------------
+  // ─────────────────────────── 字段与取值 ───────────────────────────
 
   /// 这一列在这个格式上该读哪个字段：按声明顺序取第一个支持的。
-  /// 「标题」列因此对图片读 XMP、对音频读 ID3、对视频读 ItemList——
-  /// 界面上是同一种信息，读到/写到文件里必须是各自容器认可的那个 tag。
-  MetaFieldSpec? _specFor(_MetaColumn col, MetaFormat f) {
+  MetaFieldSpec? _specFor(_TCol col, MetaFormat f) {
     for (final field in col.fields) {
       final spec = specOf(field);
       if (spec.supports(f)) return spec;
@@ -446,35 +534,258 @@ class _TableViewState extends State<TableView> {
     return null;
   }
 
-  _MetaColumn _colOf(MetaField field) =>
-      _kMetaColumns.firstWhere((c) => c.fields.first == field);
-
-  MetaFieldSpec? _titleSpec(MetaFormat f) =>
-      _specFor(_colOf(MetaField.title), f);
-
-  MetaFieldSpec? _keywordsSpec(MetaFormat f) =>
-      _specFor(_colOf(MetaField.keywords), f);
-
-  MetaFieldSpec? _shotSpec(MetaFormat f) =>
-      _specFor(_colOf(MetaField.shotAt), f);
-
-  /// 单元格要显示的字。null = 还没读（显示「…」），'' = 读到但没有值。
-  String? _loadedText(MediaItem item, MetaFieldSpec spec) {
-    final key = item.cacheKey;
-    if (!_meta.containsKey(key)) return null;
-    final values = _meta[key];
-    if (values == null) return null;
-    final v = values[spec.field];
-    return v == null ? '' : MetaEditController.displayValue(spec, v);
+  /// 这一行的这一格能不能双击进编辑。返回 null 表示只读（冻结列、拍摄参数、
+  /// 格式、派生列）。
+  MetaFieldSpec? _editSpec(MediaItem item, _TCol col) {
+    if (col.frozen) return null;
+    final spec = _specFor(col, formatOfName(item.name));
+    if (spec == null || !spec.writable) return null;
+    return spec;
   }
 
-  // ---------------- 编辑 ----------------
+  /// 一个格子要显示的字。三态跟仓库口径一致：`…` 还没读到 / `读不出` 读失败 /
+  /// `—` 读到但没有值。
+  String _valueOf(MediaItem item, _TCol col) {
+    if (col.kind == _ColKind.rowNo) return '';
+    if (col.kind == _ColKind.name) return item.name;
+    final fact = _factOf(item, col.label);
+    if (fact != null) return fact;
+    // 元数据列：按格式取字段，再按「读没读到」分三态。
+    final spec = _specFor(col, formatOfName(item.name));
+    if (spec == null) return '—'; // 这个格式没有这个字段
+    if (spec.field == MetaField.shotAt && item.shotAt != null) {
+      return _ymdHm(item.shotAt!);
+    }
+    if (!_meta.containsKey(item.cacheKey)) return '…';
+    final values = _meta[item.cacheKey];
+    if (values == null) return '读不出';
+    final v = values[spec.field];
+    if (v == null) return '—';
+    final s = MetaEditController.displayValue(spec, v);
+    return s.isEmpty ? '—' : s;
+  }
 
-  void _beginEdit(MediaItem item, MetaFieldSpec spec, String initial) {
-    // 取证：真实双击进编辑时留一行，回归脚本据此断言「这一下真的切到编辑态」，
-    // 而不是只看截图变了没变（选中行也会让截图变）。
+  /// 不用读文件就能给的几列（索引 / 解码结果）。null = 这一列不在这，
+  /// 继续走元数据那条路。
+  String? _factOf(MediaItem item, String label) {
+    switch (label) {
+      case '分辨率':
+        final w = item.pixelWidth;
+        final h = item.pixelHeight;
+        if (w == null || h == null || w <= 0 || h <= 0) return '—';
+        return '$w × $h';
+      case '时长':
+        final d = item.duration ??
+            (item.audio?.durationMs == null ? null : item.audio!.durationMs! / 1000);
+        if (d == null || d <= 0) return '—';
+        return fmtDur(d);
+      case '采样率':
+        final r = item.audio?.sampleRate;
+        if (r == null || r <= 0) return '—';
+        return '${(r / 1000).round()} kHz';
+      case '声道':
+        final c = item.audio?.channels;
+        if (c == null || c <= 0) return '—';
+        return switch (c) {
+          1 => '单声道',
+          2 => '立体声',
+          _ => '$c 声道',
+        };
+      case '页数':
+        final p = item.pages;
+        return p == null || p <= 0 ? '—' : '$p';
+      case '格式':
+        // 签名说了算：`.png` 里装 GIF 时这里显示 GIF，跟文件名无关。
+        return item.formatExt.toUpperCase();
+      case '大小':
+        return humanSize(item.size);
+      case '修改时间':
+        return _ymdHm(item.modified);
+      case '来源':
+        final seg = item.dir.split('/').where((s) => s.isNotEmpty).toList();
+        return seg.isEmpty ? '—' : seg.last;
+    }
+    return null;
+  }
+
+  /// 格子文字的颜色：空值 / 读不出最弱，只读列次之，正常值最亮。
+  Color _toneOf(String text, _TCol col) {
+    if (text == '—' || text == '…' || text == '读不出') return Pal.text4;
+    return col.tint ? Pal.text3 : Pal.text;
+  }
+
+  // ─────────────────────────── 选区 ───────────────────────────
+
+  void _dropCellSel() {
+    if (_sel == null && _barCtrl.isEmpty) return;
+    setState(() {
+      _sel = null;
+      _dragging = false;
+      _clearBar();
+    });
+  }
+
+  void _clearBar() {
+    for (final c in _barCtrl.values) {
+      c.dispose();
+    }
+    _barCtrl.clear();
+    _barDirty.clear();
+    _barMixed.clear();
+    _barError.clear();
+  }
+
+  /// 选中的列下标（升序，去掉冻结列）。冻结列能选中、能被高亮，但没有输入框：
+  /// 它们是文件的身份，不是可批改的字段。
+  List<int> _selCols() {
+    final s = _sel;
+    if (s == null) return const <int>[];
+    return [
+      for (var c = s.c0; c <= s.c1; c++)
+        if (!_kCols[c].frozen) c,
+    ];
+  }
+
+  List<MediaItem> _selItems() {
+    final s = _sel;
+    if (s == null) return const <MediaItem>[];
+    final rows = _visibleRows;
+    if (rows.isEmpty) return const <MediaItem>[];
+    final last = math.min(s.r1, rows.length - 1);
+    if (s.r0 > last) return const <MediaItem>[];
+    return [for (var r = s.r0; r <= last; r++) rows[r]];
+  }
+
+  /// 按当前选区重建 / 刷新批量栏的输入框。
+  ///
+  /// [reset]=true 用于选区变化（列集合可能变了）；false 用于元数据刚读回来
+  /// （只把还没被用户改过的框换成算得出来的原值）。
+  void _syncBar({required bool reset}) {
+    final cols = _selCols().toSet();
+    if (reset) {
+      for (final k in _barCtrl.keys.toList()) {
+        if (cols.contains(k)) {
+          _barCtrl[k]!.text = '';
+        } else {
+          _barCtrl.remove(k)!.dispose();
+          _barDirty.remove(k);
+          _barError.remove(k);
+        }
+      }
+      _barMixed.removeWhere((k, _) => !cols.contains(k));
+    }
+    for (final c in cols) {
+      _barCtrl.putIfAbsent(c, TextEditingController.new);
+      final values = [for (final i in _selItems()) _valueOf(i, _kCols[c])];
+      final known = values.every((v) => v != '…' && v != '读不出' && v != '—');
+      final mixed = values.toSet().length > 1;
+      _barMixed[c] = mixed;
+      if (_barDirty.contains(c)) continue;
+      _barCtrl[c]!.text = (known && !mixed) ? values.first : '';
+    }
+  }
+
+  /// 选中的这一列在 [item] 上对应哪个可写字段（同一列在不同容器里可能不同名）。
+  MetaFieldSpec? _barSpec(_TCol col, MediaItem item) {
+    final spec = _specFor(col, formatOfName(item.name));
+    if (spec == null || !spec.writable) return null;
+    return spec;
+  }
+
+  void _pressAt(Offset p, List<MediaItem> rows, double hx) {
+    final r = _rowAt(p.dy, rows.length);
+    final c = _colAt(p.dx, hx);
+    if (r == null || c == null) return;
+    // 行号格中间的勾选框自己接手势（「勾选行 = 选中整个文件」），这里不要
+    // 把它当成「选中这一格」；框外那一圈仍可选中整格。
+    // 让开的范围必须与 [_TriCheck] 的命中区一样大（[_TriCheck.hit]）：只让开
+    // 方框本身的话，点它外圈会「勾上这一行 + 又选中这一格」，两个动作一起发生。
+    if (c == 0 && (p.dx - _kRowNoW / 2).abs() <= _TriCheck.hit / 2) return;
+    _focus.requestFocus();
+    if (_dbl.register('$r|$c')) {
+      _beginEdit(r, c, rows);
+      return;
+    }
+    setState(() {
+      _sel = _CellSel(r, c);
+      _dragging = true;
+      _dragRow = r;
+      _dragCol = c;
+    });
+    _syncBar(reset: true);
+  }
+
+  void _dragAt(Offset p, List<MediaItem> rows, double hx) {
+    if (!_dragging) return;
+    final s = _sel;
+    if (s == null) return;
+    final r = _rowAt(p.dy, rows.length);
+    final c = _colAt(p.dx, hx);
+    if (r == null || c == null) return;
+    if (r == _dragRow && c == _dragCol) return;
+    setState(() {
+      _dragRow = r;
+      _dragCol = c;
+      s.extendTo(r, c);
+    });
+    _syncBar(reset: true);
+  }
+
+  void _releaseAt() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+  }
+
+  /// 屏幕 y（表体局部坐标）落到第几行。
+  int? _rowAt(double y, int rowCount) {
+    if (rowCount == 0) return null;
+    final i = ((y + _vOff.value) / _kRowH).floor();
+    if (i < 0 || i >= rowCount) return null;
+    return i;
+  }
+
+  /// 屏幕 x 落到第几列。冻结列固定在左边，滚动区的列按横滚位移平移；
+  /// 两边都换算到「全表坐标」再查 [_kColX]。
+  int? _colAt(double x, double hx) {
+    if (x < 0) return null;
+    if (x < _kRowNoW) return 0;
+    if (x < _kFrozenW) return 1;
+    final abs = x + hx;
+    for (var i = 2; i < _kCols.length; i++) {
+      if (abs >= _kColX[i] && abs < _kColX[i] + _kCols[i].width) return i;
+    }
+    return null;
+  }
+
+  /// 第 i 列在当前横滚位移下的屏幕左缘（表体局部坐标）。
+  double _xOf(int i, double hx) => i < 2 ? _kColX[i] : _kColX[i] - hx;
+
+  // ─────────────────────────── 编辑 ───────────────────────────
+
+  bool _isEditing(MediaItem item, int col) {
+    final e = _edit;
+    return e != null && e.col == col && e.item.id == item.id;
+  }
+
+  void _beginEdit(int row, int col, List<MediaItem> rows) {
+    final item = rows[row];
+    final c = _kCols[col];
+    if (c.frozen) {
+      // 行号与文件名是文件的身份，不可编辑；双击在这里就是「打开这个文件」。
+      widget.onOpen(item);
+      return;
+    }
+    final spec = _editSpec(item, c);
+    if (spec == null) return; // 只读格：双击不进编辑态（格式、拍摄参数、派生列）
+    final blocked = _ctl.blockReason(item);
+    if (blocked != null) {
+      // 写不进去是做不到、不是点错了：原因直出，不藏进 i 标。
+      widget.lib.toast(blocked);
+      return;
+    }
+    final initial = _editText(item, spec);
     traceLog('DBG tedit item=${item.name} field=${spec.field.name}');
-    final old = _editing;
+    final old = _edit;
     if (old != null) {
       old.controller.dispose();
       old.focus.dispose();
@@ -482,20 +793,38 @@ class _TableViewState extends State<TableView> {
     final ctrl = TextEditingController(text: initial)
       ..selection = TextSelection(baseOffset: 0, extentOffset: initial.length);
     setState(() {
-      _editing = _TableEdit(item: item, spec: spec, controller: ctrl, focus: FocusNode());
+      _edit = _TableEdit(
+        col: col,
+        item: item,
+        spec: spec,
+        controller: ctrl,
+        focus: FocusNode(debugLabel: 'table-cell'),
+      );
     });
   }
 
+  String _editText(MediaItem item, MetaFieldSpec spec) {
+    if (spec.field == MetaField.shotAt) {
+      final v = item.shotAt;
+      return v == null
+          ? ''
+          : MetaEditController.displayValue(specOf(MetaField.shotAt), v);
+    }
+    final values = _meta[item.cacheKey];
+    final v = values?[spec.field];
+    return v == null ? '' : MetaEditController.displayValue(spec, v);
+  }
+
   void _cancelEdit() {
-    final e = _editing;
+    final e = _edit;
     if (e == null) return;
-    setState(() => _editing = null);
+    setState(() => _edit = null);
     e.controller.dispose();
     e.focus.dispose();
   }
 
   Future<void> _commitEdit() async {
-    final e = _editing;
+    final e = _edit;
     if (e == null || e.saving) return;
     final raw = e.controller.text;
     final value = MetaEditController.parseValue(e.spec, raw);
@@ -519,6 +848,37 @@ class _TableViewState extends State<TableView> {
     widget.lib.toast(r.note ?? '已写入「${e.spec.label}」');
     // 写完再读一遍：写进去的值就是文件里的真值，界面不该靠猜。
     if (e.spec.field != MetaField.shotAt) _wantMeta(e.item);
+    if (_sel != null) _syncBar(reset: true);
+  }
+
+  /// 键盘删除只作用于活动单元格——这与「活动格比选区更亮」是同一件事的两半：
+  /// 用户看得见是哪一格，才敢按删除。
+  Future<void> _clearActiveCell() async {
+    final s = _sel;
+    if (s == null) return;
+    final rows = _visibleRows;
+    if (rows.isEmpty || s.ar >= rows.length) return;
+    final item = rows[s.ar];
+    final col = _kCols[s.ac];
+    final spec = _editSpec(item, col);
+    if (spec == null) return; // 只读格：删不掉，也不必弹一句解释
+    final blocked = _ctl.blockReason(item);
+    if (blocked != null) {
+      widget.lib.toast(blocked);
+      return;
+    }
+    final r = await _ctl.apply(item, {spec.field: null});
+    if (!mounted) return;
+    if (!r.ok) {
+      widget.lib.toast(r.error ?? '写入失败');
+      return;
+    }
+    _meta.remove(item.cacheKey);
+    widget.lib.refreshSelection();
+    widget.lib.notifyItemsChanged();
+    widget.lib.toast(r.note ?? '已清空「${col.label}」');
+    _wantMeta(item);
+    if (_sel != null) _syncBar(reset: true);
   }
 
   String _hintFor(MetaFieldSpec spec) => switch (spec.type) {
@@ -530,23 +890,114 @@ class _TableViewState extends State<TableView> {
         MetaFieldType.text => '这一项里有写不进去的字符',
       };
 
-  void _tapCell(MediaItem item, MetaFieldSpec spec, String initial) {
-    final dbl = _dbl.register('${item.id}|${spec.field.name}');
-    // 取证：双击的两下是否都到过格子。只看到一下说明第二次点击被平台吞了，
-    // 那是输入层的事，不是双击判定的问题。
-    traceLog('DBG ttap dbl=${dbl ? 1 : 0} field=${spec.field.name}');
-    widget.lib.select(item,
-        list: _visibleRows,
-        toggle: HardwareKeyboard.instance.isControlPressed);
-    if (!dbl) return;
-    // 双击才进编辑。单击永远是「选中」，跟列表视图一个手感。
-    _beginEdit(item, spec, initial);
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.delete ||
+        event.logicalKey == LogicalKeyboardKey.backspace) {
+      unawaited(_clearActiveCell());
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _dropCellSel();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
+
+  // ─────────────────────────── 批量写入 ───────────────────────────
+
+  /// 「应用到 N 行」：把用户真改过的那几列写进选中的行。
+  ///
+  /// 写盘只走 [MetaEditController.apply]（经 [runMetaBatch] 的父子任务包装），
+  /// 页面不自己起 exiftool、不自己动文件。
+  Future<void> _applyBar() async {
+    if (_applying) return;
+    _barError.clear();
+    final dirty = _barDirty.toList()..sort();
+    if (dirty.isEmpty) return;
+    final items = _selItems();
+    if (items.isEmpty) return;
+
+    // 字段 → 这一批行。同一列在不同容器里对应的 tag 不同（标题：JPG 是
+    // XMP:Title、MP3 是 ID3:Title），必须分成两条写命令，不能混成一条。
+    final jobs = <MetaField, ({String label, Object? value, List<MediaItem> items})>{};
+    final skipped = <MetaSkip>[];
+    for (final c in dirty) {
+      final col = _kCols[c];
+      final raw = _barCtrl[c]?.text ?? '';
+      final groups = <MetaField, List<MediaItem>>{};
+      MetaFieldSpec? any;
+      for (final item in items) {
+        final spec = _barSpec(col, item);
+        if (spec == null) {
+          skipped.add(MetaSkip(
+            id: item.id,
+            name: item.name,
+            reason: '「${col.label}」这个格式没有可写的字段',
+          ));
+          continue;
+        }
+        any ??= spec;
+        groups.putIfAbsent(spec.field, () => <MediaItem>[]).add(item);
+      }
+      if (any == null) {
+        _barError[c] = '「${col.label}」在选中的这些文件上写不进去';
+        continue;
+      }
+      final value = MetaEditController.parseValue(any, raw);
+      if (raw.trim().isNotEmpty && value == null) {
+        _barError[c] = _hintFor(any);
+        continue;
+      }
+      for (final g in groups.entries) {
+        jobs[g.key] = (label: col.label, value: value, items: g.value);
+      }
+    }
+    if (_barError.isNotEmpty) {
+      setState(() {});
+      return;
+    }
+    if (jobs.isEmpty) return;
+
+    setState(() => _applying = true);
+    var ok = 0;
+    var failed = 0;
+    for (final job in jobs.entries) {
+      final out = await runMetaBatch(
+        label: '写入：${job.value.label}',
+        items: job.value.items,
+        changes: {job.key: job.value.value},
+        skipped: skipped,
+        controller: _ctl,
+      );
+      ok += out.ok;
+      failed += out.failed;
+    }
+    if (!mounted) return;
+    for (final i in items) {
+      _meta.remove(i.cacheKey);
+      _wantMeta(i);
+    }
+    setState(() {
+      _applying = false;
+      _barDirty.clear();
+      _syncBar(reset: true);
+    });
+    widget.lib.refreshSelection();
+    widget.lib.notifyItemsChanged();
+    if (failed > 0) {
+      // 失败属 R25 的例外：原因要直出，动作是去任务面板看逐项明细。
+      widget.lib.toast('写入 $ok 项 · 失败 $failed 项（逐项原因见任务面板）');
+    } else {
+      widget.lib.toast('已写入 $ok 项');
+    }
+  }
+
+  // ─────────────────────────── 取证通道 ───────────────────────────
 
   void _debugSort(String col) {
     final target = switch (col) {
       'name' => _SortCol.name,
-      'kind' => _SortCol.kind,
       'size' => _SortCol.size,
       'when' => _SortCol.when,
       'shotAt' => _SortCol.shotAt,
@@ -556,70 +1007,106 @@ class _TableViewState extends State<TableView> {
     _sortBy(target);
   }
 
-  /// 取证入口：把右侧元数据列滚到指定位移，负数 = 最右。
   void _debugHScroll(double px) {
     if (!_h.hasClients) return;
     final max = _h.position.maxScrollExtent;
     _h.jumpTo(px < 0 ? max : px.clamp(0.0, max));
     traceLog('DBG thscroll px=${_h.offset.round()} max=${max.round()} '
-        'metaW=${_kTableMetaW.round()}');
+        'metaW=${_kMetaW.round()}');
   }
 
-  /// 取证入口：改写正在编辑的单元格并提交。
   void _debugCommitEdit(String text) {
-    final e = _editing;
+    final e = _edit;
     if (e == null) {
       traceLog('DBG tcommit skipped: not editing');
       return;
     }
     e.controller.text = text;
+    _barDirty.add(e.col);
     traceLog('DBG tcommit field=${e.spec.field.name} text=$text');
     unawaited(_commitEdit());
   }
 
-  /// 取证入口：把可见行里第一个「这个字段能改」的单元格切到编辑态。
-  ///
-  /// `auto` 依次试 拍摄时间 → 标题 → 关键词：截图要证明的是「格子里能改」，
-  /// 不挑字段；挑一个真能改的就行。
+  void _debugSelectCell(String range) {
+    final parts = range.split(',').map((s) => int.tryParse(s.trim())).toList();
+    if (parts.length != 4 || parts.any((p) => p == null)) return;
+    final rows = _visibleRows.isEmpty ? widget.items : _visibleRows;
+    if (rows.isEmpty) return;
+    setState(() {
+      _sel = _CellSel(
+        parts[0]!.clamp(0, rows.length - 1),
+        parts[1]!.clamp(0, _kCols.length - 1),
+      )..extendTo(
+          parts[2]!.clamp(0, rows.length - 1),
+          parts[3]!.clamp(0, _kCols.length - 1),
+        );
+      _dragging = false;
+    });
+    _syncBar(reset: true);
+    traceLog('DBG tcell r${_sel!.r0}-${_sel!.r1} c${_sel!.c0}-${_sel!.c1}');
+  }
+
   void _debugBeginEdit(String fieldName) {
     final src = _visibleRows.isEmpty ? widget.items : _visibleRows;
     final limit = src.length < 12 ? src.length : 12;
-    final fields =
-        fieldName == 'auto' ? const ['shotAt', 'title', 'keywords'] : <String>[fieldName];
-    MediaItem? pickItem;
-    MetaFieldSpec? pickSpec;
+    final want = switch (fieldName) {
+      'auto' => const <MetaField>[MetaField.shotAt, MetaField.title, MetaField.keywords],
+      'shotAt' => const <MetaField>[MetaField.shotAt],
+      'title' => const <MetaField>[MetaField.title],
+      'keywords' => const <MetaField>[MetaField.keywords],
+      _ => const <MetaField>[],
+    };
+    if (want.isEmpty) return;
+    // 先记下第一个能改的格子，遇到带内容的就立刻用它：有值的格子比空格子更
+    // 能证明「真的进了编辑态」。全都没有值时仍用第一个——以前会退到最后一行
+    // （第 12 行），那一行在视口外，截图上根本看不到编辑框。
+    (int, int)? first;
     for (var i = 0; i < limit; i++) {
       final item = src[i];
-      final fmt = formatOfName(item.name);
-      for (final f in fields) {
-        final spec = switch (f) {
-          'shotAt' => _shotSpec(fmt),
-          'title' => _titleSpec(fmt),
-          'keywords' => _keywordsSpec(fmt),
-          _ => null,
-        };
-        if (spec == null || !spec.writable) continue;
-        final initial = f == 'shotAt'
-            ? (item.shotAt == null
-                ? ''
-                : MetaEditController.displayValue(spec, item.shotAt))
-            : (_loadedText(item, spec) ?? '');
-        // 截图要证明「格子里真的能改」，有值的格子比空格子更有说服力：
-        // 先记下第一个能改的，遇到带内容的就立刻用它。
-        pickItem ??= item;
-        pickSpec ??= spec;
-        if (initial.isNotEmpty) {
-          _beginEdit(item, spec, initial);
-          return;
-        }
+      for (var c = 0; c < _kCols.length; c++) {
+        final col = _kCols[c];
+        if (!want.any(col.fields.contains)) continue;
+        final spec = _editSpec(item, col);
+        if (spec == null) continue;
+        if (_specFor(col, formatOfName(item.name)) == null) continue;
+        first ??= (i, c);
+        if (_editText(item, spec).isEmpty) continue;
+        setState(() => _sel = _CellSel(i, c));
+        _syncBar(reset: true);
+        _beginEdit(i, c, src);
+        return;
       }
     }
-    if (pickItem != null && pickSpec != null) {
-      _beginEdit(pickItem, pickSpec, '');
-    }
+    final pick = first;
+    if (pick == null) return;
+    setState(() => _sel = _CellSel(pick.$1, pick.$2));
+    _syncBar(reset: true);
+    _beginEdit(pick.$1, pick.$2, src);
   }
 
-  // ---------------- 渲染 ----------------
+  // ─────────────────────────── 渲染 ───────────────────────────
+
+  /// 表头全选框的三态。行数多时每次 build 都要数一遍已选，但 Set 查表是
+  /// 常数时间，2500 条约 50µs，够便宜。
+  _Tri _allState(List<MediaItem> rows) {
+    if (rows.isEmpty) return _Tri.off;
+    var n = 0;
+    for (final r in rows) {
+      if (widget.lib.selected.contains(r.id)) n++;
+    }
+    if (n == 0) return _Tri.off;
+    return n == rows.length ? _Tri.on : _Tri.mixed;
+  }
+
+  void _toggleAll(List<MediaItem> rows) {
+    if (rows.isEmpty) return;
+    if (_allState(rows) == _Tri.on) {
+      widget.lib.clearSelection();
+    } else {
+      widget.lib.selectAll(rows);
+    }
+    setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -628,66 +1115,29 @@ class _TableViewState extends State<TableView> {
       builder: (context, _, __) {
         final rows = _rows;
         _visibleRows = rows;
+        // 行数变少了（筛掉一批）：越界的选区作废，别把「应用到 N 行」写偏。
+        // 输入框要等这一帧画完再收：build 里 dispose 掉还挂在树上的控制器，
+        // 下一帧就会被「用到已经销毁的对象」炸掉。
+        final s = _sel;
+        if (s != null && (rows.isEmpty || s.r1 >= rows.length)) {
+          _sel = null;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _sel == null) _clearBar();
+          });
+        }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _hint(),
+            if (_sel != null && _selCols().isNotEmpty) _batchBar(),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(
-                    Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x4l),
+                    Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.xl),
                 child: LayoutBuilder(
                   builder: (context, lc) {
-                    // 左边三列冻结，右边这些元数据列在剩下的宽度里横滚。
-                    final metaViewport =
-                        (lc.maxWidth - _kTableFixedW).clamp(0.0, double.infinity);
-                    final hx = _hOffset(metaViewport);
-                    return Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(Radii.control),
-                        border: Border.all(color: _kCellLine),
-                      ),
-                      child: Stack(
-                        children: [
-                          Column(
-                            children: [
-                              _header(metaViewport),
-                              Expanded(
-                                child: ListView.builder(
-                                  controller: widget.controller,
-                                  itemExtent: _kTableRowH,
-                                  // 底部让出一点：横向滚动条压在最底，别盖住
-                                  // 最后一行。
-                                  padding: const EdgeInsets.only(bottom: 14),
-                                  itemCount: rows.length,
-                                  itemBuilder: (context, index) {
-                                    final item = rows[index];
-                                    final selected =
-                                        widget.lib.selected.contains(item.id);
-                                    return HoverBuilder(
-                                      builder: (context, hover) => _row(item,
-                                          selected, hover, metaViewport, hx),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                          // 横向滚动条：只在元数据列真的溢出时才画（组件自己
-                          // 按 maxScrollExtent 判），右边留出竖向滚动条的净空。
-                          Positioned(
-                            left: _kTableFixedW,
-                            right: 16,
-                            bottom: 2,
-                            height: 10,
-                            child: SlimScrollbar(
-                              controller: _h,
-                              axis: Axis.horizontal,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
+                    final viewport =
+                        (lc.maxWidth - _kFrozenW).clamp(0.0, double.infinity);
+                    return _frame(rows, viewport, _hOffset(viewport));
                   },
                 ),
               ),
@@ -698,422 +1148,441 @@ class _TableViewState extends State<TableView> {
     );
   }
 
-  Widget _hint() {
-    return const Padding(
-      padding: EdgeInsets.fromLTRB(
-          Insets.xl, Insets.xs, Insets.xl + ScrollGutter.visual, Insets.sm),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          InfoDot(
-              text:
-                  '点表头排序；双击「拍摄时间 / 标题 / 关键词」就地改，回车写入、Esc 取消。'
-                  '右边还有很多列，底部横条往右拖，或把鼠标停在表头 ℹ 上看这个值是从哪读的。'),
-        ],
-      ),
-    );
-  }
-
-  Widget _header(double metaViewport) {
-    return Container(
-      height: _kTableHeadH,
-      decoration: const BoxDecoration(
-        color: Pal.bg1,
-        // 表框是圆角，表头是第一个贴边的面：不给自己加圆角的话，表头的
-        // 直角会盖在表框的圆角上，左上角看起来像「缺了一小块」。
-        borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.control)),
-        border: Border(bottom: BorderSide(color: _kCellLine)),
-      ),
-      child: Row(
-        children: [
-          _headCell(width: _kTableCheckW, child: const SizedBox.shrink()),
-          _headCell(
-            width: _kTableThumbW,
-            alignment: Alignment.center,
-            child: Text('缩略图',
-                maxLines: 1, style: _headStyle(Pal.text4)),
-          ),
-          _headCell(
-            width: _kTableNameW,
-            label: '名称',
-            col: _SortCol.name,
-          ),
-          // 表头这一半就是真正的滚动体：横向滚动由它驱动（滚动条也只认它），
-          // 表体那半边按同一个位移平移，两边因此不会错列。
-          SizedBox(
-            width: metaViewport,
-            child: SingleChildScrollView(
-              controller: _h,
-              scrollDirection: Axis.horizontal,
-              // 只让滚动条和代码驱动它：鼠标在表头上横向拖动既不像
-              // 文件管理器，也会跟点表头排序抢手势。
-              physics: const NeverScrollableScrollPhysics(),
-              child: SizedBox(
-                width: _kTableMetaW,
-                child: Row(
-                  children: [
-                    _headCell(
-                      width: _kTableKindW,
-                      label: '类型',
-                      col: _SortCol.kind,
-                    ),
-                    _headCell(
-                      width: _kTableSizeW,
-                      label: '大小',
-                      col: _SortCol.size,
-                    ),
-                    _headCell(
-                      width: _kTableModW,
-                      label: '修改时间',
-                      col: _SortCol.when,
-                    ),
-                    for (var i = 0; i < _kMetaColumns.length; i++)
-                      _headCell(
-                        width: _kMetaColumns[i].width,
-                        label: _kMetaColumns[i].label,
-                        col: _kMetaColumns[i].sort,
-                        editable: _kMetaColumns[i].editable,
-                        info: _kMetaColumns[i].info,
-                        last: i == _kMetaColumns.length - 1,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 横向滚动的当前位移。列没溢出时固定为 0（滚动体自己会隐藏）。
-  double _hOffset(double metaViewport) {
+  /// 横向滚动的当前位移。列没溢出时固定为 0。
+  double _hOffset(double viewport) {
     if (!_h.hasClients) return 0;
-    final maxHx = (_kTableMetaW - metaViewport).clamp(0.0, double.infinity);
+    final maxHx = (_kMetaW - viewport).clamp(0.0, double.infinity);
     return _h.offset.clamp(0.0, maxHx);
   }
 
-  TextStyle _headStyle(Color color) => Tx.faint.copyWith(
-        fontSize: 10.5,
-        letterSpacing: 0.4,
-        color: color,
-        fontWeight: FontWeight.w500,
-      );
-
-  Widget _headCell({
-    String? label,
-    double? width,
-    _SortCol? col,
-    Widget? child,
-    bool editable = false,
-    bool last = false,
-    String? info,
-    Alignment alignment = Alignment.centerLeft,
-  }) {
-    final active = col != null && _sortCol == col;
-    final widgetChild = child ??
-        Row(
-          children: [
-            Flexible(
-              child: Text(
-                label!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _headStyle(
-                    editable || active ? Pal.accent2 : Pal.text4),
-              ),
-            ),
-            if (col != null) ...[
-              const SizedBox(width: 2),
-              Icon(
-                active
-                    ? (_asc
-                        ? Icons.arrow_upward_rounded
-                        : Icons.arrow_downward_rounded)
-                    : Icons.unfold_more_rounded,
-                size: 10,
-                color: active ? Pal.accent : Pal.text4,
-              ),
-            ],
-            // ℹ 只占 14px、在标签右侧，不挤字段内容：点开是一句「这个值从哪读的」。
-            if (info != null) InfoDot(text: info),
-          ],
-        );
-
-    final content = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      alignment: alignment,
-      decoration: BoxDecoration(
-        border: last
-            ? null
-            : const Border(right: BorderSide(color: _kCellLine)),
-      ),
-      child: widgetChild,
-    );
-    // 注意：Expanded 必须是 Row 的直接子节点，不能先包一层 MouseRegion
-    // 再塞回 Row（「Expanded must be placed inside a Flex」）。所以交互层
-    // 只能套在格子内容上，尺寸层留在最外面。
-    Widget interactive = content;
-    if (col != null) {
-      interactive = MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _sortBy(col),
-          child: content,
-        ),
-      );
-    }
-    return SizedBox(width: width, child: interactive);
-  }
-
-  Widget _row(MediaItem item, bool selected, bool hover, double metaViewport,
-      double hx) {
-    final fmt = formatOfName(item.name);
-    // 每一行只在这里请求一次读取：以前是每个元数据格各叫一次 `_wantMeta`，
-    // 28 列就是 28 次同样的查表；挪到行级既少做无用功，也保证「横向滚到
-    // 右边」的时候这一行早就读过，不会卡在「读取中…」。
-    _wantMeta(item);
-    // 只在可视窗（左右各留 120px 预建）里建格的文字：横向滚出去的列只留
-    // 占位宽度，否则 31 列 × 30 行每帧 900 多个 Text，切页单帧 build 150ms+。
-    final visL = hx - 120;
-    final visR = hx + metaViewport + 120;
-    final bg = selected
-        ? Pal.accentSoft
-        : (hover ? const Color(0x0AFFFFFF) : Colors.transparent);
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        final dbl = _dbl.register(item.id);
-        widget.lib.select(item,
-            list: _visibleRows,
-            toggle: HardwareKeyboard.instance.isControlPressed);
-        if (dbl) widget.onOpen(item);
-      },
+  /// 表的骨架：外框 → 分组条 / 表头 / 表体 / 横滚条 / 摘要。
+  Widget _frame(List<MediaItem> rows, double viewport, double hx) {
+    return Focus(
+      focusNode: _focus,
+      onKeyEvent: _onKey,
       child: Container(
         decoration: BoxDecoration(
-          color: bg,
-          border: const Border(bottom: BorderSide(color: _kCellLine)),
+          color: _cBody,
+          borderRadius: BorderRadius.circular(Radii.panel),
+          border: Border.all(color: _cFrame),
         ),
-        child: Row(
-          children: [
-            _cell(
-              width: _kTableCheckW,
-              alignment: Alignment.center,
-              // 不留左右内边距：34 宽的格子两边各让 10 之后只剩 14，16px 的方框
-              // 会被压成竖长方形。勾选框要的正方形是硬要求。
-              padding: EdgeInsets.zero,
-              // 整格都能点：勾选的命中区是这 34×36 的格子，不是正中那个 16px
-              // 的方框。给格子自己接手势、勾选框不再吞（`_RowCheck` 的 onTap
-              // 传空），否则用户瞄着「那一列」点，落在框外一圈就毫无反应。
-              onTap: () {
-                traceLog('DBG tcheck id=${item.id} sel=${widget.lib.selected.length}');
-                widget.lib.select(item, list: _visibleRows, toggle: true);
-              },
-              child: _RowCheck(
-                selected: selected,
-                hot: hover || selected,
-              ),
-            ),
-            _cell(
-              width: _kTableThumbW,
-              alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              // 缩略图先垫一块浅一档的托板再裁画面：深色的图（比如一张深色
-              // 截图）直接贴在深色行底上，会读成「这一列是空的」。托板让
-              // 「一张图的边界」永远看得见，哪怕图本身几乎全黑。
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: Pal.bg2,
-                  borderRadius: BorderRadius.circular(Radii.chip),
-                  border: Border.all(color: _kCellLine),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(Radii.panel),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _groupBar(hx),
+              _header(rows, viewport),
+              Expanded(child: _body(rows, viewport, hx)),
+              _scrollStrip(),
+              _footStrip(rows),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 分组条：宽度 = 组内列宽合计，跟着横滚一起平移。
+  Widget _groupBar(double hx) {
+    Widget cell(_TGroup g) => Container(
+          width: g.width,
+          height: _kGroupH,
+          color: _cGroupBar,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (g.lock) ...[
+                Icon(Icons.lock_outline, size: 12, color: Pal.text3),
+                const SizedBox(width: Insets.inline),
+              ],
+              Text(
+                g.name,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: Pal.text2,
+                  height: 17 / 11,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.chip),
-                  child: item.hasFrameThumb
-                      ? ContentThumb(
-                          item: item, thumbs: widget.thumbs, dense: true)
-                      : KindArtwork(item: item, compact: true),
-                ),
               ),
-            ),
-            _cell(
-              width: _kTableNameW,
-              child: Text(item.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Tx.body2.copyWith(color: Pal.text, fontSize: 12)),
-            ),
-            // 元数据列：跟着表头那半个滚动体的位移整体左移，超出的部分裁掉。
-            // 一行一个 `SingleChildScrollView` 是不行的——几千行就是几千个
-            // ScrollPosition，滚动条也不知道该跟谁；这里只有位移，没有滚动体。
-            SizedBox(
-              width: metaViewport,
-              child: ClipRect(
-                child: Transform.translate(
-                  offset: Offset(-hx, 0),
-                  child: OverflowBox(
-                    alignment: Alignment.centerLeft,
-                    minWidth: 0,
-                    maxWidth: _kTableMetaW,
-                    child: SizedBox(
-                      width: _kTableMetaW,
-                      child: Row(
-                        children: [
-                          _cell(
-                            width: _kTableKindW,
-                            child: Text(item.kind.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Tx.faint.copyWith(color: Pal.text3)),
-                          ),
-                          _cell(
-                            width: _kTableSizeW,
-                            child: Text(humanSize(item.size),
-                                maxLines: 1,
-                                style: Tx.dim.copyWith(fontSize: 11.5)),
-                          ),
-                          _cell(
-                            width: _kTableModW,
-                            child: Text(fmtDate(item.when),
-                                maxLines: 1,
-                                style: Tx.dim.copyWith(fontSize: 11.5)),
-                          ),
-                          // 一列一个字段：列宽、该读哪个字段都来自
-                          // `_kMetaColumns`，跟表头是同一份声明。
-                          for (var i = 0; i < _kMetaColumns.length; i++)
-                            _cell(
-                              width: _kMetaColumns[i].width,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 6),
-                              last: i == _kMetaColumns.length - 1,
-                              child: (_kMetaOffsets[i] +
-                                          _kMetaColumns[i].width <
-                                      visL ||
-                                  _kMetaOffsets[i] > visR)
-                                  ? const SizedBox.shrink()
-                                  : _columnCell(item, fmt, _kMetaColumns[i]),
-                            ),
-                        ],
-                      ),
-                    ),
+            ],
+          ),
+        );
+
+    return SizedBox(
+      height: _kGroupH,
+      child: Row(
+        children: [
+          for (final g in _kFrozenGroups) cell(g),
+          Expanded(
+            child: ClipRect(
+              child: Transform.translate(
+                offset: Offset(-hx, 0),
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: 0,
+                  maxWidth: _kMetaW,
+                  child: SizedBox(
+                    width: _kMetaW,
+                    child: Row(children: [for (final g in _kMetaGroups) cell(g)]),
                   ),
                 ),
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _cell({
-    Widget? child,
-    double? width,
-    EdgeInsets padding = const EdgeInsets.symmetric(horizontal: 10),
-    Alignment alignment = Alignment.centerLeft,
-    bool last = false,
-    VoidCallback? onTap,
-  }) {
-    final content = Container(
-      padding: padding,
-      alignment: alignment,
-      decoration: BoxDecoration(
-        border: last
-            ? null
-            : const Border(right: BorderSide(color: _kCellLine)),
-      ),
-      child: child,
-    );
-    Widget body = content;
-    if (onTap != null) {
-      // 命中区是「一整格」。Row 的交叉轴是 center，格子里的 Container 只
-      // 长到内容那么高（16px 的方框），上下各空出一截点不中；这里先把格子
-      // 撑满行高，再把手势铺满整格。
-      body = SizedBox(
-        height: _kTableRowH,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: content,
           ),
-        ),
-      );
-    }
-    return SizedBox(width: width, child: body);
-  }
-
-  /// 一列的值。拍摄时间是特例：索引里就有 EXIF 解析过的那一份，不用等读完
-  /// 文件；其余列都按「这个格式支持哪个字段」去读。
-  Widget _columnCell(MediaItem item, MetaFormat fmt, _MetaColumn col) {
-    final spec = _specFor(col, fmt);
-    if (col.fields.first == MetaField.shotAt) {
-      return _metaCell(
-        item: item,
-        spec: spec,
-        editable: col.editable,
-        initial: item.shotAt == null
-            ? ''
-            : MetaEditController.displayValue(
-                specOf(MetaField.shotAt), item.shotAt),
-        display: item.shotAt == null ? '—' : fmtDateTime(item.shotAt!),
-        emptyHint: '',
-      );
-    }
-    return _metaCellFor(item, spec, '', editable: col.editable);
-  }
-
-  /// 标题 / 关键词：值得等读完文件才有，读之前不假装知道。
-  Widget _metaCellFor(MediaItem item, MetaFieldSpec? spec, String emptyHint,
-      {bool editable = true}) {
-    if (spec == null) return _plainCell('—');
-    // 读取请求由 [_row] 统一发（一行一次），这里只负责取值。
-    final text = _loadedText(item, spec);
-    final key = item.cacheKey;
-    final failed = _meta.containsKey(key) && _meta[key] == null;
-    return _metaCell(
-      item: item,
-      spec: spec,
-      initial: text ?? '',
-      display: failed
-          ? '读不出'
-          : (text == null ? '读取中…' : (text.isEmpty ? '—' : text)),
-      emptyHint: emptyHint,
-      dim: failed,
-      editable: editable,
+        ],
+      ),
     );
   }
 
-  Widget _plainCell(String text) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Text(text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Tx.faint.copyWith(color: Pal.text4)),
+  /// 表头：40 高，与表体同一份列宽；可排序的列点一下改排序，箭头只出现在
+  /// 当前排序列上（8×8）。
+  Widget _header(List<MediaItem> rows, double viewport) {
+    final sel = _sel;
+    Widget cell(int i) {
+      final col = _kCols[i];
+      final inSel = sel != null && i >= sel.c0 && i <= sel.c1;
+      final active = col.sort != null && _sortCol == col.sort;
+      final color = active ? Pal.text : (col.tint ? Pal.text3 : Pal.text2);
+      Widget label = Text(
+        col.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: color,
+          height: 18 / 12,
+        ),
       );
+      if (active) {
+        // 排序方向只画在当前列上，8×8；其余列不出现箭头。
+        label = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(child: label),
+            const SizedBox(width: Insets.xxs),
+            Icon(
+              _asc ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+              size: 8,
+              color: Pal.text2,
+            ),
+          ],
+        );
+      }
+      final first = i == 0;
+      final box = Container(
+        width: col.width,
+        height: _kHeadH,
+        color: inSel ? _cPick : _cHead,
+        padding: first
+            ? EdgeInsets.zero
+            : EdgeInsets.symmetric(horizontal: col.kind == _ColKind.name ? 12 : 10),
+        alignment: first
+            ? Alignment.center
+            : (col.right ? Alignment.centerRight : Alignment.centerLeft),
+        child: first
+            ? _TriCheck(state: _allState(rows), onTap: () => _toggleAll(rows))
+            : label,
+      );
+      if (col.sort == null) return box;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _sortBy(col.sort!),
+          child: box,
+        ),
+      );
+    }
 
-  Widget _metaCell({
-    required MediaItem item,
-    required MetaFieldSpec? spec,
-    required String initial,
-    required String display,
-    required String emptyHint,
-    bool dim = false,
-    bool editable = true,
+    return SizedBox(
+      height: _kHeadH,
+      child: Row(
+        children: [
+          cell(0),
+          cell(1),
+          Expanded(
+            child: viewport <= 0
+                ? const SizedBox.shrink()
+                // 表头这一半就是真正的滚动体：横向滚动由它驱动（滚动条也只认它），
+                // 表体那半边按同一个位移平移，两边因此不会错列。
+                : SizedBox(
+                    width: viewport,
+                    child: SingleChildScrollView(
+                      controller: _h,
+                      scrollDirection: Axis.horizontal,
+                      // 只让滚动条和代码驱动它：在表头上横向拖动既不像文件
+                      // 管理器，也会跟「点表头排序」抢手势。
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: SizedBox(
+                        width: _kMetaW,
+                        child: Row(
+                          children: [
+                            for (var i = 2; i < _kCols.length; i++) cell(i),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 表体：虚拟化行 + 选区浮层。浮层要用指针坐标，所以整块只有一个 MouseRegion
+  /// 与一个 Listener，不给每一格各挂一层手势（一屏十几个状态对象就是纯浪费）。
+  Widget _body(List<MediaItem> rows, double viewport, double hx) {
+    return LayoutBuilder(
+      builder: (context, bc) {
+        _bodyH = bc.maxHeight;
+        return MouseRegion(
+          cursor: _cursor(rows),
+          onHover: (e) {
+            final r = _rowAt(e.localPosition.dy, rows.length);
+            final c = _colAt(e.localPosition.dx, hx);
+            if (r == _hoverRow && c == _hoverCol) return;
+            setState(() {
+              _hoverRow = r;
+              _hoverCol = c;
+            });
+          },
+          onExit: (_) => setState(() {
+            _hoverRow = null;
+            _hoverCol = null;
+          }),
+          child: Listener(
+            onPointerDown: (e) => _pressAt(e.localPosition, rows, hx),
+            onPointerMove: (e) => _dragAt(e.localPosition, rows, hx),
+            onPointerUp: (_) => _releaseAt(),
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  NotificationListener<ScrollNotification>(
+                    onNotification: (n) {
+                      if (n.metrics.axis == Axis.vertical) {
+                        _vOff.value = n.metrics.pixels;
+                      }
+                      return false;
+                    },
+                    child: ListView.builder(
+                      controller: widget.controller,
+                      itemExtent: _kRowH,
+                      itemCount: rows.length,
+                      itemBuilder: (context, index) =>
+                          _row(rows[index], index, viewport, hx),
+                    ),
+                  ),
+                  // 选区边框与填充柄压在最上层：它要跨过冻结列的边界连续画。
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _vOff,
+                        builder: (context, off, __) =>
+                            CustomPaint(painter: _selPainter(off, hx)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  MouseCursor _cursor(List<MediaItem> rows) {
+    final r = _hoverRow;
+    final c = _hoverCol;
+    if (r == null || c == null || r >= rows.length) return SystemMouseCursors.basic;
+    return _editSpec(rows[r], _kCols[c]) != null
+        ? SystemMouseCursors.text
+        : SystemMouseCursors.basic;
+  }
+
+  /// 选区浮层：四条边分开画（选区可能横跨冻结列与滚动列，整框会在分界处
+  /// 画出一条假竖线），填充柄跟手。
+  _SelPainter _selPainter(double vOff, double hx) {
+    final s = _sel;
+    if (s == null) return const _SelPainter();
+    final x0 = _xOf(s.c0, hx);
+    final x1 = _xOf(s.c1, hx) + _kCols[s.c1].width;
+    final y0 = s.r0 * _kRowH - vOff;
+    final y1 = (s.r1 + 1) * _kRowH - vOff;
+    // 1px 内缩：2px 的边压在格子内缘，不压到隔壁那一列的第一个字。
+    final rect = Rect.fromLTRB(x0, y0, x1, y1).deflate(Strokes.hairline);
+    // 拖拽时填充柄贴着指针所在的那个角（反向拖也跟手）；松手后回到右下角。
+    final hxEdge = _dragging ? (_dragCol == s.c1 ? rect.right : rect.left) : rect.right;
+    final hyEdge = _dragging ? (_dragRow == s.r1 ? rect.bottom : rect.top) : rect.bottom;
+    return _SelPainter(rect: rect, handle: Offset(hxEdge, hyEdge));
+  }
+
+  Widget _row(MediaItem item, int index, double viewport, double hx) {
+    // 每一行只在这里请求一次读取：以前是每个元数据格各叫一次。
+    _wantMeta(item);
+    final s = _sel;
+    final hoverRow = _hoverRow == index;
+    final inSelRows = s != null && index >= s.r0 && index <= s.r1;
+    // 活动格落在冻结列上（行号 / 文件名）时也要有自己那一圈亮边：冻结列能选中、
+    // 却不能编辑，用户更要看得清「现在按 Del 作用在哪一格」。
+    final activeCol = (s != null && s.ar == index) ? s.ac : -1;
+
+    // 横滚出去的列只留占位宽度：二十多列 × 每屏十几行全建，单帧 build 会到
+    // 150ms 以上（压测 S5 抓到的尖峰）。
+    final visL = hx - 120;
+    final visR = hx + viewport + 120;
+
+    return SizedBox(
+      height: _kRowH,
+      child: Row(
+        children: [
+          _rowNoCell(item, index, inSelRows, hot: hoverRow, active: activeCol == 0),
+          _nameCell(item, inSelRows, active: activeCol == 1),
+          Expanded(
+            child: viewport <= 0
+                ? const SizedBox.shrink()
+                : ClipRect(
+                    child: Transform.translate(
+                      offset: Offset(-hx, 0),
+                      child: OverflowBox(
+                        alignment: Alignment.centerLeft,
+                        minWidth: 0,
+                        maxWidth: _kMetaW,
+                        child: SizedBox(
+                          width: _kMetaW,
+                          child: Row(
+                            children: [
+                              for (var i = 2; i < _kCols.length; i++)
+                                (_kColX[i] + _kCols[i].width < visL || _kColX[i] > visR)
+                                    ? SizedBox(width: _kCols[i].width, height: _kRowH)
+                                    : _dataCell(item, index, i, hoverRow),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 行号格：平时是序号，悬停或已勾选时换成勾选框——「勾选行 = 选中整个文件」。
+  Widget _rowNoCell(
+    MediaItem item,
+    int index,
+    bool inSel, {
+    required bool hot,
+    bool active = false,
   }) {
-    final editing = _editing;
-    final isEditing = editing != null &&
-        editing.item.id == item.id &&
-        (spec != null && editing.spec.field == spec.field);
+    final checked = widget.lib.selected.contains(item.id);
+    final showCheck = hot || checked;
+    return Container(
+      width: _kRowNoW,
+      height: _kRowH,
+      decoration: BoxDecoration(
+        color: active ? Pal.veilStrong : (inSel ? _cPick : _cBody),
+        border: active ? Border.all(color: Pal.accentLine) : null,
+      ),
+      alignment: Alignment.center,
+      child: showCheck
+          ? _TriCheck(
+              state: checked ? _Tri.on : _Tri.off,
+              onTap: () {
+                traceLog('DBG tcheck id=${item.id} sel=${widget.lib.selected.length}');
+                widget.lib.select(item, list: _visibleRows, toggle: true);
+              },
+            )
+          : Text(
+              '${index + 1}',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                height: 17 / 11,
+                color: inSel ? Pal.text : Pal.text3,
+              ),
+            ),
+    );
+  }
 
-    if (isEditing) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
+  Widget _nameCell(MediaItem item, bool inSel, {bool active = false}) {
+    return Container(
+      width: _kNameW,
+      height: _kRowH,
+      decoration: BoxDecoration(
+        color: active
+            ? Pal.veilStrong
+            : (inSel ? Pal.veilSoft : Colors.transparent),
+        border: active ? Border.all(color: Pal.accentLine) : null,
+      ),
+      padding: const EdgeInsets.only(left: 12, right: 10),
+      child: Row(
+        children: [
+          // 28×28 的小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
+          // 直接贴在深色行底上，会读成「这一列是空的」。
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: Pal.bg3,
+              borderRadius: BorderRadius.circular(Radii.chip),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: item.hasFrameThumb
+                ? ContentThumb(item: item, thumbs: widget.thumbs, dense: true)
+                : Icon(item.kind.icon, size: 15, color: Pal.text3),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              item.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                height: 20 / 13,
+                color: Pal.text,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 一个元数据格子。四种底：只读底 / 选区底 / 活动格（更亮 + 1px 亮边）/
+  /// 悬停底；正在编辑的那一格换成撑满格子的输入框。
+  Widget _dataCell(MediaItem item, int index, int colIdx, bool hoverRow) {
+    final col = _kCols[colIdx];
+    final s = _sel;
+    final inSel = s != null && s.has(index, colIdx);
+    final active = s != null && s.ar == index && s.ac == colIdx;
+    final hover = hoverRow && _hoverCol == colIdx;
+    final editing = _isEditing(item, colIdx);
+
+    var bg = col.tint ? _cReadonly : Colors.transparent;
+    if (inSel) bg = active ? Pal.veilStrong : Pal.veilSoft;
+    if (hover && !inSel && !editing) bg = Pal.veilFaint;
+
+    if (editing) {
+      final e = _edit!;
+      return Container(
+        width: col.width,
+        height: _kRowH,
+        decoration: BoxDecoration(
+          color: Pal.bg2,
+          border: Border.all(color: e.saving ? Pal.line : Pal.accentLine),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        alignment: Alignment.centerLeft,
         child: Focus(
           onKeyEvent: (node, event) {
             if (event is KeyDownEvent &&
@@ -1123,81 +1592,271 @@ class _TableViewState extends State<TableView> {
             }
             return KeyEventResult.ignored;
           },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
-              color: Pal.bg2,
-              borderRadius: BorderRadius.circular(Radii.chip),
-              border: Border.all(
-                  color: editing.saving ? Pal.line : Pal.accentLine),
+          child: TextField(
+            controller: e.controller,
+            focusNode: e.focus,
+            autofocus: true,
+            readOnly: e.saving,
+            style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text),
+            cursorColor: Pal.accent,
+            textAlignVertical: TextAlignVertical.center,
+            decoration: InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              contentPadding: EdgeInsets.zero,
+              hintText: e.saving ? '写入中…' : null,
+              hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
             ),
-            child: TextField(
-              controller: editing.controller,
-              focusNode: editing.focus,
-              autofocus: true,
-              readOnly: editing.saving,
-              style: Tx.body2.copyWith(color: Pal.text, fontSize: 12),
-              cursorColor: Pal.accent,
-              textAlignVertical: TextAlignVertical.center,
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.zero,
-                hintText: editing.saving ? '写入中…' : emptyHint,
-                hintStyle: const TextStyle(fontSize: 10, color: Pal.text4),
-              ),
-              onSubmitted: (_) => _commitEdit(),
-              onTapOutside: (_) => _commitEdit(),
-            ),
+            onSubmitted: (_) => _commitEdit(),
+            onTapOutside: (_) => _commitEdit(),
           ),
         ),
       );
     }
 
-    // 只读字段（拍摄参数、视频那几个）也有值可看，只是不进编辑态：
-    // 光标不变，双击也没反应。
-    final canEdit = editable && spec != null && spec.writable;
-    final color = dim ? Pal.text4 : Pal.text2;
-    if (!canEdit) {
-      // 只读格不挂 MouseRegion / GestureDetector / HoverBuilder 三层：
-      // 一屏 28 列 × 约 30 行就是 800 多个用不上的状态对象，切到表格视图
-      // 的那一帧 build 会因此多花两三百毫秒（压测 S5 抓到过 306ms 的尖峰）。
-      // 文本位置与可编辑格完全一致（同样的垂直 5 / 水平 5 内边距）。
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            display,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Tx.faint.copyWith(fontSize: 11, color: color),
-          ),
+    final text = _valueOf(item, col);
+    return Container(
+      width: col.width,
+      height: _kRowH,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      alignment: col.right ? Alignment.centerRight : Alignment.centerLeft,
+      decoration: BoxDecoration(
+        color: bg,
+        // 活动格单独一圈 1px 亮边：选区是「一块」，活动格是「这一格」，
+        // 键盘删除只作用在它上面。
+        border: active ? Border.all(color: Pal.accentLine) : null,
+      ),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: col.right ? TextAlign.right : TextAlign.left,
+        style: TextStyle(
+          fontSize: 12,
+          height: 18 / 12,
+          color: _toneOf(text, col),
         ),
-      );
-    }
-    return MouseRegion(
-      cursor: SystemMouseCursors.text,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _tapCell(item, spec, initial),
-        child: HoverBuilder(
-          builder: (context, hover) => Container(
-            margin: const EdgeInsets.symmetric(vertical: 5),
-            padding: const EdgeInsets.symmetric(horizontal: 5),
-            alignment: Alignment.centerLeft,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(Radii.chip),
-              color: hover ? const Color(0x0DFFFFFF) : null,
-              border: Border.all(
-                color: hover ? const Color(0x1FFFFFFF) : Colors.transparent,
+      ),
+    );
+  }
+
+  /// 横滚条那一行：滑块 + 列数。滑块单独挂 [_h]，表头是它的滚动体。
+  Widget _scrollStrip() {
+    return SizedBox(
+      height: _kStripH,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
+        child: Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 6,
+                child: SlimScrollbar(controller: _h, axis: Axis.horizontal),
               ),
             ),
-            child: Text(
-              display,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Tx.faint.copyWith(fontSize: 11, color: color),
+            const SizedBox(width: Insets.md),
+            Text(
+              '共 ${_kCols.length} 列',
+              style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text3),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 表格摘要：可视范围 + 选区口径。两处都是真实数字。
+  Widget _footStrip(List<MediaItem> rows) {
+    final s = _sel;
+    return SizedBox(
+      height: _kFootH,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
+        child: Row(
+          children: [
+            ValueListenableBuilder<double>(
+              valueListenable: _vOff,
+              builder: (context, off, __) {
+                if (rows.isEmpty) {
+                  return Text(
+                    '共 0 项',
+                    style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2),
+                  );
+                }
+                final first = (off / _kRowH).floor() + 1;
+                final visible = _bodyH <= 0 ? rows.length : (_bodyH / _kRowH).ceil();
+                final last = math.min(rows.length, first + visible - 1);
+                return Text(
+                  '显示 $first–$last 项，共 ${rows.length} 项',
+                  style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2),
+                );
+              },
+            ),
+            const Spacer(),
+            if (s != null)
+              Text(
+                '已选 ${s.rows} 行 · ${s.cols} 列 · ${s.cells} 个单元格',
+                style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text3),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─────────────────────────── 批量修改栏 ───────────────────────────
+
+  Widget _batchBar() {
+    final s = _sel!;
+    final items = _selItems();
+    final cols = _selCols();
+    final n = items.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.sm),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, Insets.sm, Insets.sm, Insets.sm),
+        decoration: BoxDecoration(
+          color: _cBody,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Pal.outline),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.select_all, size: 14, color: Pal.text2),
+            const SizedBox(width: Insets.sm),
+            Text(
+              '已选 $n 行 × ${s.cols} 列',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                height: 18 / 12,
+                color: Pal.text,
+              ),
+            ),
+            const SizedBox(width: Insets.sm),
+            Text(
+              '${s.cells} 个单元格',
+              style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text3),
+            ),
+            const SizedBox(width: 14),
+            Container(width: 1, height: 20, color: Pal.outline),
+            const SizedBox(width: 14),
+            Flexible(
+              flex: 3,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final c in cols) ...[
+                      Text(
+                        _kCols[c].label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          height: 18 / 12,
+                          color: Pal.text2,
+                        ),
+                      ),
+                      const SizedBox(width: Insets.sm),
+                      _BarField(
+                        key: ValueKey<int>(c),
+                        controller: _barCtrl[c]!,
+                        hint: _barMixed[c] == true ? '多个值' : '',
+                        enabled: _barEnabled(c, items),
+                        error: _barError[c],
+                        onChanged: (_) => setState(() {
+                          _barDirty.add(c);
+                          _barError.remove(c);
+                        }),
+                      ),
+                      const SizedBox(width: 14),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            Flexible(
+              flex: 2,
+              child: Text(
+                '修改会写入选中的 $n 行 · Delete 清空单元格',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text3),
+              ),
+            ),
+            const SizedBox(width: 14),
+            _BarButton(label: '取消', onTap: _dropCellSel),
+            const SizedBox(width: Insets.sm),
+            _BarButton(
+              label: '应用到 $n 行',
+              primary: true,
+              onTap: (_applying || _barDirty.isEmpty) ? null : _applyBar,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 这一列在选中的这些行上能不能写：每一行都要有一个可写字段。
+  /// 只读列（格式、拍摄参数、索引事实）在批量栏里就是禁用输入框。
+  bool _barEnabled(int colIdx, List<MediaItem> items) {
+    if (items.isEmpty) return false;
+    final col = _kCols[colIdx];
+    for (final i in items) {
+      if (_barSpec(col, i) == null) return false;
+    }
+    return true;
+  }
+}
+
+/// 勾选框的三态。稿子里表头是一个空框，这里必须能表达「半选」——否则全选框
+/// 只能表示「一个都没选」。
+enum _Tri { on, off, mixed }
+
+/// 14×14 的方框，命中区 28：用户是瞄着「左边那一列」点的，框外一圈也得算中。
+class _TriCheck extends StatelessWidget {
+  const _TriCheck({required this.state, required this.onTap});
+
+  final _Tri state;
+  final VoidCallback onTap;
+
+  /// 命中方块的边长，方框永远居中在这块里。
+  static const double hit = 28;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = state == _Tri.on;
+    final mixed = state == _Tri.mixed;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: hit,
+          height: hit,
+          child: Center(
+            child: Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: on || mixed ? Pal.accent : Colors.transparent,
+                borderRadius: BorderRadius.circular(Radii.dot),
+                border: Border.all(
+                  color: on || mixed ? Pal.accent : Pal.outline,
+                  width: Strokes.hairline,
+                ),
+              ),
+              child: on
+                  ? CustomPaint(painter: _CheckMarkPainter(Pal.onAccent))
+                  : mixed
+                      ? Center(
+                          child: Container(width: 7, height: 1.5, color: Pal.onAccent),
+                        )
+                      : null,
             ),
           ),
         ),
@@ -1206,14 +1865,233 @@ class _TableViewState extends State<TableView> {
   }
 }
 
+/// 批量栏里的一个输入框：30 高、168 宽、聚焦时描边提亮（照稿子）。
+class _BarField extends StatefulWidget {
+  const _BarField({
+    super.key,
+    required this.controller,
+    required this.hint,
+    required this.enabled,
+    required this.onChanged,
+    this.error,
+  });
+
+  /// 一行字的高度：字号 12 × 行高 1.5。输入框里的文字只占这一行，30 里剩下的
+  /// 由外层均分——不是靠 padding 顶出来的。
+  static const double lineHeight = 18;
+
+  /// 输入层相对普通文字的整体位移。
+  ///
+  /// `RenderEditable` 把单行文字画在行盒底部：同一份 style、同一个 18 高的行盒，
+  /// 它的墨迹比普通 `Text` 低 4px（截图逐像素量到的：普通文字 142–152，输入框
+  /// 146–156）。把输入层整体上移同样的量，文字 / 光标 / 选区一起移，视觉上就和
+  /// 这一行的普通文字共基线；不是单独去挪某段文字。
+  static const double glyphShift = -4;
+
+  final TextEditingController controller;
+  final String hint;
+  final bool enabled;
+  final ValueChanged<String> onChanged;
+  final String? error;
+
+  @override
+  State<_BarField> createState() => _BarFieldState();
+}
+
+class _BarFieldState extends State<_BarField> {
+  final FocusNode _node = FocusNode(debugLabel: 'bar-field');
+  bool _focus = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _node.addListener(() {
+      if (_node.hasFocus != _focus) setState(() => _focus = _node.hasFocus);
+    });
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final border = widget.error != null
+        ? Pal.danger
+        : (_focus && widget.enabled ? Pal.text3 : Pal.outline);
+    final hintStyle =
+        TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text3);
+    final textStyle = TextStyle(
+      fontSize: 12,
+      height: 18 / 12,
+      color: widget.enabled ? Pal.text : Pal.text3,
+    );
+    final showHint = widget.hint.isNotEmpty && widget.controller.text.isEmpty;
+    return SizedBox(
+      width: 168,
+      height: 30,
+      child: GestureDetector(
+        // 输入层只有一行高、还上移了 4px，框底部那几像素点不到它；
+        // 整框接一下 tap 拿焦点，保持「点框里任何地方都能编辑」。
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.enabled ? () => _node.requestFocus() : null,
+        child: Container(
+        // 30 的定高、底色、描边都归这一层，里面只摆「一行字」。
+        //
+        // 排版不交给 InputDecorator：占位符是普通 `Text`，输入层是无边框的
+        // `TextField`，两者叠在同一个行盒里。这样占位符、真正输入的字、以及
+        // 同一行里的其他文字共用一条基线（decorator 把内容压在下半部，量到
+        // 差 4px，见 [_BarField.glyphShift]）。
+        decoration: BoxDecoration(
+          color: _cBody,
+          borderRadius: BorderRadius.circular(Radii.chip),
+          border: Border.all(color: widget.enabled ? border : Pal.line),
+        ),
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Stack(
+          alignment: Alignment.centerLeft,
+          children: [
+            if (showHint)
+              IgnorePointer(
+                child: Text(widget.hint, maxLines: 1, style: hintStyle),
+              ),
+            Transform.translate(
+              offset: const Offset(0, _BarField.glyphShift),
+              child: SizedBox(
+                // 文字只占一行高，不跟着 30 一起被拉高。
+                height: _BarField.lineHeight,
+                child: TextField(
+                  controller: widget.controller,
+                  enabled: widget.enabled,
+                  focusNode: _node,
+                  style: textStyle,
+                  cursorColor: Pal.accent,
+                  textAlignVertical: TextAlignVertical.center,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    contentPadding: EdgeInsets.zero,
+                    border: InputBorder.none,
+                  ),
+                  onChanged: widget.onChanged,
+                ),
+              ),
+            ),
+          ],
+        ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 批量栏上的按钮：主操作实填、次操作描边，都是 30 高。
+class _BarButton extends StatefulWidget {
+  const _BarButton({required this.label, this.onTap, this.primary = false});
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool primary;
+
+  @override
+  State<_BarButton> createState() => _BarButtonState();
+}
+
+class _BarButtonState extends State<_BarButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.onTap != null;
+    final primary = widget.primary;
+    final bg = primary
+        ? (on ? (_hover ? Pal.accent2 : Pal.accent) : Pal.veilStrong)
+        : Colors.transparent;
+    final fg = primary
+        ? (on ? Pal.onAccent : Pal.text4)
+        : (on ? Pal.text2 : Pal.text4);
+    return MouseRegion(
+      cursor: on ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(Radii.chip),
+            border: primary
+                ? null
+                : Border.all(color: _hover && on ? Pal.text3 : Pal.outline),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              height: 18 / 12,
+              color: fg,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 选区边框 + 填充柄。四条边分别画：整框会在冻结列与滚动列的分界处留下一条
+/// 假的竖线，而选区本来就该是「一块」。
+class _SelPainter extends CustomPainter {
+  const _SelPainter({this.rect, this.handle});
+
+  final Rect? rect;
+  final Offset? handle;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = rect;
+    if (r == null) return;
+    final stroke = Paint()
+      ..color = Pal.accent2
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = Strokes.state;
+    canvas.drawLine(r.topLeft, r.topRight, stroke);
+    canvas.drawLine(r.bottomLeft, r.bottomRight, stroke);
+    canvas.drawLine(r.topLeft, r.bottomLeft, stroke);
+    canvas.drawLine(r.topRight, r.bottomRight, stroke);
+    final h = handle;
+    if (h != null) {
+      final box = Rect.fromCenter(center: h, width: 8, height: 8);
+      canvas.drawRect(box, Paint()..color = Pal.accent2);
+      canvas.drawRect(
+        box.deflate(Strokes.hairline),
+        Paint()
+          ..color = _cBody
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = Strokes.state,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SelPainter old) => old.rect != rect || old.handle != handle;
+}
+
 class _TableEdit {
   _TableEdit({
+    required this.col,
     required this.item,
     required this.spec,
     required this.controller,
     required this.focus,
   });
 
+  final int col;
   final MediaItem item;
   final MetaFieldSpec spec;
   final TextEditingController controller;

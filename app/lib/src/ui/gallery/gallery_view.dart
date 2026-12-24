@@ -350,7 +350,7 @@ class GallerySkeleton extends StatelessWidget {
                       height: 144,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: const Color(0x08FFFFFF),
+                          color: Pal.veilSoft,
                           borderRadius: BorderRadius.circular(Radii.control),
                         ),
                       ),
@@ -367,7 +367,7 @@ class GallerySkeleton extends StatelessWidget {
         width: width,
         height: height,
         decoration: BoxDecoration(
-          color: const Color(0x0DFFFFFF),
+          color: Pal.veil,
           borderRadius: BorderRadius.circular(radius),
         ),
       );
@@ -437,7 +437,7 @@ class GroupFilterBar extends StatelessWidget {
           // 之前每一颗都是「填充 + 1px 边」，一排胶囊先读成线框、再读成标签。
           color: selected
               ? Pal.accent.withValues(alpha: 0.16)
-              : const Color(0x0FFFFFFF),
+              : Pal.veilHover,
           borderRadius: BorderRadius.circular(Radii.pill),
         ),
         child: Row(
@@ -448,7 +448,7 @@ class GroupFilterBar extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? Pal.accent : const Color(0xB3FFFFFF),
+                color: selected ? Pal.accent : Pal.text2,
               ),
             ),
             const SizedBox(width: 5),
@@ -458,7 +458,7 @@ class GroupFilterBar extends StatelessWidget {
                 fontSize: 10,
                 color: selected
                     ? Pal.accent.withValues(alpha: 0.8)
-                    : const Color(0x66FFFFFF),
+                    : Pal.text4,
               ),
             ),
           ],

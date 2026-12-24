@@ -76,7 +76,7 @@ class _ListView extends StatelessWidget {
                     color: selected
                         ? Pal.accentSoft
                         : (hover
-                            ? const Color(0x0AFFFFFF)
+                            ? Pal.veil
                             : Colors.transparent),
                     borderRadius: BorderRadius.circular(Radii.control),
                     border: Border.all(
@@ -216,12 +216,12 @@ class _RowCheck extends StatelessWidget {
             border: Border.all(
               color: selected
                   ? Pal.accent
-                  : (hot ? const Color(0x8CFFFFFF) : const Color(0x3DFFFFFF)),
+                  : (hot ? Pal.text3 : Pal.outline),
               width: Strokes.hairline,
             ),
           ),
           child: selected
-              ? const CustomPaint(painter: _CheckMarkPainter(Color(0xFF1A1206)))
+              ? CustomPaint(painter: _CheckMarkPainter(Pal.onAccent))
               : null,
         ),
       ),

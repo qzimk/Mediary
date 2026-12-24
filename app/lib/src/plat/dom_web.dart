@@ -70,7 +70,7 @@ String? hostPdf({required String url, required Uint8List bytes}) {
       iframe.style.width = '100%';
       iframe.style.height = '100%';
       iframe.style.border = 'none';
-      iframe.style.background = '#16191D';
+      iframe.style.background = '#181818';
       final payload = base64Encode(bytes);
       iframe.onload = ((web.Event e) {
         final win = iframe.contentWindow;
@@ -86,7 +86,7 @@ String? hostPdf({required String url, required Uint8List bytes}) {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#16191D';
+    iframe.style.background = '#181818';
     return _register(iframe);
   } catch (_) {
     return null;
@@ -102,7 +102,7 @@ String? hostHtmlDocument(String html, {String sandbox = ''}) {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#0d1014';
+    iframe.style.background = '#101010';
     return _register(iframe);
   } catch (_) {
     return null;
@@ -118,7 +118,7 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#0d1014';
+    iframe.style.background = '#101010';
     iframe.style.pointerEvents = 'none';
     iframe.addEventListener(
       'load',
@@ -258,4 +258,13 @@ Future<void> openHtmlInNewWindow(String html) async {
 Future<bool> openItemExternally(String? absPath) async {
   if (absPath == null || absPath.isEmpty) return false;
   return openWithSystem(absPath);
+}
+
+/// Web 没有「资源管理器」与系统「打开方式」，明确返回不支持。
+Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
+  return ExternalOpenResult.unsupported;
+}
+
+Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
+  return ExternalOpenResult.unsupported;
 }

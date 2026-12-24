@@ -261,7 +261,7 @@ class _WebVideoSampler implements VideoSampler {
         ..width = width
         ..height = height;
       final ctx = canvas.getContext('2d') as web.CanvasRenderingContext2D;
-      ctx.fillStyle = '#05070a'.toJS;
+      ctx.fillStyle = '#0a0a0a'.toJS;
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(_video, 0, 0, width, height);
       return _decodeDataUrl(canvas.toDataURL('image/jpeg', quality.toJS));

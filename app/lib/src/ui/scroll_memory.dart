@@ -1324,7 +1324,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                             : Pal.scrollGrabIdle,
                 borderRadius: BorderRadius.circular(_lineForm ? 1 : barW / 2),
                 boxShadow: _dragging || _hover
-                    ? const [
+                    ? [
                         BoxShadow(
                           color: Pal.scrollGrabIdle,
                           blurRadius: 10,
@@ -1424,9 +1424,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                                 right: 12,
                                 width: 4,
                                 height: 2,
-                                child: const DecoratedBox(
+                                child: DecoratedBox(
                                   decoration:
-                                      BoxDecoration(color: Color(0x59FFFFFF)),
+                                      BoxDecoration(color: Pal.inkFaint),
                                 ),
                               ));
                               annotations.add(Positioned(
@@ -1461,13 +1461,13 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                                     0.0, math.max(0.0, trackLen - 32)),
                                 child: DecoratedBox(
                                   decoration: BoxDecoration(
-                                    color: const Color(0xF2171C23),
+                                    color: Pal.bg3,
                                     borderRadius:
                                         BorderRadius.circular(Radii.control),
                                     border: Border.all(color: Pal.accentLine),
-                                    boxShadow: const [
+                                    boxShadow: [
                                       BoxShadow(
-                                        color: Color(0x66000000),
+                                        color: Pal.shadow,
                                         blurRadius: 12,
                                         offset: Offset(0, 4),
                                       )
@@ -1514,14 +1514,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                             bottom: 0,
                             left: (c.maxWidth - 1) / 2,
                             width: 1,
-                            child: const ColoredBox(color: Pal.scrollTrack),
+                            child: ColoredBox(color: Pal.scrollTrack),
                           )
                         : Positioned(
                             left: 0,
                             right: 0,
                             bottom: (c.maxHeight - 1) / 2,
                             height: 1,
-                            child: const ColoredBox(color: Pal.scrollTrack),
+                            child: ColoredBox(color: Pal.scrollTrack),
                           ),
                   // 竖向这里不画竖滑块：位置由轨道里那条横线
                   // （[ScrollLineIndicator]）表达，再画一根竖条就是同一件事两个
@@ -1601,12 +1601,12 @@ class _BatchNoticeState extends State<BatchNotice> {
       child: Center(
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: const Color(0xF2171C23),
+            color: Pal.bg3,
             borderRadius: BorderRadius.circular(Radii.pill),
-            border: Border.all(color: const Color(0x33FFFFFF)),
-            boxShadow: const [
+            border: Border.all(color: Pal.outline),
+            boxShadow: [
               BoxShadow(
-                  color: Color(0x88000000),
+                  color: Pal.shadowStrong,
                   blurRadius: 18,
                   offset: Offset(0, 6)),
             ],
@@ -1624,7 +1624,7 @@ class _BatchNoticeState extends State<BatchNotice> {
                 // 外观、位置、淡入淡出一概不变，只是不再空转。
                 TickerMode(
                   enabled: _show,
-                  child: const SizedBox(
+                  child: SizedBox(
                     width: 11,
                     height: 11,
                     child: CircularProgressIndicator(
@@ -1640,10 +1640,10 @@ class _BatchNoticeState extends State<BatchNotice> {
                   widget.lib.viewPending
                       ? '正在加载下一批 · 已显示 $_shown / $_total'
                       : '已载入 $_shown / $_total · 继续滚动查看更多',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
                     height: 1.2,
-                    color: Color(0xFFDDE3EC),
+                    color: Pal.text,
                     fontWeight: FontWeight.w500,
                   ),
                 ),

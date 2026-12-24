@@ -155,11 +155,14 @@ class PaneGhostOverlay extends StatelessWidget {
           return Align(
             alignment: Alignment.centerRight,
             child: Padding(
-              // 把手那条线在命中区正中，所以落点要往回退半个命中区，
-              // 再减掉这根条自己的半宽。
-              padding: EdgeInsets.only(
-                right: w + ResizablePane.kHandleW / 2 - 1.5,
-              ),
+              // 条子的**右缘**就是面板将来落位的左缘，所以右偏正好取面板宽度：
+              // 面板左缘在 `窗口宽 − w`，条子从那里往左画 3px。
+              //
+              // 以前是按「把手那条线的中心」算的（`w + kHandleW/2 − 1.5`）：
+              // 把手 8px 居中，中心在面板左缘往左 4px，再减去半条宽 1.5，
+              // 于是条子右缘比面板左缘差 4 − 1.5 = 2.5px。松手后面板落位、
+              // 条子消失，这 2.5px 就是「面板和条之间那条小缝」。
+              padding: EdgeInsets.only(right: w),
               child: const PaneGhostBar(),
             ),
           );

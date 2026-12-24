@@ -261,7 +261,7 @@ class _DayHeader extends StatelessWidget {
       child: Row(
         children: [
           Text(label,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: Pal.text2,
@@ -273,7 +273,7 @@ class _DayHeader extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
             decoration: BoxDecoration(
-                color: const Color(0x0DFFFFFF),
+                color: Pal.veil,
                 borderRadius: BorderRadius.circular(Radii.pill)),
             child: Text('$count', style: Tx.faint.copyWith(fontSize: 10)),
           ),
@@ -281,8 +281,11 @@ class _DayHeader extends StatelessWidget {
           Expanded(
             child: Container(
               height: 1,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(colors: [Pal.line, Color(0x00FFFFFF)]),
+              decoration: BoxDecoration(
+                // 渐隐到「同一颜色的透明」，不能用白色透明：浅色主题里
+                // 半段会泛白，线看起来像被截断。
+                gradient: LinearGradient(
+                    colors: [Pal.line, Pal.line.withValues(alpha: 0)]),
               ),
             ),
           ),
@@ -350,24 +353,27 @@ class _GroupHeader extends StatelessWidget {
             child: Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: Pal.text2)),
           ),
-          const SizedBox(width: 8),
-          if (sub != null)
+          // 间距跟着副标题一起出现：月分组现在没有副标题（「按月份浏览」
+          // 属于说明句，已清），那个 8 就成了一段谁也没占的横向空当。
+          if (sub != null) ...[
+            const SizedBox(width: 8),
             Flexible(
               child: Text(sub!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Tx.faint),
             ),
+          ],
           const SizedBox(width: 10),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
             decoration: BoxDecoration(
-                color: const Color(0x0DFFFFFF),
+                color: Pal.veil,
                 borderRadius: BorderRadius.circular(Radii.pill)),
             child: Text(partial ? '$count+' : '$count',
                 style: Tx.faint.copyWith(fontSize: 10)),

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../library.dart';
+import '../design/palette.dart';
+import '../design/theme_controller.dart';
 import '../design/tokens.dart';
 import '../imps/local_service.dart';
 import '../meta/task_source.dart';
@@ -27,6 +29,13 @@ class SettingsPage extends StatelessWidget {
       // 设置页也按组虚拟化：首屏不创建屏外几十组扩展名和高级设置控件。
       scrollCacheExtent: const ScrollCacheExtent.pixels(240),
       children: [
+        _Group(
+          title: '外观',
+          info: '四套配色 = 深/浅 × 常规/高对比，全部黑白灰（不带色相），语义靠明度、'
+              '图标形状和文字区分。高对比档的正文对比度 ≥4.5:1、非文本 ≥3:1。'
+              '「跟随系统」不是第五套：系统是浅色就用浅色；系统开了高对比，就优先用高对比。',
+          children: const [_ThemeRow()],
+        ),
         _Group(
           title: '文件类型',
           info: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
@@ -164,7 +173,7 @@ class SettingsPage extends StatelessWidget {
                   ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
                   : null,
               subtitle: lib.lastChangeSet == null
-                  ? ''
+                  ? null
                   : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
               trailing: Text(
                 lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
@@ -179,7 +188,6 @@ class SettingsPage extends StatelessWidget {
             _ChoiceRow<CropMode>(
               title: '图片裁剪',
               info: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',
-              subtitle: '',
               value: lib.cropMode,
               options: const {
                 CropMode.original: '原图比例',
@@ -191,7 +199,6 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.view_column,
               title: '默认布局',
-              subtitle: '',
               trailing: Wrap(
                 spacing: 6,
                 children: [
@@ -221,21 +228,18 @@ class SettingsPage extends StatelessWidget {
             _SwitchRow(
               title: '自动分类',
               info: '按文件名、目录和内容特征给出类别建议，全部在本机完成。',
-              subtitle: '',
               value: lib.autoClassify,
               onChanged: lib.setAutoClassify,
             ),
             _SwitchRow(
               title: '自动集合',
               info: '按月份、目录、类别、色调、构图和相似度生成集合，至少 2 个文件才成集。',
-              subtitle: '',
               value: lib.autoCollections,
               onChanged: lib.setAutoCollections,
             ),
             _SwitchRow(
               title: '偏好学习',
               info: '仅统计打开次数，用于「常看内容」和首页排序；不联网、不上传。',
-              subtitle: '',
               value: lib.learnPreference,
               onChanged: lib.setLearnPreference,
             ),
@@ -278,9 +282,8 @@ class SettingsPage extends StatelessWidget {
               icon: Icons.shield_outlined,
               title: '数据边界',
               info: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
-              subtitle: '',
               trailing:
-                  const Icon(Icons.lock_outline, size: 13, color: Pal.text4),
+                  Icon(Icons.lock_outline, size: 13, color: Pal.text4),
             ),
             _Row(
               icon: Icons.tune,
@@ -311,7 +314,7 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
-        title: const Text('清空媒体库索引？',
+        title: Text('清空媒体库索引？',
             style: TextStyle(fontSize: 15, color: Pal.text)),
         content: Text('只会移除 Mediary 里的索引与缩略图，不会删除或修改任何原始文件。',
             style: Tx.dim.copyWith(color: Pal.text3)),
@@ -321,7 +324,7 @@ class SettingsPage extends StatelessWidget {
               child: const Text('取消')),
           TextButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('清空', style: TextStyle(color: Pal.danger))),
+              child: Text('清空', style: TextStyle(color: Pal.danger))),
         ],
       ),
     );
@@ -359,12 +362,12 @@ class _Group extends StatelessWidget {
           Row(
             children: [
               Text(title,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: Pal.text2)),
               if (info != null) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: Insets.inline),
                 InfoDot(text: info!),
               ],
               const Spacer(),
@@ -385,7 +388,7 @@ class _Row extends StatelessWidget {
   const _Row({
     this.icon,
     required this.title,
-    required this.subtitle,
+    this.subtitle,
     this.info,
     this.trailing,
     this.feedback,
@@ -395,7 +398,10 @@ class _Row extends StatelessWidget {
   /// 左边再画一个随状态翻转的勾就成了同一件事画两遍。
   final IconData? icon;
   final String title;
-  final String subtitle;
+
+  /// 第二行说明。为空表示这一行只有标题：说明句收进 InfoDot 之后，
+  /// 这里不再留一行位置——那一行会让行高多出 16px，中间什么都没有。
+  final String? subtitle;
 
   /// 解释性文字：收进标题行末尾的 i 图标，不常驻显示。
   final String? info;
@@ -409,18 +415,21 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          // 没有图标的行不再留那 23px（= 图标 14 + 间隙 9）的空位。
+          //
+          // 原来留空位是为了「行首都对齐」：有图标 / 无图标的行，标题都落在
+          // 同一个 x 上。代价是「自动化」这类整组都没有图标的行左边挂着一格
+          // 空白，标题读起来就是「没靠到左边」——业主 2026-12-24 指出这一处。
+          // 现在行的内容一律从卡片内容左缘起，和分组标题同一条线。
           if (icon != null) ...[
             Icon(icon, size: 14, color: Pal.text4),
             const SizedBox(width: 9),
-          ] else
-            // 没有图标的行不是「内容顶到最左」，而是把图标位留成空白：
-            // 设置页一屏十几行，左边缘对不齐比多一个图标更扎眼。
-            const SizedBox(width: 23),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -431,13 +440,15 @@ class _Row extends StatelessWidget {
                         child: Text(title,
                             style: Tx.body2.copyWith(color: Pal.text2))),
                     if (info != null) ...[
-                      const SizedBox(width: 5),
+                      const SizedBox(width: Insets.inline),
                       InfoDot(text: info!),
                     ],
                   ],
                 ),
-                const SizedBox(height: 1),
-                Text(subtitle, style: Tx.faint.copyWith(height: 1.5)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 1),
+                  Text(subtitle!, style: Tx.faint.copyWith(height: 1.5)),
+                ],
                 if (feedback != null) ...[
                   const SizedBox(height: 1),
                   Text(feedback!,
@@ -457,12 +468,12 @@ class _Row extends StatelessWidget {
 class _SwitchRow extends StatelessWidget {
   const _SwitchRow(
       {required this.title,
-      required this.subtitle,
+      this.subtitle,
       this.info,
       required this.value,
       required this.onChanged});
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final String? info;
   final bool value;
   final void Function(bool) onChanged;
@@ -483,13 +494,13 @@ class _SwitchRow extends StatelessWidget {
 class _ChoiceRow<T> extends StatelessWidget {
   const _ChoiceRow(
       {required this.title,
-      required this.subtitle,
+      this.subtitle,
       this.info,
       required this.value,
       required this.options,
       required this.onChanged});
   final String title;
-  final String subtitle;
+  final String? subtitle;
   final String? info;
   final T value;
   final Map<T, String> options;
@@ -523,27 +534,35 @@ class _Switch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => onChanged(!value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        width: 38,
-        height: 21,
-        padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          // 开 / 关靠轨道深浅 + 圆点位置两件事说清，已经够了；
-          // 原来开态还套一层琥珀底加一条描边——三套信号说一件事。
-          color: value ? const Color(0x33FFFFFF) : const Color(0x12FFFFFF),
-          borderRadius: BorderRadius.circular(Radii.pill),
-        ),
-        child: Align(
-          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            width: 16,
-            height: 16,
-            decoration: BoxDecoration(
-              color: value ? Pal.accent : Pal.text4,
-              shape: BoxShape.circle,
+    return FocusRingBox(
+      onActivate: () => onChanged(!value),
+      radius: Radii.pill,
+      child: GestureDetector(
+        onTap: () => onChanged(!value),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: 38,
+          height: 21,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            // 开 / 关靠轨道深浅 + 圆点位置两件事说清，已经够了；
+            // 原来开态还套一层琥珀底加一条描边——三套信号说一件事。
+            //
+            // 「开」= 强调色轨道 + 反色圆点（深底用深点、浅底用白点）：
+            // 之前是「中灰轨道 + 强调色圆点」，浅色主题下圆点与轨道只差
+            // 2:1，开关看起来像没通电。
+            color: value ? Pal.accent : Pal.line,
+            borderRadius: BorderRadius.circular(Radii.pill),
+          ),
+          child: Align(
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 16,
+              height: 16,
+              decoration: BoxDecoration(
+                color: value ? Pal.onAccent : Pal.text4,
+                shape: BoxShape.circle,
+              ),
             ),
           ),
         ),
@@ -601,7 +620,9 @@ class _MuteGroupState extends State<_MuteGroup> {
             _Row(
               icon: Icons.visibility_outlined,
               title: '索引 $total 项 · 其中 $muted 项在不关注',
-              subtitle: muted == 0 ? '当前没有条目命中规则。' : '这些条目仍在索引里，也会出现在搜索结果中。',
+              // 这行只留状态。原来「这些条目仍在索引里，也会出现在搜索结果中」
+              // 是解释句，和分组标题那颗 i 标说的是同一件事，删掉不丢信息。
+              subtitle: muted == 0 ? '当前没有条目命中规则。' : null,
               trailing: _Button(label: '恢复默认', onTap: lib.resetMuteRules),
             ),
             Padding(
@@ -624,7 +645,7 @@ class _MuteGroupState extends State<_MuteGroup> {
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 9, vertical: 7),
                         filled: true,
-                        fillColor: const Color(0x0FFFFFFF),
+                        fillColor: Pal.veilHover,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(Radii.control),
                           borderSide: BorderSide.none,
@@ -645,10 +666,10 @@ class _MuteGroupState extends State<_MuteGroup> {
                   const SizedBox(width: 8),
                   _Button(label: '添加', onTap: _add),
                   const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('支持 * 和 ?，大小写不敏感；只加规则，不动文件。',
-                        style: Tx.faint.copyWith(color: Pal.text4)),
-                  ),
+                  // 规则语法是字段解释（R25 ③）：收进输入行末尾的 i 标，
+                  // 原来这句常驻文字占掉的是整行右侧的空白。
+                  const InfoDot(
+                      text: '支持 * 和 ?，大小写不敏感；只加规则，不动文件。'),
                 ],
               ),
             ),
@@ -676,14 +697,12 @@ class _MuteGroupState extends State<_MuteGroup> {
             if (lib.muteRules.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text('规则已清空，所有文件都按普通文件对待。',
-                    style: Tx.faint.copyWith(height: 1.6)),
+                child: Text('规则已清空', style: Tx.faint.copyWith(height: 1.6)),
               ),
             _SwitchRow(
               title: '不关注条目沉到列表末尾',
-              subtitle: lib.muteSink
-                  ? ''
-                  : '关闭：命中的文件回到正常排序，方便核对。',
+              // 开的时候本来没有第二句，就别留一个空行位：关才有一句状态。
+              subtitle: lib.muteSink ? null : '关闭：命中的文件回到正常排序。',
               value: lib.muteSink,
               onChanged: (_) => lib.toggleMuteSink(),
             ),
@@ -717,7 +736,7 @@ class _TypeRow extends StatelessWidget {
               Icon(_icon, size: 14, color: Pal.text3),
               const SizedBox(width: 8),
               Text(kind.label,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 12,
                       color: Pal.text2,
                       fontWeight: FontWeight.w600)),
@@ -767,17 +786,83 @@ class _TinyChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: active ? Pal.accentSoft : const Color(0x08FFFFFF),
-          borderRadius: BorderRadius.circular(Radii.pill),
+    return FocusRingBox(
+      onActivate: onTap,
+      radius: Radii.pill,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: active ? Pal.accentSoft : Pal.veilSoft,
+            borderRadius: BorderRadius.circular(Radii.pill),
+            // 去掉色相之后，「选中」不能只靠底色深一点：这里给选中态补一圈
+            // 描边（形状信号），未选中留透明边占位，点选时不会左右跳 2px。
+            border: Border.all(
+              color: active ? Pal.accentLine : Colors.transparent,
+              width: Strokes.hairline,
+            ),
+          ),
+          child: Text(label,
+              style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
         ),
-        child: Text(label,
-            style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
       ),
+    );
+  }
+}
+
+/// 配色主题选择器：五档，四套配色。
+///
+/// 单独一行而不是塞进 `_ChoiceRow` 的 trailing：五个中文标签在窄窗口
+/// （半边屏）和 200% 字号下都放不进一行，必须让它们整行换行。
+class _ThemeRow extends StatelessWidget {
+  const _ThemeRow();
+
+  /// 当前实际生效的是哪套：给用户看中文名，也解释「跟随系统」当时跟到了什么。
+  static String _paletteLabel(Palette p) => switch (p.name) {
+        'neutral-dark' => '深色',
+        'neutral-light' => '浅色',
+        'hc-dark' => '深色高对比',
+        'hc-light' => '浅色高对比',
+        _ => p.name,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: themeController,
+      builder: (context, _) {
+        final c = themeController;
+        final sys = '${c.systemBrightness == Brightness.light ? '浅色' : '深色'}'
+            '${c.systemHighContrast ? ' · 高对比开' : ' · 高对比关'}';
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('配色主题', style: Tx.body2.copyWith(color: Pal.text2)),
+              const SizedBox(height: 1),
+              Text(
+                '当前生效：${_paletteLabel(c.palette)} · 系统：$sys',
+                style: Tx.faint.copyWith(height: 1.5),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in ThemeChoice.values)
+                    _TinyChip(
+                      label: t.label,
+                      active: c.choice == t,
+                      onTap: () => themeController.set(t),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -796,20 +881,23 @@ class _Button extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final off = disabled || onTap == null;
-    return GestureDetector(
-      onTap: off ? null : onTap,
-      child: Opacity(
-        opacity: off ? 0.45 : 1,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: danger ? const Color(0x1FE0776B) : const Color(0x0FFFFFFF),
-            borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(
-                color: danger ? const Color(0x55E0776B) : Colors.transparent),
+    return FocusRingBox(
+      onActivate: off ? null : onTap,
+      child: GestureDetector(
+        onTap: off ? null : onTap,
+        child: Opacity(
+          opacity: off ? 0.45 : 1,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: danger ? Pal.dangerSurface : Pal.veilHover,
+              borderRadius: BorderRadius.circular(Radii.control),
+              border: Border.all(
+                  color: danger ? Pal.dangerLine : Colors.transparent),
+            ),
+            child: Text(label,
+                style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
           ),
-          child: Text(label,
-              style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
         ),
       ),
     );
@@ -848,7 +936,7 @@ class _ModuleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         children: [
@@ -981,7 +1069,7 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
       error ?? (_savedFlash == flashKey ? '已生效' : null);
 
   Color? _feedbackColor(String? error) =>
-      error != null ? const Color(0xFFE08585) : Pal.green;
+      error != null ? Pal.danger : Pal.ok;
 
   @override
   Widget build(BuildContext context) {
@@ -996,8 +1084,7 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
         _Row(
           icon: Icons.timer_outlined,
           title: '单文件写入超时阈值',
-          subtitle:
-              '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
+          info: '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
           feedback: _feedback(_timeoutError, 'timeout'),
           feedbackColor: _feedbackColor(_timeoutError),
           trailing: _NumberField(
@@ -1010,7 +1097,7 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
         _Row(
           icon: Icons.refresh,
           title: '超时后重试次数',
-          subtitle: '只重试进程级超时；允许 0–${MetaWriteConfig.maxRetries} 次。非超时失败不重写。',
+          info: '只重试进程级超时；允许 0–${MetaWriteConfig.maxRetries} 次。非超时失败不重写。',
           feedback: _feedback(_retriesError, 'retries'),
           feedbackColor: _feedbackColor(_retriesError),
           trailing: _NumberField(
@@ -1057,7 +1144,7 @@ class _NumberField extends StatelessWidget {
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
               filled: true,
-              fillColor: const Color(0x0FFFFFFF),
+              fillColor: Pal.veilHover,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(Radii.control),
                 borderSide: BorderSide.none,
@@ -1197,8 +1284,6 @@ class _PermGroupState extends State<_PermGroup> {
                     : 'App Sandbox 是开着的，全盘索引读不到任意路径；桌面版发布包应显式关掉它。',
             trailing: const SizedBox.shrink(),
           ),
-        if (r == null)
-          Text('启动服务后点「重新检查」。', style: Tx.faint.copyWith(height: 1.6)),
         if (r != null)
           for (final item in r.items)
             _Row(
@@ -1213,17 +1298,17 @@ class _PermGroupState extends State<_PermGroup> {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: item.read
-                      ? const Color(0x1F6FD08C)
+                      ? Pal.okSurface
                       : item.denied
-                          ? const Color(0x1FE0776B)
-                          : const Color(0x0FFFFFFF),
+                          ? Pal.dangerSurface
+                          : Pal.veilHover,
                   borderRadius: BorderRadius.circular(Radii.pill),
                 ),
                 child: Text(
                   item.statusLabel,
                   style: Tx.faint.copyWith(
                     color: item.read
-                        ? const Color(0xFF6FD08C)
+                        ? Pal.ok
                         : item.denied
                             ? Pal.danger
                             : Pal.text3,

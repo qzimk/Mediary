@@ -13,6 +13,7 @@ import '../library.dart';
 import '../meta/edit.dart';
 import '../meta/segments.dart';
 import '../meta/spec.dart';
+import '../meta/task_source.dart';
 import '../models.dart';
 import '../perf.dart';
 import '../perf/frames.dart' show BuildProbe, BuildBeat;
