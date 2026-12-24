@@ -31,6 +31,7 @@ superseded_by: null
 | 设计意图与 token 语义（**不是数值**） | [`docs/设计系统.md`](设计系统.md) | 生效中（2026-12-08 快照） |
 | 提交信息怎么写 | [`docs/COMMITS.md`](COMMITS.md) | 生效中（钩子强制） |
 | 版本号怎么编 | [`docs/VERSIONING.md`](VERSIONING.md) + [ADR-0002](adr/0002-four-part-version.md) | 生效中（工具链读） |
+| 有几个工作区、哪条分支在哪、哪些能删 | [`docs/工作区与分支.md`](工作区与分支.md) | 生效中（快照，以 `git worktree list` 为准） |
 | 某个决定当初为什么这么定 | [`docs/adr/`](adr/) | 生效中（永久，不复用编号） |
 | 某个版本发了什么 | [`docs/release/release-notes-<四段>.md`](release/) + `git tag` | 生效中（tag 是权威） |
 | 跨平台现状 | [`docs/跨平台.md`](跨平台.md) | 生效中（2026-12-06 快照） |
@@ -65,6 +66,7 @@ Mediary/
 │  ├─ COMMITS.md                ← 提交信息规范（钩子读）
 │  ├─ VERSIONING.md             ← 四段版本号规则（工具读）
 │  ├─ 跨平台.md / 预览器.md       ← 两份现状表
+│  ├─ 工作区与分支.md             ← 工作区（worktree）与分支清单
 │  ├─ roadmap.md                ← 需求池（按版本）
 │  ├─ 总Trae上下文.md            ← 多会话协作的纪律、踩坑与沟通路由
 │  ├─ spec/                     ← 规则与规格（"应该是什么样"）

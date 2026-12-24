@@ -155,13 +155,30 @@ class FrameSampler {
       // 之间的等待。这段大，说明 UI isolate 在帧外被别的同步活儿占着（不是
       // 组件建得慢）；`build` 大才是建树的锅。
       if (t.totalSpan.inMicroseconds > 100000) {
-        final wait = t.timestampInMicroseconds(FramePhase.buildStart) -
-            t.timestampInMicroseconds(FramePhase.vsyncStart);
         traceLog('SLOWFRAME wait=${(wait / 1000).toStringAsFixed(1)}'
             ' build=${(t.buildDuration.inMicroseconds / 1000).toStringAsFixed(1)}'
             ' raster=${rasterMs.toStringAsFixed(1)}'
             ' prevRaster=${_lastRasterMs.toStringAsFixed(1)}'
             ' ${FramePhaseProbe.reading}');
+      }
+      // 30–100ms 这一档以前是盲区：`SLOWFRAME` 只认 >100ms，`WAITFRAME`
+      // 只认 `wait ≥ 20ms`，于是「总时长 41ms、build 36ms」这种帧一条日志都
+      // 不留——S2 滚到底的持续段恰好卡在这一档，事后没法判责。
+      // 这一行只补观测，不参与任何判定：把一帧拆成 wait（帧外占着）/
+      // build（建树+布局+绘制）/ gap（交出去等光栅）/ raster（光栅线程），
+      // 再带上布局、绘制读数与帧外同步块的名字。
+      if (t.totalSpan.inMicroseconds >= 30000 &&
+          t.totalSpan.inMicroseconds <= 100000) {
+        traceLog('MIDFRAME'
+            ' total=${(t.totalSpan.inMicroseconds / 1000).toStringAsFixed(1)}'
+            ' wait=${(wait / 1000).toStringAsFixed(1)}'
+            ' build=${(t.buildDuration.inMicroseconds / 1000).toStringAsFixed(1)}'
+            ' gap=${(gap / 1000).toStringAsFixed(1)}'
+            ' raster=${rasterMs.toStringAsFixed(1)}'
+            ' prevRaster=${_lastRasterMs.toStringAsFixed(1)}'
+            ' phase=${tracePhase.isEmpty ? '-' : tracePhase}'
+            ' ${FramePhaseProbe.reading}'
+            ' marks=[${IsolateLedger.recent(DateTime.now()).join(' ')}]');
       }
       _lastRasterMs = rasterMs;
     }
