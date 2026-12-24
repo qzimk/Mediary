@@ -14,6 +14,7 @@ import 'imps/audition.dart';
 import 'imps/cover.dart';
 import 'imps/local_service.dart';
 import 'imps/mesh.dart';
+import 'imps/mesh_texture.dart';
 import 'imps/zip.dart';
 import 'perf.dart';
 import 'perf/frames.dart';
@@ -1005,7 +1006,7 @@ class ThumbEngine {
         duration: duration.isFinite ? duration : null,
         width: w,
         height: h,
-        color: '#1b2028',
+        color: '#181818',
       );
     } finally {
       await sampler.dispose();
@@ -1204,6 +1205,30 @@ class ThumbEngine {
     throw StateError('no bytes');
   }
 
+  /// 同目录取外部资源（OBJ 的 `.mtl`、`map_Kd` 贴图）。拿不到就返回 null：
+  /// 没有材质的模型照样出图，不能因为缺一个副产品就把整张缩略图降级。
+  Future<Uint8List?> _siblingOf(MediaItem item, String ref) async {
+    final abs = item.absPath;
+    if (abs == null) return null;
+    try {
+      return await readSiblingBytes(abs, ref);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// OBJ 头部 `mtllib` 指到的材质文本；没有就 null。
+  Future<String?> _mtlOf(MediaItem item, Uint8List bytes) async {
+    final head = bytes.length > 65536 ? bytes.sublist(0, 65536) : bytes;
+    final m = RegExp(r'^\s*mtllib\s+(.+)$', multiLine: true)
+        .firstMatch(utf8.decode(head, allowMalformed: true));
+    final name = m?.group(1)?.trim();
+    if (name == null || name.isEmpty) return null;
+    final mtl = await _siblingOf(item, name);
+    if (mtl == null) return null;
+    return utf8.decode(mtl, allowMalformed: true);
+  }
+
   /// One place that decides where a media element should read from:
   /// local service (desktop), browser File handle (picker), or demo asset.
   ///
@@ -1268,7 +1293,7 @@ class ThumbEngine {
       return ThumbResult(
         bytes: r.png,
         aspect: r.height <= 0 ? 1.32 : (r.height / r.width).toDouble(),
-        color: '#1b2028',
+        color: '#181818',
         width: r.width.toInt(),
         height: r.height.toInt(),
       );
@@ -1337,14 +1362,21 @@ class ThumbEngine {
   /// 3D files are visual, so they must produce a real picture. We read the mesh
   /// and rasterise a three-quarter view ourselves — no WebGL context per card,
   /// which is what would make a grid of models unusable.
+  ///
+  /// 缩略图也带文件自带的材质：白模在网格里根本分不清是哪个文件。贴图只解
+  /// 一张 256 见方（见 `imps/mesh_texture.dart`），解不出来就退回基色。
   Future<ThumbResult> _modelThumb(MediaItem item) async {
     // A thumbnail is not worth decoding a huge scene for.
     if (item.size > 64 * 1024 * 1024) return _placeholder(item);
     final bytes = await _bytesOf(item);
     _sniff(item, bytes);
     await _breathe();
-    final mesh = readMesh(item.ext, bytes);
+    final mtlText = item.ext == 'obj' ? await _mtlOf(item, bytes) : null;
+    final mesh = readMesh(item.ext, bytes, mtlText: mtlText);
     if (mesh == null || mesh.isEmpty) return _placeholder(item);
+    if (mesh.materials.isNotEmpty) {
+      await attachMeshTextures(mesh, resolveRef: (ref) => _siblingOf(item, ref));
+    }
 
     const size = 448;
     // Chunked rasterisation: the software z-buffer is the heaviest CPU job in

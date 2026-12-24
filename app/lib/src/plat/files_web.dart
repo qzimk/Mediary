@@ -114,6 +114,12 @@ void revokeObjectUrl(String url) {
   } catch (_) {}
 }
 
+/// 浏览器里没有「路径」这个概念（挑目录拿到的是 File 句柄），同目录资源解不出来。
+/// 返回 null 让调用方退回「无材质」这一档，不报错。
+Future<Uint8List?> readSiblingBytes(String absPath, String ref,
+        {int maxBytes = 8 * 1024 * 1024}) async =>
+    null;
+
 Future<Uint8List?> inflateRaw(Uint8List compressed) async {
   try {
     final blob = web.Blob(<JSAny>[compressed.toJS].toJS);

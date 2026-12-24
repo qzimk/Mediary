@@ -396,7 +396,9 @@ late final String ext = extOf(name);
   }
 
   String get mime => mimeFor(name);
-  bool get previewable => kind.previewable;
+  /// 3D 只有 stl / obj / glb 有内置解析器（ADR-0003），其余模型扩展名仍不可预览。
+  bool get previewable =>
+      kind == MediaKind.model ? kMeshExts.contains(ext) : kind.previewable;
   bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
   /// Formats we can turn into a real picture: photos, SVG, a video frame, a
   /// rasterised 3D mesh, or a deck's embedded first-slide preview.

@@ -3,6 +3,7 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'types.dart';
@@ -176,6 +177,30 @@ Future<PickedFile?> localFileAt(String path) async {
 String? objectUrlFor(Uint8List bytes, String mime) => null;
 
 void revokeObjectUrl(String url) {}
+
+/// 读「主文件的同目录资源」：OBJ 的 `.mtl`、`.mtl` 里 `map_Kd` 指的贴图。
+///
+/// 为什么不走本地索引服务：`/api/file` 只服务**索引里登记过**的路径（安全边界），
+/// 而 `.mtl` 这类副产品本来就不入库，问它永远是 403。桌面端这里直接按路径读，
+/// 并且只允许同目录下的相对文件名（不含 `..`、不以分隔符开头），避免把「预览
+/// 一个模型」变成「任意文件读取」。
+Future<Uint8List?> readSiblingBytes(String absPath, String ref,
+    {int maxBytes = 8 * 1024 * 1024}) async {
+  final clean = ref.replaceAll('\\', '/');
+  if (clean.isEmpty || clean.contains('..') || clean.startsWith('/')) return null;
+  final cut = math.max(absPath.lastIndexOf('\\'), absPath.lastIndexOf('/'));
+  if (cut <= 0) return null;
+  try {
+    final f = File('${absPath.substring(0, cut + 1)}'
+        '${clean.replaceAll('/', Platform.pathSeparator)}');
+    if (!f.existsSync()) return null;
+    final len = f.lengthSync();
+    if (len > maxBytes) return null;
+    return await f.readAsBytes();
+  } catch (_) {
+    return null;
+  }
+}
 
 Future<Uint8List?> inflateRaw(Uint8List compressed) async {
   try {
