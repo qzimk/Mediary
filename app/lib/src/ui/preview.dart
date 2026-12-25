@@ -25,6 +25,7 @@ import '../plat/pdf.dart';
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
+import '../imps/exif.dart';
 import '../imps/local_service.dart';
 import 'common.dart';
 import 'busy.dart';
@@ -1145,6 +1146,27 @@ class _Bar extends StatelessWidget {
 }
 
 /* ---------------- image ---------------- */
+
+/// 在原始像素范围内等比缩小，宽和高都不能超过屏幕所需。EXIF 转置照片按
+/// 摆正后的宽高计算，再把目标尺寸换回归档像素坐标。
+ui.TargetImageSize previewDecodeSize(
+  int intrinsicWidth,
+  int intrinsicHeight,
+  int maxWidth,
+  int maxHeight, {
+  int orientation = 1,
+}) {
+  final rotated = orientation >= 5 && orientation <= 8;
+  final sourceW = rotated ? intrinsicHeight : intrinsicWidth;
+  final sourceH = rotated ? intrinsicWidth : intrinsicHeight;
+  final scale = math.min(1.0, math.min(maxWidth / sourceW, maxHeight / sourceH));
+  final displayW = math.max(1, (sourceW * scale).floor());
+  final displayH = math.max(1, (sourceH * scale).floor());
+  return rotated
+      ? ui.TargetImageSize(width: displayH, height: displayW)
+      : ui.TargetImageSize(width: displayW, height: displayH);
+}
+
 class _ImageStage extends StatefulWidget {
   const _ImageStage({required this.item, required this.thumbs});
   final MediaItem item;
@@ -1197,12 +1219,9 @@ class _ImageStageState extends State<_ImageStage> {
   /// 现在卡在哪一步。文案是真实阶段，不是「请稍候」。
   String _phase = '读取文件';
 
-  /// 解码目标宽度：按窗口实际像素来，留一倍余量给缩放，但封顶 2560。
-  ///
-  /// 以前固定 `cacheWidth: 2400`，等于不管窗口多大都解一张 2400px 的图；
-  /// 而 6000×4000 的原图被压到 2400 之后仍然要 2400×1600×4 ≈ 15MB，
-  /// 连着切几张就是几十兆的瞬时占用。
+  /// 解码目标按窗口实际像素计算，宽、高都受限且都不放大原图。
   int _targetW = 1600;
+  int _targetH = 1200;
 
   final TransformationController _controller = TransformationController();
 
@@ -1214,6 +1233,7 @@ class _ImageStageState extends State<_ImageStage> {
     final mq = MediaQuery.maybeOf(context);
     if (mq != null) {
       _targetW = (mq.size.width * mq.devicePixelRatio * 0.9).round().clamp(900, 2560);
+      _targetH = (mq.size.height * mq.devicePixelRatio * 0.9).round().clamp(600, 2560);
     }
     if (!_started) {
       _started = true;
@@ -1320,8 +1340,7 @@ class _ImageStageState extends State<_ImageStage> {
   Future<void> _loadBody({bool hi = false}) async {
     final token = ++_token;
     final item = widget.item;
-    // 全清目标宽度在闭包外算好：升清那一跳与第一跳共用同一个值。
-    final full = _wantWidth(item);
+    var needsHighRes = false;
     _pvMem(hi ? 'start-hi' : 'start');
     try {
       // 取字节 + 解码都算「用户正在等的活」，走焦点档：
@@ -1345,17 +1364,27 @@ class _ImageStageState extends State<_ImageStage> {
           item.signature ??= sniffSignature(bytes);
           return (bytes, null);
         }
-        // 只降不升：原图本来就只有 300px 宽，`targetWidth: 1600` 会让 Skia
-        // 把它放大解成 1600px——白烧几 MB 内存，还会让底部百分比按放大后的
-        // 尺寸算，一张小图显示成 36%。索引里有原始宽高，拿它封顶。
+        // 只降不升，并按真实宽高同时限制两条边；窄长图不能再拿短边当目标宽度。
         // 第一跳只要「够看」：全清留到停手之后（见 [_stageW] 的说明）。
-        final want = hi ? full : math.min(full, _stageW);
+        final maxW = hi ? _targetW : math.min(_targetW, _stageW);
+        final maxH = hi ? _targetH : math.min(_targetH, _stageW);
+        final orientation = jpegOrientation(bytes);
         // 解码这一段单独记账：它是预览打开路径上唯一按「原图像素」走的活，
         // `getNextFrame` 回来的位图还要在光栅线程上传一次（1600px 宽 ≈ 10MB），
         // 帧外的 55–85ms 到底是它还是别的东西，看这行的名字就知道。
         final frame = await traceSpanAsync('pvDecode', () async {
-          final codec =
-              await ui.instantiateImageCodec(bytes, targetWidth: want);
+          final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+          final codec = await ui.instantiateImageCodecWithSize(
+            buffer,
+            getTargetSize: (width, height) {
+              final target = previewDecodeSize(width, height, maxW, maxH, orientation: orientation);
+              if (!hi) {
+                final full = previewDecodeSize(width, height, _targetW, _targetH, orientation: orientation);
+                needsHighRes = target.width != full.width || target.height != full.height;
+              }
+              return target;
+            },
+          );
           try {
             return await codec.getNextFrame();
           } finally {
@@ -1400,7 +1429,7 @@ class _ImageStageState extends State<_ImageStage> {
       }
       // 这一跳是「够看」版：排一次停手升清。全清那一跳落地后就不再排，
       // 所以同一时刻最多只有一张大图在内存里。
-      if (!hi && image != null && full > _stageW) _scheduleHighRes(token);
+      if (!hi && image != null && needsHighRes) _scheduleHighRes(token);
     } catch (_) {
       if (mounted && token == _token) {
         setState(() {
@@ -1411,16 +1440,13 @@ class _ImageStageState extends State<_ImageStage> {
     }
   }
 
-  /// 实际解码宽度：不超过原图宽度。
-  ///
-  /// `targetWidth` 是「无论原图多大都解成这么宽」，原图更小时等于强行放大——
-  /// 小图（图标、表情包、截图缩略）会白白解出一张大位图，底部百分比也跟着失真。
-  int _wantWidth(MediaItem item) {
-    final w = item.width, h = item.height;
-    // 用「短边」当上限：EXIF 方向 5–8 会让解码结果宽高互换（存 400×300、
-    // 解出 300×400），拿短边封顶两头都安全，既不会放大也不会显著损失清晰度。
+  /// 动图仍由 Image.memory 逐帧解码，目标尺寸与静图使用同一套计算。
+  int _animatedWidth(Uint8List bytes) {
+    final item = widget.item;
+    final w = item.pixelWidth ?? item.width;
+    final h = item.pixelHeight ?? item.height;
     if (w != null && h != null && w > 0 && h > 0) {
-      return math.min(_targetW, math.min(w, h));
+      return previewDecodeSize(w, h, _targetW, _targetH, orientation: jpegOrientation(bytes)).width ?? w;
     }
     return _targetW;
   }
@@ -1463,7 +1489,7 @@ class _ImageStageState extends State<_ImageStage> {
           child: Image.memory(
             _bytes!,
             fit: BoxFit.contain,
-            cacheWidth: _wantWidth(widget.item),
+            cacheWidth: _animatedWidth(_bytes!),
             filterQuality: FilterQuality.medium,
           ),
         ),
@@ -1484,7 +1510,7 @@ class _ImageStageState extends State<_ImageStage> {
           fit: BoxFit.fill,
           width: double.infinity,
           height: double.infinity,
-          filterQuality: FilterQuality.medium,
+          filterQuality: FilterQuality.high,
         ),
       ),
     );
@@ -1727,6 +1753,27 @@ class _VideoStageState extends State<_VideoStage> {
         if (mounted) setState(() => _error = e);
       });
       final controller = VideoController(player);
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        // media_kit 已负责硬解与回退；这里只提高 mpv 的色彩缩放和最终缩放质量。
+        // 精确跳转对本地文件很有用：不再只落在附近关键帧上。
+        const properties = <String, String>{
+          'scale': 'ewa_lanczos',
+          'cscale': 'ewa_lanczos',
+          'dscale': 'mitchell',
+          'correct-downscaling': 'yes',
+          'sigmoid-upscaling': 'yes',
+          'deband': 'yes',
+          'hr-seek': 'yes',
+        };
+        for (final entry in properties.entries) {
+          await platform.setProperty(entry.key, entry.value);
+        }
+      }
+      if (!mounted) {
+        await player.dispose();
+        return;
+      }
       _player = player;
       _controller = controller;
       // 时长是异步到的：不重建的话底部时间码会一直停在 00:00 / 00:00。
@@ -1736,8 +1783,9 @@ class _VideoStageState extends State<_VideoStage> {
       // 第一帧到了没有：解码器报出有效画面尺寸就是到了。
       // 之前这里没有这道门，窗口里是黑的、播放键在中间，看着像打不开。
       _frameSub = player.stream.videoParams.listen((VideoParams v) {
-        if (!mounted || _hasFrame) return;
+        if (!mounted) return;
         final dw = v.dw, dh = v.dh;
+        // 尺寸或旋转信息变化也要重建，不能只认第一次出帧。
         if ((dw ?? 0) > 0 && (dh ?? 0) > 0) setState(() => _hasFrame = true);
       });
       // 不自动播：进预览先给一帧画面，和看图一样「先看住」，再决定播不播。
@@ -1781,12 +1829,14 @@ class _VideoStageState extends State<_VideoStage> {
   }
 
   double get _aspect {
-    final w = widget.item.width, h = widget.item.height;
-    if (w != null && h != null && w > 0 && h > 0) return w / h;
-    // 索引里没有尺寸时，问一下解码器拿到的实际画面尺寸。
+    // 解码器的显示尺寸包含旋转和像素宽高比，优先于索引里的存储尺寸。
     final v = _player?.state.videoParams;
+    final aspect = v?.aspect;
+    if (aspect != null && aspect.isFinite && aspect > 0) return aspect;
     final dw = v?.dw, dh = v?.dh;
     if (dw != null && dh != null && dw > 0 && dh > 0) return dw / dh;
+    final w = widget.item.width, h = widget.item.height;
+    if (w != null && h != null && w > 0 && h > 0) return w / h;
     return 16 / 9;
   }
 
@@ -1841,6 +1891,7 @@ class _VideoStageState extends State<_VideoStage> {
                         controller: _controller!,
                         fit: BoxFit.contain,
                         fill: Colors.black,
+                        filterQuality: FilterQuality.high,
                         controls: NoVideoControls,
                         wakelock: false,
                       ),
@@ -2762,6 +2813,40 @@ class _AudioStageState extends State<_AudioStage> {
   double _pos = 0;
   double _dur = 0;
   double _vol = 0.85;
+  List<double> _eq = List<double>.filled(audioEqualizerFrequencies.length, 0);
+
+  static const String _eqPrefsKey = 'mediary.audio.equalizer.v1';
+
+  static List<double> _readEqualizer() {
+    try {
+      final raw = jsonDecode(lsGet(_eqPrefsKey) ?? '');
+      if (raw is List && raw.length == audioEqualizerFrequencies.length) {
+        final gains = <double>[];
+        for (final value in raw) {
+          if (value is! num || !value.isFinite) return List<double>.filled(audioEqualizerFrequencies.length, 0);
+          gains.add(value.toDouble().clamp(-12.0, 12.0).toDouble());
+        }
+        return gains;
+      }
+    } catch (_) {}
+    return List<double>.filled(audioEqualizerFrequencies.length, 0);
+  }
+
+  void _applyEqualizer(List<double> gains) {
+    if (!mounted) return;
+    final next = List<double>.from(gains);
+    setState(() => _eq = next);
+    lsSet(_eqPrefsKey, jsonEncode(next));
+    final setEqualizer = _clip?.setEqualizer;
+    if (setEqualizer != null) unawaited(setEqualizer(next));
+  }
+
+  void _showEqualizer() {
+    unawaited(showDialog<void>(
+      context: context,
+      builder: (_) => AudioEqualizerDialog(initial: _eq, onChanged: _applyEqualizer),
+    ));
+  }
 
   /// 还在准备（取 URL、开解码后端、量时长）。
   ///
@@ -2776,6 +2861,7 @@ class _AudioStageState extends State<_AudioStage> {
   @override
   void initState() {
     super.initState();
+    _eq = _readEqualizer();
     _init();
     _cover();
   }
@@ -2798,7 +2884,7 @@ class _AudioStageState extends State<_AudioStage> {
       }
       _url = url;
       // 计时：首次建播放器是同步装载内核，慢在哪儿只能靠这条读数。
-      final clip = traceCalc('audio-open', () => openAudioClip(url, volume: _vol));
+      final clip = traceCalc('audio-open', () => openAudioClip(url, volume: _vol, equalizer: _eq));
       if (clip == null) {
         if (mounted) setState(() => _dur = widget.item.duration ?? 0);
         return;
@@ -2806,7 +2892,7 @@ class _AudioStageState extends State<_AudioStage> {
       _clip = clip;
       clip.play();
       _playing = true;
-      _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (!mounted || _clip == null) return;
         final c = _clip!;
         setState(() {
@@ -3020,6 +3106,14 @@ class _AudioStageState extends State<_AudioStage> {
                       ),
                     ),
                   ),
+                  if (_clip?.setEqualizer != null) ...[
+                    const SizedBox(width: 12),
+                    _VBtn(
+                      label: '均衡器',
+                      strong: _eq.any((gain) => gain.abs() >= 0.01),
+                      onTap: _showEqualizer,
+                    ),
+                  ],
                 ],
               ),
             if (_offline && widget.item.absPath != null) ...[
@@ -3050,6 +3144,133 @@ class _AudioStageState extends State<_AudioStage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class AudioEqualizerDialog extends StatefulWidget {
+  const AudioEqualizerDialog({required this.initial, required this.onChanged});
+
+  final List<double> initial;
+  final ValueChanged<List<double>> onChanged;
+
+  @override
+  State<AudioEqualizerDialog> createState() => _AudioEqualizerDialogState();
+}
+
+class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
+  late List<double> _gains = List<double>.from(widget.initial);
+  late String _preset = audioEqualizerPresetFor(_gains);
+
+  void _apply(List<double> next, {String preset = '自定义'}) {
+    setState(() {
+      _gains = List<double>.from(next);
+      _preset = preset;
+    });
+    widget.onChanged(List<double>.unmodifiable(_gains));
+  }
+
+  String _frequencyLabel(int frequency) => frequency >= 1000 ? '${frequency ~/ 1000}k' : '$frequency';
+
+  @override
+  Widget build(BuildContext context) {
+    final presets = <String>[
+      ...audioEqualizerPresets.keys,
+      if (_preset == '自定义') '自定义',
+    ];
+    return AlertDialog(
+      backgroundColor: Pal.bg2,
+      title: const Text('均衡器'),
+      contentPadding: const EdgeInsets.fromLTRB(24, 12, 24, 8),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Text('预设', style: TextStyle(fontSize: 12, color: Pal.inkSoft)),
+                const SizedBox(width: 12),
+                DropdownButton<String>(
+                  value: _preset,
+                  dropdownColor: Pal.bg2,
+                  underline: const SizedBox.shrink(),
+                  style: TextStyle(fontSize: 12, color: Pal.inkHigh),
+                  items: [
+                    for (final preset in presets)
+                      DropdownMenuItem<String>(value: preset, child: Text(preset)),
+                  ],
+                  onChanged: (preset) {
+                    final gains = audioEqualizerPresets[preset];
+                    if (gains != null) _apply(gains, preset: preset!);
+                  },
+                ),
+                const Spacer(),
+                Text('±12 dB · 实时生效', style: TextStyle(fontSize: 11, color: Pal.inkFaint)),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (var i = 0; i < audioEqualizerFrequencies.length; i++)
+                  SizedBox(
+                    width: 46,
+                    child: Column(
+                      children: [
+                        Text(
+                          _frequencyLabel(audioEqualizerFrequencies[i]),
+                          style: TextStyle(fontSize: 10, color: Pal.inkSoft),
+                        ),
+                        const SizedBox(height: 4),
+                        SizedBox(
+                          width: 32,
+                          height: 112,
+                          child: RotatedBox(
+                            quarterTurns: 3,
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 2,
+                                activeTrackColor: Pal.accent2,
+                                inactiveTrackColor: Pal.veilStrong,
+                                thumbColor: Pal.inkMax,
+                                overlayShape: SliderComponentShape.noOverlay,
+                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                              ),
+                              child: Slider(
+                                value: _gains[i],
+                                min: -12,
+                                max: 12,
+                                divisions: 48,
+                                onChanged: (value) {
+                                  final next = List<double>.from(_gains);
+                                  next[i] = value;
+                                  _apply(next);
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _gains[i] == 0 ? '0' : _gains[i].toStringAsFixed(1),
+                          style: TextStyle(fontSize: 9, color: Pal.inkFaint, fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => _apply(audioEqualizerPresets['原声']!, preset: '原声'),
+          child: const Text('重置'),
+        ),
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭')),
+      ],
     );
   }
 }

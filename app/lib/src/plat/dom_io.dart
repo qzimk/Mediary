@@ -17,10 +17,21 @@ import 'types.dart';
 bool get supportsEmbeddedViews => false;
 
 /// 图片内嵌视图：桌面用 `Image.memory` 自己画，不走这里。
-String? hostImage({required String url, String fit = 'contain', String maxWidth = '88%', String maxHeight = '88%'}) => null;
+String? hostImage({
+  required String url,
+  String fit = 'contain',
+  String maxWidth = '88%',
+  String maxHeight = '88%',
+}) =>
+    null;
 
 /// 视频内嵌视图：需要解码后端，首版没有。
-String? hostVideo({required String url, required double width, required double height}) => null;
+String? hostVideo({
+  required String url,
+  required double width,
+  required double height,
+}) =>
+    null;
 
 /// PDF 内嵌视图：需要 pdfium / pdf.js，首版没有。
 String? hostPdf({required String url, required Uint8List bytes}) => null;
@@ -29,7 +40,11 @@ String? hostPdf({required String url, required Uint8List bytes}) => null;
 String? hostHtmlDocument(String html, {String sandbox = ''}) => null;
 
 /// 渲染并验证一张 HTML 卡片：桌面端不渲染，直接让调用方退回普通缩略图。
-String? hostHtmlProbing(String html, {required void Function(bool painted) onPainted}) => null;
+String? hostHtmlProbing(
+  String html, {
+  required void Function(bool painted) onPainted,
+}) =>
+    null;
 
 /// 音频句柄：桌面端走 libmpv（与视频同一个内核）。
 ///
@@ -39,8 +54,11 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
 /// 现在每个句柄打开时显式把 rate 钉在 1.0，这是唯一可信的口径：
 /// 播放速率由应用决定，不由宿主环境继承。
 Player? _audioPlayer;
+int _audioGeneration = 0;
 
-Player get _ap => _audioPlayer ??= Player(configuration: const PlayerConfiguration(title: 'Mediary'));
+Player get _ap => _audioPlayer ??= Player(
+      configuration: const PlayerConfiguration(title: 'Mediary'),
+    );
 
 /// 预热音频内核：第一次建 [Player] 会同步装载 libmpv / 建音频输出，实测把
 /// UI isolate 卡住约 100ms（`hb@..100`，S12 打开音频那一段最大的一帧就是它）。
@@ -53,27 +71,63 @@ void prewarmAudioEngine() {
   } catch (_) {}
 }
 
-AudioClip? openAudioClip(String url, {double volume = 1}) {
+AudioClip? openAudioClip(
+  String url, {
+  double volume = 1,
+  List<double> equalizer = const <double>[],
+}) {
   try {
     final player = _ap;
+    final generation = ++_audioGeneration;
+    var disposed = false;
+    bool active() => !disposed && generation == _audioGeneration;
+
+    Future<void> applyEqualizer(List<double> gains) async {
+      if (!active()) return;
+      final platform = player.platform;
+      if (platform is! NativePlayer) return;
+      try {
+        await platform.setProperty('af', buildAudioEqualizerFilter(gains));
+      } catch (_) {}
+    }
+
     // 显式 1.0：mpv 的 speed 是实例级的，上一个文件留下的 2× 会跟到下一个。
     unawaited(player.open(Media(url), play: false));
     unawaited(player.setRate(1.0));
     unawaited(player.setVolume((volume * 100).clamp(0, 100)));
+    // 新句柄总是明确设置滤镜：普通试听也要清掉上一个预览留下的均衡器。
+    unawaited(applyEqualizer(equalizer));
     return AudioClip(
       play: () async {
+        if (!active()) return;
         await player.setRate(1.0);
-        await player.play();
+        if (active()) await player.play();
       },
-      pause: () => player.pause(),
-      seek: (seconds) => player.seek(Duration(milliseconds: (seconds * 1000).round())),
-      setVolume: (v) => player.setVolume((v * 100).clamp(0, 100)),
-      position: () => player.state.position.inMilliseconds / 1000.0,
-      duration: () => player.state.duration.inMilliseconds / 1000.0,
-      paused: () => !player.state.playing,
+      pause: () {
+        if (active()) unawaited(player.pause());
+      },
+      seek: (seconds) {
+        if (active()) {
+          unawaited(
+            player.seek(Duration(milliseconds: (seconds * 1000).round())),
+          );
+        }
+      },
+      setVolume: (v) {
+        if (active()) unawaited(player.setVolume((v * 100).clamp(0, 100)));
+      },
+      setEqualizer: applyEqualizer,
+      position: () =>
+          active() ? player.state.position.inMilliseconds / 1000.0 : 0,
+      duration: () =>
+          active() ? player.state.duration.inMilliseconds / 1000.0 : 0,
+      paused: () => !active() || !player.state.playing,
       dispose: () {
-        // 不停其它实例：只把当前声音收住，句柄销毁后定时器也就停了。
-        player.pause();
+        if (disposed) return;
+        final ownsPlayer = generation == _audioGeneration;
+        disposed = true;
+        // 旧预览晚于新预览销毁时，不能把共享播放器里的新声音一起暂停。
+        if (ownsPlayer) unawaited(player.pause());
       },
     );
   } catch (_) {
@@ -98,12 +152,16 @@ String _prefsFilePath() {
   String dir;
   if (Platform.isWindows) {
     final appData = env['APPDATA'];
-    dir = (appData != null && appData.isNotEmpty) ? '$appData\\Mediary' : '${env['USERPROFILE'] ?? '.'}\\Mediary';
+    dir = (appData != null && appData.isNotEmpty)
+        ? '$appData\\Mediary'
+        : '${env['USERPROFILE'] ?? '.'}\\Mediary';
   } else if (Platform.isMacOS) {
     dir = '${env['HOME'] ?? '.'}/Library/Application Support/Mediary';
   } else {
     final xdg = env['XDG_CONFIG_HOME'];
-    dir = (xdg != null && xdg.isNotEmpty) ? '$xdg/Mediary' : '${env['HOME'] ?? '.'}/.config/Mediary';
+    dir = (xdg != null && xdg.isNotEmpty)
+        ? '$xdg/Mediary'
+        : '${env['HOME'] ?? '.'}/.config/Mediary';
   }
   final sep = Platform.pathSeparator;
   return '$dir${sep}prefs.json';
@@ -221,7 +279,9 @@ Future<void> openHtmlInNewWindow(String html) async {
     final sep = Platform.pathSeparator;
     final dir = Directory('${Directory.systemTemp.path}${sep}mediary-preview');
     dir.createSync(recursive: true);
-    final file = File('${dir.path}${sep}page-${DateTime.now().microsecondsSinceEpoch}.html');
+    final file = File(
+      '${dir.path}${sep}page-${DateTime.now().microsecondsSinceEpoch}.html',
+    );
     await file.writeAsString(html);
     await openWithSystem(file.path);
   } catch (_) {}
@@ -245,16 +305,25 @@ Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
   try {
     if (Platform.isWindows) {
       final winPath = absPath.replaceAll('/', r'\');
-      await Process.start('explorer.exe', ['/select,$winPath'], mode: ProcessStartMode.detached);
+      await Process.start(
+          'explorer.exe',
+          [
+            '/select,$winPath',
+          ],
+          mode: ProcessStartMode.detached);
       return ExternalOpenResult.ok;
     }
     if (Platform.isMacOS) {
       final r = await Process.run('open', ['-R', absPath]);
-      return r.exitCode == 0 ? ExternalOpenResult.ok : ExternalOpenResult.failed;
+      return r.exitCode == 0
+          ? ExternalOpenResult.ok
+          : ExternalOpenResult.failed;
     }
     if (Platform.isLinux) {
       final r = await Process.run('xdg-open', [File(absPath).parent.path]);
-      return r.exitCode == 0 ? ExternalOpenResult.ok : ExternalOpenResult.failed;
+      return r.exitCode == 0
+          ? ExternalOpenResult.ok
+          : ExternalOpenResult.failed;
     }
     return ExternalOpenResult.unsupported;
   } catch (_) {
@@ -273,10 +342,12 @@ Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
   if (!Platform.isWindows) return ExternalOpenResult.unsupported;
   try {
     await Process.start(
-      'rundll32.exe',
-      ['shell32.dll,OpenAs_RunDLL', absPath],
-      mode: ProcessStartMode.detached,
-    );
+        'rundll32.exe',
+        [
+          'shell32.dll,OpenAs_RunDLL',
+          absPath,
+        ],
+        mode: ProcessStartMode.detached);
     return ExternalOpenResult.ok;
   } catch (_) {
     return ExternalOpenResult.failed;
