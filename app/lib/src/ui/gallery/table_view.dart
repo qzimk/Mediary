@@ -233,32 +233,15 @@ class _TableViewState extends State<TableView> {
         }
         _queueDockPublish();
         return Padding(
-          // 右缘只留 20：竖向滚动条装进表格自己那条窄槽（下面 Row 的最后一格），
-          // 不再借外层 ScrollGutter 的 24px 轨道。那条轨道是全页共用的，
-          // 画在表格最右一列上，指针和视觉都会打架。
+          // 右缘只留 20：竖向滚动条装在外框里面（见 table_render 的 _frame），
+          // 外框因此整体向右多走了 12px，不再借外层 ScrollGutter 的轨道。
           padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, lc) {
-                    final viewport = (lc.maxWidth - _kFrozenW)
-                        .clamp(0.0, double.infinity);
-                    return _frame(rows, viewport, _hOffset(viewport));
-                  },
-                ),
-              ),
-              const SizedBox(width: 6),
-              // 竖向滚动条：与表格外框并排、同高，滑块只在右侧这条窄槽里走，
-              // 不盖住任何一格。滚动它滚的仍然是表格内容。
-              SizedBox(
-                width: 12,
-                child: widget.controller == null
-                    ? const SizedBox.shrink()
-                    : SlimScrollbar(controller: widget.controller!),
-              ),
-            ],
+          child: LayoutBuilder(
+            builder: (context, lc) {
+              final viewport = (lc.maxWidth - _kBarW - _kFrozenW)
+                  .clamp(0.0, double.infinity);
+              return _frame(rows, viewport, _hOffset(viewport));
+            },
           ),
         );
       },

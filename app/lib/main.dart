@@ -18,6 +18,7 @@ import 'src/perf.dart';
 import 'src/perf/frames.dart';
 import 'src/perf/tasks.dart';
 import 'src/perf/tex.dart';
+import 'src/play_queue.dart';
 import 'src/theme.dart';
 import 'src/thumbs.dart';
 import 'src/plat/dom.dart';
@@ -38,6 +39,7 @@ import 'src/ui/scroll_memory.dart';
 import 'src/ui/selection_bar.dart';
 import 'src/ui/task_panel.dart';
 import 'src/ui/thumb_pace.dart';
+import 'src/app/play_bar.dart';
 
 part 'src/app/shell.dart';
 part 'src/app/sidebar.dart';

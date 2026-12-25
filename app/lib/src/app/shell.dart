@@ -487,6 +487,11 @@ class _ShellState extends State<Shell> {
     _focus = TaskScheduler.instance.beginFocus('preview');
     _previewPartial = widget.lib.previewPartial;
     _preview.value = session;
+    // 队列是应用级的：打开任何音频 / 视频，都把当前视图里能播的那一串交给
+    // 它，并停在当前这条。关掉灯箱、换页，底部那条播放条还在。
+    if (item.kind == MediaKind.audio || item.kind == MediaKind.video) {
+      PlayQueue.i.seed(session.list, item);
+    }
     _rootFocus.requestFocus();
   }
 
@@ -530,6 +535,8 @@ class _ShellState extends State<Shell> {
     final i = s.list.indexWhere((e) => e.id == item.id);
     if (i >= 0) {
       _preview.value = s.at(i);
+      // 队列的「当前」跟着灯箱走：在灯箱里翻到别的一首，底栏显示的那条也要换。
+      PlayQueue.i.follow(item);
       widget.lib.markViewed(item);
       return;
     }
@@ -546,6 +553,7 @@ class _ShellState extends State<Shell> {
         _focus = TaskScheduler.instance.beginFocus('preview');
         TaskScheduler.instance.noteInteraction();
         _preview.value = s.at(next);
+        PlayQueue.i.follow(s.list[next]);
         widget.lib.markViewed(s.list[next]);
       });
 
@@ -862,6 +870,7 @@ class _ShellState extends State<Shell> {
                                       tableController: _tableSelection,
                                       tableMode: tableMode,
                                     ),
+                                    PlayBar(onOpen: _openPreview),
                                     StatusBar(
                                       lib: lib,
                                       thumbs: widget.thumbs,

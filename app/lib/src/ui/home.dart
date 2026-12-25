@@ -206,10 +206,6 @@ class _WelcomeLine extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 16),
-          // 搜索入口：Figma 首页顶上永远有一格搜索。这里不自造输入框，
-          // 点下去进「全部文件」——那边才有完整的结果页、过滤器与键盘流。
-          _HomeSearchPill(onTap: () => lib.setPage('all')),
-          const SizedBox(width: 10),
           // 三档视图：模块是「机器挑给我的」，网格/列表是「我自己翻」。
           _HomeViewSwitch(view: view, onView: onView),
         ],
@@ -609,53 +605,8 @@ class _ReadingCard extends StatelessWidget {
   }
 }
 
-/// 媒体带：左边一张大的，右边四张小的（2.2fr + 4×1fr，统一 218 高）。
-///
-/// 原来是 8 张等宽等高的小卡——八张一样大，就没有一张是「主角」，眼睛
-/// 不知道先落哪儿。Figma 那份首页靠一块大图立住版面，其余四张做陪衬，
-/// 一屏之内就有「主—次」的层次；顺带好处是同样宽度下每张图都更大。
-/// 首页右上角的三档视图切换。形态照 Figma 首页那排分段控件：一条 26 高的
-/// 胶囊底，选中项是一块略亮的实心片。放在标题行右侧的固定位置，不随内容滚动。
-/// 首页的搜索入口：一格「搜索内容」，点了进全部文件页。
-class _HomeSearchPill extends StatelessWidget {
-  const _HomeSearchPill({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return HoverBuilder(builder: (context, hover) {
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: Container(
-            // 与右侧视图切换同高：两颗控件并排时高度不一致，读起来像
-            // 「一个按钮 + 一个标签」。
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              // 无描边：这是一颗「可以点」的胶囊，不是一个输入框。
-              // 常态就有 4% 白填充，hover 提到 8%，两级足够了。
-              color: hover ? Pal.veilStrong : Pal.veil,
-              borderRadius: BorderRadius.circular(Radii.pill),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.search,
-                    size: 13, color: hover ? Pal.text2 : Pal.text3),
-                const SizedBox(width: 6),
-                Text('搜索内容',
-                    style: Tx.faint
-                        .copyWith(color: hover ? Pal.text2 : Pal.text3)),
-              ],
-            ),
-          ),
-        ),
-      );
-    });
-  }
-}
-
+/// 首页右上角的三档视图切换。形态照 Figma 首页那排分段控件：一条 32 高的
+/// 槽，选中项是一块略亮的实心片。放在标题行右侧的固定位置，不随内容滚动。
 class _HomeViewSwitch extends StatelessWidget {
   const _HomeViewSwitch({required this.view, required this.onView});
   final String view;

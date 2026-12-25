@@ -1971,7 +1971,10 @@ class _VideoStageState extends State<_VideoStage> {
                         controller: _controller!,
                         fit: BoxFit.contain,
                         fill: Colors.black,
-                        filterQuality: FilterQuality.high,
+                        // 不要 high：视频是每帧变化的纹理，bicubic 采样在首帧要
+                        // 现编一条 GPU 管线，实测首帧 raster 从 34ms 涨到 380ms
+                        // （S12-video-play-enter），帧预算直接被它顶红。
+                        filterQuality: FilterQuality.low,
                         controls: NoVideoControls,
                         wakelock: false,
                       ),
@@ -2938,7 +2941,6 @@ class _AudioStage extends StatefulWidget {
 }
 
 class _AudioStageState extends State<_AudioStage> {
-  static const double _queueW = 360;
   static const double _cardMaxW = 760;
 
   /// 队列按列表缓存：每换一首都会重挂一次 State，但列表还是同一份，
@@ -3132,24 +3134,13 @@ class _AudioStageState extends State<_AudioStage> {
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
-      final showQueue = c.maxWidth >= 900;
-      final cardW = showQueue
-          ? math.min(_cardMaxW, c.maxWidth - _queueW - 24)
-          : math.min(_cardMaxW, c.maxWidth);
+      // 队列搬去应用级常驻（音频、视频共用一条），这一页只负责「当前播放」。
+      // 卡片保持单栏居中、最宽 760：再宽，波形两侧的空白就比波形本身还多。
+      final cardW = math.min(_cardMaxW, c.maxWidth);
       return SingleChildScrollView(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(width: cardW, child: _nowPlayingCard()),
-              if (showQueue) ...[
-                const SizedBox(width: 24),
-                SizedBox(width: _queueW, child: _queueCard()),
-              ],
-            ],
-          ),
+          child: SizedBox(width: cardW, child: _nowPlayingCard()),
         ),
       );
     });
@@ -3649,149 +3640,6 @@ class _AudioStageState extends State<_AudioStage> {
                   style: TextStyle(
                       fontSize: 12, height: 18 / 12, color: Pal.text2)),
             ],
-          ),
-        ),
-      );
-    });
-  }
-
-  // ── 播放队列 ────────────────────────────────────────────────
-
-  Widget _queueCard() {
-    final current = widget.item;
-    final idx = _queue.indexWhere((e) => e.id == current.id);
-    // 「接下来」＝当前之后的那几首，绕回队首；最多 8 行，再多这张卡就长得
-    // 和右边那栏信息面板一样高，一屏放不下两件事。
-    final upcoming = <MediaItem>[];
-    if (_queue.length > 1) {
-      final start = idx < 0 ? 0 : idx + 1;
-      for (var k = 0; k < _queue.length - 1 && upcoming.length < 8; k++) {
-        final e = _queue[(start + k) % _queue.length];
-        if (e.id == current.id) continue;
-        upcoming.add(e);
-      }
-    }
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Pal.bg1,
-        borderRadius: BorderRadius.circular(Radii.panel),
-        border: Border.all(color: Pal.bg3),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Text('播放队列',
-                  style: TextStyle(
-                      fontSize: 15,
-                      height: 23 / 15,
-                      fontWeight: FontWeight.w500,
-                      color: Pal.text)),
-              const Spacer(),
-              Text('${_queue.length} 项',
-                  style: TextStyle(
-                      fontSize: 11, height: 17 / 11, color: Pal.text2)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text('正在播放',
-              style:
-                  TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2)),
-          const SizedBox(height: 8),
-          _queueRow(current, current: true),
-          if (upcoming.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Text('接下来',
-                  style: TextStyle(
-                      fontSize: 11, height: 17 / 11, color: Pal.text2)),
-            ),
-            const SizedBox(height: 4),
-            for (var i = 0; i < upcoming.length; i++) ...[
-              if (i > 0) Container(height: 1, color: Pal.line),
-              _queueRow(upcoming[i], current: false),
-            ],
-          ] else if (_queue.length <= 1)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text('这一页里没有别的音频',
-                  style: TextStyle(
-                      fontSize: 11, height: 17 / 11, color: Pal.text4)),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _queueRow(MediaItem e, {required bool current}) {
-    final tagTitle = e.audio?.title?.trim();
-    final title =
-        (tagTitle != null && tagTitle.isNotEmpty) ? tagTitle : baseOf(e.name);
-    final d = e.duration;
-    return HoverBuilder(builder: (context, hover) {
-      return MouseRegion(
-        cursor: current ? SystemMouseCursors.basic : SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: current ? null : () => _openQueueItem(e),
-          child: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: current
-                  ? Pal.bg2
-                  : (hover ? Pal.veilSoft : Colors.transparent),
-              borderRadius: BorderRadius.circular(Radii.control),
-              // 当前这一行靠描边站住：稿里这一格是 #18181B 底 + #303036 边。
-              border: Border.all(
-                  color: current ? Pal.lineStrong : Colors.transparent),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: current ? Pal.line : Pal.veilFirm,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Icon(
-                    current ? Icons.graphic_eq : Icons.play_arrow_rounded,
-                    size: 14,
-                    color: current ? Pal.text2 : Pal.text3,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 12,
-                              height: 18 / 12,
-                              fontWeight: FontWeight.w500,
-                              color: Pal.text)),
-                      const SizedBox(height: 2),
-                      Text(e.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 10, height: 15 / 10, color: Pal.text2)),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(d != null && d > 0 ? fmtDur(d) : '',
-                    style: TextStyle(
-                        fontSize: 11, height: 17 / 11, color: Pal.text2)),
-              ],
-            ),
           ),
         ),
       );

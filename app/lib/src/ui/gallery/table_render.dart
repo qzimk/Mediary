@@ -10,7 +10,8 @@ extension on _TableViewState {
     return _h.offset.clamp(0.0, maxHx);
   }
 
-  /// 表的骨架：外框 → 分组条 / 表头 / 表体 / 横滚条。操作区固定在 Shell 外部。
+  /// 表的骨架：外框 → 分组条 / 表头 / 表体 / 横滚条，外框右侧那条窄槽装竖向
+  /// 滚动条。操作区固定在 Shell 外部。
   Widget _frame(List<MediaItem> rows, double viewport, double hx) {
     return Focus(
       focusNode: _focus,
@@ -23,13 +24,31 @@ extension on _TableViewState {
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(Radii.panel),
-          child: Column(
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _groupBar(hx),
-              _header(rows, viewport),
-              Expanded(child: _body(rows, viewport, hx)),
-              _scrollStrip(),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _groupBar(hx),
+                    _header(rows, viewport),
+                    Expanded(child: _body(rows, viewport, hx)),
+                    _scrollStrip(),
+                  ],
+                ),
+              ),
+              // 竖向滚动条在这条窄槽里，属于表格外框的一部分：外框向右多走了
+              // 这 12px，滑块不再压在最后一列的格子上，指针也不会被它截走。
+              Container(
+                width: _kBarW,
+                decoration: BoxDecoration(
+                  border: Border(left: BorderSide(color: _cFrame)),
+                ),
+                child: widget.controller == null
+                    ? const SizedBox.shrink()
+                    : SlimScrollbar(controller: widget.controller!),
+              ),
             ],
           ),
         ),

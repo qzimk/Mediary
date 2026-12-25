@@ -327,7 +327,8 @@ class GallerySkeleton extends StatelessWidget {
     final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
     final rows =
         ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
-    final metaW = (c.maxWidth - _kFrozenW).clamp(0.0, double.infinity);
+    final metaW =
+        (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
 
     Widget bar(double w, double hh) => Container(
           width: w,

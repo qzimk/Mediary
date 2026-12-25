@@ -9,6 +9,10 @@ const double _kGroupH = 30;
 /// 横向滚动位置那一行：滑块 6px + 上下各留一点。
 const double _kStripH = 36;
 
+/// 竖向滚动条那条窄槽的宽度：装在外框右侧，属于表格自己。
+/// 原来它是一条压在外框右缘上的 24px 浮动轨道，最右一列的格子和它抢指针。
+const double _kBarW = 12;
+
 /// 表格摘要那一行已经移到 Shell 的外部 Dock。
 const double _kRowNoW = 36;
 const double _kNameW = 300;
