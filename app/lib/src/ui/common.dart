@@ -11,7 +11,8 @@ import 'package:flutter/services.dart';
 import '../design/placeholder.dart';
 import '../design/tokens.dart';
 import '../models.dart';
-import '../perf/frames.dart' show BuildBeat, BuildProbe, IsolateLedger, TickerTrace;
+import '../perf/frames.dart'
+    show BuildBeat, BuildProbe, IsolateLedger, TickerTrace;
 import '../perf/tex.dart';
 import '../plat/trace.dart';
 import '../theme.dart';
@@ -224,6 +225,7 @@ class Surface extends StatelessWidget {
   final Widget child;
   final EdgeInsets padding;
   final double radius;
+
   /// 底色默认取当前主题的卡片底（`Pal.bg2`）。主题是运行时的，所以默认值
   /// 只能是 null，在 build 里落值。
   final Color? color;
@@ -288,10 +290,11 @@ class _ToolButtonState extends State<ToolButton> {
     // 之前去掉描边后只剩一层 4% 白，静止态太糊，反而更廉价。
     final Color fill = widget.active
         ? Pal.accentSoft
-        : (_hover && !_down ? Pal.line : (_down ? Pal.veilPress : Colors.transparent));
-    final Color ink = widget.active
-        ? Pal.accent2
-        : (_hover ? Pal.text : Pal.text2);
+        : (_hover && !_down
+            ? Pal.line
+            : (_down ? Pal.veilPress : Colors.transparent));
+    final Color ink =
+        widget.active ? Pal.accent2 : (_hover ? Pal.text : Pal.text2);
     final content = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -327,10 +330,13 @@ class _ToolButtonState extends State<ToolButton> {
               children: [
                 Icon(widget.icon,
                     size: widget.iconSize,
-                    color: widget.active ? Pal.accent2 : (_hover ? Pal.text2 : Pal.text3)),
+                    color: widget.active
+                        ? Pal.accent2
+                        : (_hover ? Pal.text2 : Pal.text3)),
                 if (widget.label != null) ...[
                   const SizedBox(width: 6),
-                  Text(widget.label!, style: TextStyle(fontSize: 12, color: ink)),
+                  Text(widget.label!,
+                      style: TextStyle(fontSize: 12, color: ink)),
                 ],
               ],
             ),
@@ -395,13 +401,17 @@ class _SoftIconButtonState extends State<SoftIconButton> {
             size: widget.size * 0.52,
             color: widget.active
                 ? Pal.accent
-                : (_hover ? (widget.hoverColor ?? Pal.accent) : (widget.color ?? Pal.text3)),
+                : (_hover
+                    ? (widget.hoverColor ?? Pal.accent)
+                    : (widget.color ?? Pal.text3)),
           ),
         ),
       ),
     );
     final framed = FocusRingBox(onActivate: widget.onTap, child: button);
-    return widget.tooltip == null ? framed : Tooltip(message: widget.tooltip!, child: framed);
+    return widget.tooltip == null
+        ? framed
+        : Tooltip(message: widget.tooltip!, child: framed);
   }
 }
 
@@ -431,12 +441,15 @@ class MiniThumb extends StatefulWidget {
   State<MiniThumb> createState() => _MiniThumbState();
 }
 
-class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMixin {
+class _MiniThumbState extends State<MiniThumb>
+    with SingleTickerProviderStateMixin {
   Uint8List? _bytes;
   bool _failed = false;
+
   /// 源图宽度（像素）。图标、表情这类小图会小到 16px，若照卡片宽度解码，
   /// 引擎会把它们放大成 400px 的纹理——纯浪费显存和上传带宽。
   int? _srcW;
+
   /// 该条目是否已经拿到过结论（有没有图、成没成功都算）。
   bool _settled = false;
 
@@ -555,14 +568,20 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
         // 挡回来，等于在拖动中排队空转。松手时 endScrub 会统一唤醒。
         if (ThumbEngine.scrubbing) return;
         // 滚动中被延后：自己排一次补取，不依赖外部信号一定到达。
-        Future<void>.delayed(const Duration(milliseconds: 350), () {
+        // 200ms 而不是 350ms：预取通常在 100–200ms 内就把成品放进缓存/挂上
+        // pending，补取越早，滚动中看到图的时间越早；成本只是一次磁盘负查询。
+        Future<void>.delayed(const Duration(milliseconds: 200), () {
           if (mounted && _bytes == null && !_failed) _load();
         });
         return;
       }
       // 入场节流：见 thumb_pace.dart。一屏几十张图在同一 tick 里 setState，
       // 会让纹理上传挤在一两帧里，光栅单帧 40–80ms。这里按帧放行。
-      ThumbPace.schedule(() {
+      //
+      // 缓存命中（预取/磁盘里已经有的成品）走快车道：真正在滚时也允许贴图，
+      // 否则「预取好了却要等停手」等于白预取。快车道与正常档同一密度，
+      // 只是绕开「手在动就整队按住」；点按/预览这类交互仍走正常档。
+      void apply() {
         if (!mounted || item.id != widget.item.id) return;
         _releaseHold();
         setState(() {
@@ -578,9 +597,14 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
         });
         widget.onLoaded?.call(result);
         _startFade();
-      });
-    } catch (e, st) {
-    }
+      }
+
+      if (result.cached && widget.thumbs.scrollPaused) {
+        ThumbPace.scheduleFast(apply);
+      } else {
+        ThumbPace.schedule(apply);
+      }
+    } catch (e, st) {}
   }
 
   /// 图到了：起跑 150ms 淡入。滚动 / 拖滚动条期间直接满不透明度——
@@ -589,7 +613,8 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
   void _startFade() {
     if (!mounted) return;
     if (_fading) return;
-    if (WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
+    if (WidgetsBinding
+        .instance.platformDispatcher.accessibilityFeatures.disableAnimations) {
       _fade.value = 1;
       return;
     }
@@ -623,14 +648,16 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
     final out = _build(context);
     if (sw != null) {
       sw.stop();
-      BuildProbe.add(sw.elapsedMicroseconds, tag: 'thumb', id: widget.item.cacheKey);
+      BuildProbe.add(sw.elapsedMicroseconds,
+          tag: 'thumb', id: widget.item.cacheKey);
     }
     return out;
   }
 
   Widget _build(BuildContext context) {
     // 这一帧是否由 [Placeholder] 表达占位（未到货、没失败、没定性、可预览）。
-    final _waiting = _bytes == null && !_failed && !_settled && widget.item.previewable;
+    final _waiting =
+        _bytes == null && !_failed && !_settled && widget.item.previewable;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -657,8 +684,8 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
               // 这一块属于哪个面就报哪个面：每个面各有一份成品宽度，互不影响
               // （见 ThumbEngine.noteCardWidth）。memo 在引擎里，这里每次
               // build 只是几次比较，没有副作用。
-              widget.thumbs.noteCardWidth(w.toDouble(), dpr,
-                  surface: widget.surface);
+              widget.thumbs
+                  .noteCardWidth(w.toDouble(), dpr, surface: widget.surface);
               // 解码宽度 = 卡片物理宽度，但绝不超过源图本身的宽度：
               // 图标 / 表情 / 小截图放大解码只会多占显存和上传带宽，
               // 放大到卡片尺寸本来就是 GPU 缩放该干的事。
@@ -729,7 +756,11 @@ class _MiniThumbState extends State<MiniThumb> with SingleTickerProviderStateMix
 
 /// Designed tile for formats without a rasterized thumbnail.
 class KindArtwork extends StatelessWidget {
-  const KindArtwork({super.key, required this.item, this.dense = false, this.compact = false});
+  const KindArtwork(
+      {super.key,
+      required this.item,
+      this.dense = false,
+      this.compact = false});
   final MediaItem item;
   final bool dense;
   final bool compact;
@@ -771,7 +802,8 @@ class KindArtwork extends StatelessWidget {
           top: 11,
           child: Text(
             item.ext.toUpperCase(),
-            style: TextStyle(fontSize: 10, color: Pal.text4, letterSpacing: 1.2),
+            style:
+                TextStyle(fontSize: 10, color: Pal.text4, letterSpacing: 1.2),
           ),
         ),
         if (isTextLike)
@@ -801,7 +833,8 @@ class KindArtwork extends StatelessWidget {
           )
         else
           Center(
-            child: Icon(item.kind.icon, size: dense ? 26 : 36, color: Pal.text4),
+            child:
+                Icon(item.kind.icon, size: dense ? 26 : 36, color: Pal.text4),
           ),
         Positioned(
           left: 13,
@@ -810,7 +843,8 @@ class KindArtwork extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(item.kind.label, style: TextStyle(fontSize: 10, color: Pal.text3)),
+              Text(item.kind.label,
+                  style: TextStyle(fontSize: 10, color: Pal.text3)),
             ],
           ),
         ),
@@ -877,7 +911,8 @@ class _MarkPainter extends CustomPainter {
     canvas.scale(k);
 
     canvas.drawRRect(
-      RRect.fromRectAndRadius(const Rect.fromLTWH(1, 1, 30, 30), const Radius.circular(7)),
+      RRect.fromRectAndRadius(
+          const Rect.fromLTWH(1, 1, 30, 30), const Radius.circular(7)),
       Paint()..color = color.withValues(alpha: 0.10),
     );
 
@@ -927,7 +962,10 @@ class ToastView extends StatelessWidget {
         borderRadius: BorderRadius.circular(Radii.sheet),
         // 浮层是唯一该有描边的对象：它盖在任意内容上，需要一条边界把自己托起来。
         border: Border.all(color: Pal.lineStrong, width: Strokes.hairline),
-        boxShadow: [BoxShadow(color: Pal.shadowStrong, blurRadius: 24, offset: Offset(0, 8))],
+        boxShadow: [
+          BoxShadow(
+              color: Pal.shadowStrong, blurRadius: 24, offset: Offset(0, 8))
+        ],
       ),
       child: Text(
         message,
@@ -940,7 +978,10 @@ class ToastView extends StatelessWidget {
 }
 
 class HoverBuilder extends StatefulWidget {
-  const HoverBuilder({super.key, required this.builder, this.cursor = SystemMouseCursors.click});
+  const HoverBuilder(
+      {super.key,
+      required this.builder,
+      this.cursor = SystemMouseCursors.click});
   final Widget Function(BuildContext context, bool hovering) builder;
   final SystemMouseCursor cursor;
 
@@ -1019,7 +1060,8 @@ double textBoxHeight(
   required double lineHeight,
 }) {
   final line = MediaQuery.textScalerOf(context).scale(fontSize) * lineHeight;
-  final pad = ((designHeight - fontSize * lineHeight) / 2).clamp(4.0, double.infinity);
+  final pad =
+      ((designHeight - fontSize * lineHeight) / 2).clamp(4.0, double.infinity);
   final want = line + pad * 2;
   return want > designHeight ? want : designHeight;
 }
@@ -1050,7 +1092,8 @@ class FieldBox extends StatelessWidget {
     // 壳的高度是「内容说了算」：行盒（字号 × 倍率 × 文本缩放）+ 两份留白。
     // 1× 字号下这个数正好等于 [height]（32），观感不变；放大字号时壳跟着长高，
     // 不再把字压扁、裁掉上下沿。
-    final lineBox = MediaQuery.textScalerOf(context).scale(kFieldFontSize) * kFieldLineHeight;
+    final lineBox = MediaQuery.textScalerOf(context).scale(kFieldFontSize) *
+        kFieldLineHeight;
     final minH = lineBox + kFieldPadY * 2;
     return Container(
       width: width,
@@ -1182,13 +1225,14 @@ class _InfoDotState extends State<InfoDot> {
     return MenuAnchor(
       menuChildren: [
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: OverlayStyle.infoMaxWidth),
+          constraints:
+              const BoxConstraints(maxWidth: OverlayStyle.infoMaxWidth),
           child: Padding(
             padding: const EdgeInsets.all(Insets.md),
             child: Text(
               widget.text,
-              style: Tx.body2.copyWith(
-                  color: Pal.text2, fontSize: 12, height: 1.5),
+              style: Tx.body2
+                  .copyWith(color: Pal.text2, fontSize: 12, height: 1.5),
             ),
           ),
         ),
@@ -1244,7 +1288,8 @@ class _HitExpand extends SingleChildRenderObjectWidget {
       _RenderHitExpand(target);
 
   @override
-  void updateRenderObject(BuildContext context, _RenderHitExpand renderObject) =>
+  void updateRenderObject(
+          BuildContext context, _RenderHitExpand renderObject) =>
       renderObject.target = target;
 }
 
@@ -1307,11 +1352,12 @@ class _InfoDotPainter extends CustomPainter {
       ..strokeWidth = 1.3;
     canvas.drawLine(Offset(center.dx, center.dy - r * 0.1),
         Offset(center.dx, center.dy + r * 0.44), stroke);
-    canvas.drawLine(Offset(center.dx - r * 0.2, center.dy + r * 0.44),
-        Offset(center.dx + r * 0.2, center.dy + r * 0.44), stroke..strokeWidth = 1.0);
+    canvas.drawLine(
+        Offset(center.dx - r * 0.2, center.dy + r * 0.44),
+        Offset(center.dx + r * 0.2, center.dy + r * 0.44),
+        stroke..strokeWidth = 1.0);
   }
 
   @override
-  bool shouldRepaint(_InfoDotPainter oldDelegate) =>
-      oldDelegate.color != color;
+  bool shouldRepaint(_InfoDotPainter oldDelegate) => oldDelegate.color != color;
 }

@@ -6,6 +6,13 @@ import 'package:flutter/painting.dart';
 
 /// 崩溃日志固定的落点。项目目录里方便直接看；目录不在就退到临时目录。
 File _logFile(String name) {
+  final override = Platform.environment['MEDIARY_PROJECT_DIR'];
+  if (override != null && override.isNotEmpty) {
+    final dir = Directory(override);
+    if (dir.existsSync()) {
+      return File('${dir.path}${Platform.pathSeparator}$name');
+    }
+  }
   const root = r'%USERPROFILE%\Desktop\Mediary';
   try {
     if (Directory(root).existsSync()) {
@@ -74,7 +81,8 @@ String memoryLine() {
 /// 装好异常拦截 + 内存采样。启动时调一次。
 void installCrashHandlers() {
   try {
-    _append('_crash.log', 'BOOT pid=$pid ${Platform.operatingSystem} ${Platform.resolvedExecutable}');
+    _append('_crash.log',
+        'BOOT pid=$pid ${Platform.operatingSystem} ${Platform.resolvedExecutable}');
     _append('_crash.log', memoryLine());
   } catch (_) {}
 

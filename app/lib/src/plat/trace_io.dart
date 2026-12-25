@@ -52,8 +52,15 @@ String? _cachedPath;
 String get _tracePath {
   final cached = _cachedPath;
   if (cached != null) return cached;
+  // worktree/自动化：允许用环境变量指定取证落点，别把 A 树的日志写到 B 树。
+  final override = Platform.environment['MEDIARY_PROJECT_DIR'];
+  if (override != null && override.isNotEmpty) {
+    _cachedPath = '$override${Platform.pathSeparator}_trace.log';
+    return _cachedPath!;
+  }
   const fixed = r'%USERPROFILE%\Desktop\Mediary\_trace.log';
-  var p = '${Directory.systemTemp.path}${Platform.pathSeparator}mediary_trace.log';
+  var p =
+      '${Directory.systemTemp.path}${Platform.pathSeparator}mediary_trace.log';
   try {
     if (Directory(File(fixed).parent.path).existsSync()) p = fixed;
   } catch (_) {}

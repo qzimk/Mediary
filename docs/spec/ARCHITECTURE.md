@@ -272,7 +272,8 @@ Flutter Windows 桌面只解决**构建目标**，不解决**能力**。现在�
 * **本地增量展开**：`_firstBatch = _nextBatch = 120`，仅在滚动停下且 `extentAfter < 900` 时追加（250ms 节流）。这不是联网分页（数据全在本机），目的是限制行计划、Widget 数、缩略图解码并发与内存峰值；网格尾部有「继续滚动载入更多 · 已显示 X / Y」，分组头计数在增长期带 `+`。
 * **派生数据后台化**：`counts` / `groupCounts` / `buildCollections` / `similarClustersCached` / `homeModules` 冷 miss 只调度、返回旧缓存，算完再 notify；`collectionById` 读缓存 + `_awaitCollection`，集合未就绪时集合页保持骨架。
 * **失效面收窄**：`markViewed` 只在「最近」页、`toggleFav` 只在「收藏」页、`addTag/removeTag` 只在 `col:tag:` 页触发 `_touchData()`，其余页面只失效 counts（此前开个预览会让背后网格闪一次骨架）。
-* **缩略图滚动窗口**：`ThumbEngine.beginScroll()` 把 `_pausedUntil` 推到 800ms 后，`scrollPaused` 依**截止时间**判断（避免 ScrollEnd 漏发导致解码永久锁死）；窗口内冷请求立即返回 `deferred` 占位且不入缓存。停下后 `scrollSignal` 唤醒在屏卡片，收到 `deferred` 的卡片另自排 350ms 重试。
+* **缩略图滚动窗口**：`ThumbEngine.beginScroll()` 把 `_pausedUntil` 推到 800ms 后，`scrollPaused` 依**截止时间**判断（避免 ScrollEnd 漏发导致解码永久锁死）；窗口内冷请求立即返回 `deferred` 占位且不入缓存。停下后 `scrollSignal` 唤醒在屏卡片，收到 `deferred` 的卡片另自排 200ms 重试。
+* **视口预取**（2026-12-25）：`VirtualGrid` 按滚动方向把视口前后最多两屏的条目交给 `ThumbEngine.prefetch()`，在 `prefetch` 档（6 并发，交互期也放行）里生成成品字节，只进内存/磁盘缓存、不碰纹理。滚动期的在屏请求也立刻走预取档解码，成品先落缓存；纹理入场交给 `ThumbPace` 按光栅耗时自适应（快速档 8/16/32/64ms）。代价是后台解码、内存缓存 256MB/3000 条、磁盘缓存 1.5GB，成品宽 360px。
 * **小图原图直用**：`≤320 KB` 且长边 `≤1600` 且 jpg/jpeg/png/webp/bmp 的图片直接返回原文件字节，跳过解码→重编码；主色/重心用一次 32×32 canvas 采样；`MiniThumb` 用 `LayoutBuilder` 给 `Image.memory` 传 `cacheWidth`，保证只按卡片尺寸解码。
 
 ## 10.6 时间轴视图：月历 + 日时间轴（2026-12-03）
@@ -865,12 +866,13 @@ part 文件里禁止写 import，依赖一律加到宿主。写错的表现是�
 
 ## 18.3 改法
 
-### 三档任务队列（`app/lib/src/perf/tasks.dart`）
+### 任务队列（`app/lib/src/perf/tasks.dart`）
 
 | 档位 | 语义 | 并发 | 额外规则 |
 | --- | --- | --- | --- |
 | `interactive` | 用户操作：打开预览、切下一张、点开文件 | 3 | 不排队等后台 |
-| `visible` | 窗口内正在看的媒体与缩略图 | 2 | — |
+| `prefetch` | 视口前后几屏的缩略图预热（源文件 ≤4MB） | 1 | 交互期也放行；焦点/安静/内存压力下降为 0；RSS ≥300MB 先停预取，≤260MB 恢复 |
+| `visible` | 窗口内正在看的媒体与缩略图（停手后） | 1 | 交互期 0；内存压力下 1 |
 | `bulk` | 后台信息解析与其它缩略图（PPT/模型/PDF/视频首帧） | 1 | 串行 + 两次之间 ≥40ms；用户刚有输入时先安静 220ms |
 
 `TaskScheduler.run(tier, body)` 是唯一入口；`noteInteraction()` 由全局 `Listener`（按下、滚轮）触发；`suspend()/resume()` 跟窗口生命周期走（最小化立即停，恢复立即接上）。
@@ -940,9 +942,10 @@ fit 与 1:1 之间切。旧版首帧 `_apply` 没带 `notify`，导致首帧百�
 
 ## 19.4 与任务分级的关系
 
-预览解码走 `interactive` 档（3 并发），缩略图按 `_isHeavy` 分到 `visible`（2）与
-`bulk`（1，串行 + ≥40ms 间隔 + 用户刚输入时静默 220ms）。「点开一张图」永远排在
-「后台补几千张缩略图」前面，这与第 18 章的三档调度是同一套闸门。
+预览解码走 `interactive` 档（3 并发），在屏缩略图走 `visible`（1），视口邻域预热走
+`prefetch`（1，交互期也放行），其它重活（PPT/模型/PDF/视频首帧）走 `bulk`（1，串行 +
+≥40ms 间隔 + 用户刚输入时静默 220ms）。「点开一张图」永远排在「后台补几千张缩略图」
+前面，这与第 18 章的档位调度是同一套闸门。
 
 ## 20. 行式瀑布流：每行铺满（对齐 Windows 文件管理器「图库」）
 

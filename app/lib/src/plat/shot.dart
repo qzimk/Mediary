@@ -50,7 +50,8 @@ class _ShotServerState extends State<ShotServer> {
   void initState() {
     super.initState();
     if (traceEnabled) {
-      _timer = Timer.periodic(const Duration(milliseconds: 300), (_) => _poll());
+      _timer =
+          Timer.periodic(const Duration(milliseconds: 300), (_) => _poll());
     }
   }
 
@@ -66,7 +67,8 @@ class _ShotServerState extends State<ShotServer> {
     if (handler == null) return;
     final sep = Platform.pathSeparator;
     final exe = Platform.resolvedExecutable;
-    final dir = exe.contains(sep) ? exe.substring(0, exe.lastIndexOf(sep)) : '.';
+    final dir =
+        exe.contains(sep) ? exe.substring(0, exe.lastIndexOf(sep)) : '.';
     for (final p in <String>['$dir${sep}_cmd.req', '_cmd.req']) {
       final f = File(p);
       try {
@@ -97,7 +99,8 @@ class _ShotServerState extends State<ShotServer> {
   File? _request() {
     final sep = Platform.pathSeparator;
     final exe = Platform.resolvedExecutable;
-    final dir = exe.contains(sep) ? exe.substring(0, exe.lastIndexOf(sep)) : '.';
+    final dir =
+        exe.contains(sep) ? exe.substring(0, exe.lastIndexOf(sep)) : '.';
     for (final p in <String>['$dir${sep}_shot.req', '_shot.req']) {
       try {
         final f = File(p);
@@ -109,6 +112,11 @@ class _ShotServerState extends State<ShotServer> {
 
   /// 输出目录跟 `_trace.log` 一样落在项目根：那边有目录就用那边。
   Directory _outDir() {
+    final override = Platform.environment['MEDIARY_PROJECT_DIR'];
+    if (override != null && override.isNotEmpty) {
+      final dir = Directory(override);
+      if (dir.existsSync()) return dir;
+    }
     const fixed = r'%USERPROFILE%\Desktop\Mediary';
     try {
       if (Directory(fixed).existsSync()) return Directory(fixed);
@@ -119,8 +127,10 @@ class _ShotServerState extends State<ShotServer> {
   Future<void> _poll() async {
     if (_busy) {
       // 卡住的 toImage 会把通道焊死：超过 6s 就强行解锁，下一次请求还能用。
-      if (DateTime.now().difference(_busySince) < const Duration(seconds: 6)) return;
-      traceLog('SHOT unstick after ${DateTime.now().difference(_busySince).inMilliseconds}ms');
+      if (DateTime.now().difference(_busySince) < const Duration(seconds: 6))
+        return;
+      traceLog(
+          'SHOT unstick after ${DateTime.now().difference(_busySince).inMilliseconds}ms');
       _busy = false;
     }
     _runCmds();

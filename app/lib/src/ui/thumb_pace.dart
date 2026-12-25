@@ -36,10 +36,21 @@ class ThumbPace {
 
   static int get _gapMs {
     if (_slow) return slowGapMs;
-    if (_emaMs >= _badMs) return 96;
-    if (_emaMs >= _tightMs) return 72;
-    return 56;
+    if (_emaMs >= _badMs || _rasterEmaMs >= 12) return 96;
+    if (_emaMs >= _tightMs || _rasterEmaMs >= 8) return 48;
+    // 光栅还不到 8ms：一屏 30 张按 20ms 放约 0.6 秒铺完。
+    // 12ms 那张实测在 S1 会攒出 rasterMax 38ms（门禁 5% 超线），
+    // 这里退回 20/28ms；真正的安全阀仍是上面的 raster EMA。
+    if (_rasterEmaMs >= 5) return 28;
+    return 20;
   }
+
+  /// 缓存命中的入场间隔：与正常档同一密度，只是**不受「手在动」整队按住**。
+  ///
+  /// 快车道的价值是「预取好的成品在滚动期也能贴出来」，不是「贴得更密」。
+  /// 之前压到 24ms/张，S8/S13 实测 raster 尖峰 182ms/B=17%；退回同一密度后
+  /// 滚动照样能出图，帧预算不再被纹理上传拖垮。
+  static int get _fastGapMs => _gapMs;
 
   /// 总帧耗时 EMA 超过这个值就降档（16.7ms 是 60Hz 预算，本机 165Hz 约 6ms，
   /// 取 8ms 作「开始吃紧」的界线）。
@@ -50,6 +61,13 @@ class ThumbPace {
 
   static final List<void Function()> _queue = <void Function()>[];
   static bool _armed = false;
+
+  /* ---------------- 缓存命中的快车道 ----------------
+     预取/磁盘命中的成品在滚动期也能贴出来，但不能再走 [_queue]：
+     那条队列遇到「手还在动」会整队按住，等于预取的收益要等停手才兑现。
+     快车道独立串行，按 [_fastGapMs] 一张一张放，仍然不在一帧里连开多张。 */
+  static final List<void Function()> _fastQueue = <void Function()>[];
+  static bool _fastRunning = false;
 
   /// 每帧最多放几张「新纹理」：**1 张**。
   ///
@@ -101,6 +119,10 @@ class ThumbPace {
   static Timer? _gapTimer;
 
   static double _emaMs = 0;
+
+  /// 光栅线程自身的耗时。纹理上传的代价直接落在这里，比总帧耗时（含 vsync）
+  /// 更适合做「还能不能再快一张」的判据。
+  static double _rasterEmaMs = 0;
   static bool _watching = false;
 
   /// 「慢出图」窗口：深位置恢复、拖滚动条大跨度跳位之后，视口里那一屏卡片
@@ -136,8 +158,11 @@ class ThumbPace {
   static void _onTimings(List<FrameTiming> timings) {
     for (final t in timings) {
       final ms = t.totalSpan.inMicroseconds / 1000.0;
+      final raster = t.rasterDuration.inMicroseconds / 1000.0;
       // EMA：只关心「最近这一阵子是不是开始吃紧了」，偶发一帧尖峰不降档。
       _emaMs = _emaMs == 0 ? ms : _emaMs * 0.85 + ms * 0.15;
+      _rasterEmaMs =
+          _rasterEmaMs == 0 ? raster : _rasterEmaMs * 0.85 + raster * 0.15;
     }
   }
 
@@ -154,6 +179,47 @@ class ThumbPace {
     _watch();
     _queue.add(f);
     _arm();
+  }
+
+  /// 缓存命中专用：滚动/交互期也放行，按 [_fastGapMs] 串行铺。
+  static void scheduleFast(void Function() f) {
+    _watch();
+    _fastQueue.add(f);
+    _drainFast();
+  }
+
+  static Future<void> _drainFast() async {
+    if (_fastRunning) return;
+    _fastRunning = true;
+    try {
+      while (_fastQueue.isNotEmpty) {
+        // 预览打开：卡片没人看，直接清掉，不和预览抢纹理。
+        if (TaskScheduler.instance.hasFocus) {
+          _fastQueue.clear();
+          break;
+        }
+        // 与普通闸门共用「一帧最多一张」的名额：快车道再急，也不和预览
+        // 换图/正常入场在同一帧里叠两张纹理。
+        if (!takeUploadSlot()) {
+          SchedulerBinding.instance.ensureVisualUpdate();
+          // 等这一帧结束再试；窗口最小化时没有帧，用超时兜底，绝不空转。
+          await Future.any<void>(<Future<void>>[
+            SchedulerBinding.instance.endOfFrame,
+            Future<void>.delayed(const Duration(milliseconds: 32)),
+          ]);
+          continue;
+        }
+        final f = _fastQueue.removeAt(0);
+        try {
+          f();
+        } catch (_) {
+          // 单张失败不影响后面的卡片。
+        }
+        await Future<void>.delayed(Duration(milliseconds: _fastGapMs));
+      }
+    } finally {
+      _fastRunning = false;
+    }
   }
 
   /// 交互期把队列按住，交互结束后再按时间间隔放行。
@@ -229,6 +295,7 @@ class ThumbPace {
     _gapTimer = null;
     _armed = false;
     _queue.clear();
+    _fastQueue.clear();
     _nextAt = 0;
     _frameUsed = 0;
     _frameWindow = false;

@@ -121,6 +121,17 @@ class _VirtualGridState extends State<VirtualGrid> {
   /// 上一次看到的滚动位置（只用来判「这是不是一次大跨度跳转」）。
   double _lastSeenOffset = 0;
 
+  /* ---------------- 视口预取 ----------------
+     网格只实体化视口附近一两行，但用户可以在一秒内滚过好几屏。这里按
+     「滚动方向」把视口前后最多两屏的条目交给 ThumbEngine 预热成品字节：
+     卡片还没建，解码已经在后台跑。等它真的滚进来，request 直接命中内存/
+     磁盘，只剩一次纹理上传。 */
+  DateTime _prefetchAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double _prefetchLastOffset = 0;
+
+  /// 1 = 向下滚，-1 = 向上滚。方向决定「哪边多预取两屏」。
+  double _prefetchDir = 1;
+
   void _beginReveal() {
     _revealStep = 0;
     _revealTick();
@@ -159,7 +170,8 @@ class _VirtualGridState extends State<VirtualGrid> {
       final pos = _controller.position;
       final off = pos.pixels;
       final vp = pos.viewportDimension;
-      final handBusy = TaskScheduler.instance.interacting || ThumbEngine.scrubbing;
+      final handBusy =
+          TaskScheduler.instance.interacting || ThumbEngine.scrubbing;
       if (!handBusy &&
           vp > 0 &&
           _revealStep >= _revealSteps &&
@@ -211,6 +223,8 @@ class _VirtualGridState extends State<VirtualGrid> {
     // 网格走了，出图节流的等待定时器也该走：它挂的是这一屏的卡片回调，
     // 留着只会让事件循环多背一个定时器（测试里会直接报 Timer 未清理）。
     ThumbPace.reset();
+    // 换视图/换目录后旧视口的预取没有意义，别再解下去。
+    widget.thumbs.stopPrefetch();
     galleryTimeTicks.value = const [];
     galleryTimeContentExtent = 0;
     super.dispose();
@@ -330,8 +344,9 @@ class _VirtualGridState extends State<VirtualGrid> {
       // 14.7 万条就是 14.7 万次多余的分支与查表。
       final fallbackAspect = item.aspect ?? defaultAspect(item.kind);
       audioFlags[i] = audio ? 1 : 0;
-      rowAspects[i] =
-          audio ? audioAspectOf(item).clamp(0.55, 4.2) : fallbackAspect.clamp(0.42, 2.1);
+      rowAspects[i] = audio
+          ? audioAspectOf(item).clamp(0.55, 4.2)
+          : fallbackAspect.clamp(0.42, 2.1);
       colAspects[i] = fallbackAspect.clamp(0.42, 2.4);
       audioWidths[i] = audioWidthOf(item) * density;
       final when = item.when;
@@ -464,8 +479,8 @@ class _VirtualGridState extends State<VirtualGrid> {
       return false;
     }
     _resizeSettle?.cancel();
-    _resizeSettle = Timer(
-        const Duration(milliseconds: _widthSettleMs + 20), () {
+    _resizeSettle =
+        Timer(const Duration(milliseconds: _widthSettleMs + 20), () {
       if (!mounted) return;
       // 停手后重跑一次 build，让 key 比对落到 _startPlan 上去。
       setState(() {});
@@ -518,7 +533,8 @@ class _VirtualGridState extends State<VirtualGrid> {
     // 「这一屏是不是刚要出现」：之前没有几何，或者换了另一份条目（切页 /
     // 切视图 / 换筛选）。只有这两种情况值得拆帧铺开；窗口被拖着改宽度
     // 重排时没必要让卡片分批出现。
-    final freshScreen = _geometry == null || !identical(_planSourceItems, widget.items);
+    final freshScreen =
+        _geometry == null || !identical(_planSourceItems, widget.items);
     _captureAnchor();
     // 命中缓存（宽度切回来）：整份几何直接复用，跳过 compute 与重建。
     final hit = _lookupPlan(key);
@@ -661,7 +677,8 @@ class _VirtualGridState extends State<VirtualGrid> {
           return;
         }
         final position = _controller.position;
-        var target = restore ? _controller.initialScrollOffset : position.pixels;
+        var target =
+            restore ? _controller.initialScrollOffset : position.pixels;
         if (anchor != null && anchor.index < geometry.itemCount) {
           target = geometry.top[anchor.index] + anchor.inner;
         }
@@ -785,9 +802,69 @@ class _VirtualGridState extends State<VirtualGrid> {
     return result;
   }
 
+  /// 把视口前后几屏的条目交给缩略图引擎预热。
+  ///
+  /// 每 32ms 最多一次（滚动帧仍优先），目标窗口变化不大时直接跳过。
+  /// 拖滚动条（一次跨很多屏）不预取：中间的屏用户根本不停，预取它们只是
+  /// 白解码；松手后当前视口自然会成为新的预取窗口。
+  void _maybePrefetch(
+      GalleryGeometry geometry, double offset, double viewportHeight) {
+    if (ThumbEngine.scrubbing) return;
+    final now = DateTime.now();
+    if (now.difference(_prefetchAt) < const Duration(milliseconds: 32)) return;
+    _prefetchAt = now;
+    if (_geometryItems.isEmpty) return;
+
+    final delta = offset - _prefetchLastOffset;
+    _prefetchLastOffset = offset;
+    if (delta.abs() > 2) _prefetchDir = delta > 0 ? 1 : -1;
+
+    final vp = math.max(viewportHeight, 1.0);
+    // 往前 4 屏：用户快速滚时，预取和纹理入场才有存量可吃。往后 1 屏够回滚。
+    final ahead = vp * 3.0;
+    final behind = vp * 1.0;
+    final minY = math.max(0.0, offset - (_prefetchDir < 0 ? ahead : behind));
+    final maxY = offset + vp + (_prefetchDir > 0 ? ahead : behind);
+
+    final inView = <MediaItem>[];
+    final above = <MediaItem>[];
+    final below = <MediaItem>[];
+    for (final index in geometry.visibleIndices(minY, maxY)) {
+      if (index < 0 || index >= _geometryItems.length) continue;
+      final item = _geometryItems[index];
+      final top = geometry.top[index];
+      final bottom = top + geometry.height[index];
+      if (bottom < offset) {
+        above.add(item);
+      } else if (top > offset + vp) {
+        below.add(item);
+      } else {
+        inView.add(item);
+      }
+    }
+    // 「前方」是滚动方向上的那一半，不是「视口下方」：往上滚时，上方那批
+    // 才是马上要出现在屏幕上的。visibleIndices 按 top 升序，反向就是由近到远。
+    final aheadItems =
+        _prefetchDir > 0 ? below : above.reversed.toList(growable: false);
+    final behindItems =
+        _prefetchDir > 0 ? above.reversed.toList(growable: false) : below;
+    final ordered = <MediaItem>[
+      ...inView,
+      ...aheadItems,
+      ...behindItems,
+    ];
+    if (ordered.isEmpty) return;
+    final limit = ordered.length > 240 ? 240 : ordered.length;
+    widget.thumbs.prefetch(
+      ordered.sublist(0, limit),
+      surface: ThumbEngine.thumbSurfaceGrid,
+    );
+  }
+
   Widget _visibleStack(
       GalleryGeometry geometry, double viewportHeight, bool scrubbing) {
     final offset = _controller.hasClients ? _controller.offset : 0.0;
+    _maybePrefetch(geometry, offset, viewportHeight);
     // 拖动滚动条期间只铺当前视口。轻量卡在快速位移里本来就看不清楚，
     // 少建几十个 Widget 就是少几十次布局与绘制，拖动帧才留得住；
     // 停手揭示真卡时恢复预取，滚动到边缘不会露白。
