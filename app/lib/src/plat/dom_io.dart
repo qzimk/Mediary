@@ -16,6 +16,9 @@ import 'types.dart';
 /// 桌面端没有可嵌入的 Web 视图。
 bool get supportsEmbeddedViews => false;
 
+/// 原生 runner 的通道：只有 Windows runner 注册了 `openWith`。
+const MethodChannel _shellChannel = MethodChannel('mediary/shell');
+
 /// 图片内嵌视图：桌面用 `Image.memory` 自己画，不走这里。
 String? hostImage({required String url, String fit = 'contain', String maxWidth = '88%', String maxHeight = '88%'}) => null;
 
@@ -60,14 +63,21 @@ AudioClip? openAudioClip(String url, {double volume = 1}) {
     unawaited(player.open(Media(url), play: false));
     unawaited(player.setRate(1.0));
     unawaited(player.setVolume((volume * 100).clamp(0, 100)));
+    // 速率记在闭包里：mpv 是实例级的，每个新文件都该从 1.0 起，
+    // 但用户在这一首里选过的倍速要能被 play() 重新装上（暂停再播不能回到原速）。
+    var rate = 1.0;
     return AudioClip(
       play: () async {
-        await player.setRate(1.0);
+        await player.setRate(rate);
         await player.play();
       },
       pause: () => player.pause(),
       seek: (seconds) => player.seek(Duration(milliseconds: (seconds * 1000).round())),
       setVolume: (v) => player.setVolume((v * 100).clamp(0, 100)),
+      setRate: (r) {
+        rate = r;
+        unawaited(player.setRate(r));
+      },
       position: () => player.state.position.inMilliseconds / 1000.0,
       duration: () => player.state.duration.inMilliseconds / 1000.0,
       paused: () => !player.state.playing,
@@ -264,17 +274,42 @@ Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
 
 /// 弹系统的「打开方式」选择框。
 ///
-/// Windows 走 `rundll32 shell32.dll,OpenAs_RunDLL`；它没有可用的退出码，
-/// 进程能起来就说明选择框已经交给系统。macOS / Linux 没有等价的、可无 UI
-/// 触发的选择框，明确返回不支持，由界面给一句能看懂的提示。
+/// 首选交给原生 runner：`SHOpenWithDialog` 用主窗口当 owner，弹出的就是资源
+/// 管理器右键「打开方式」那一个框，而且压在应用上面。从 Dart 另起 rundll32
+/// 拉起的框没有 owner，Windows 会把它排在应用后面——用户看到的是「点了没
+/// 反应」，或者只弹一个「请到设置里改默认应用」的气泡。
+///
+/// 原生通道缺席时（老构建、非 Windows runner）再退回进程方案，其中路径必须
+/// 换成反斜杠：索引里存的是 `C:/…/a.jpg`，rundll32 按命令行规则解析参数，
+/// `/` 会被当成开关，文件根本递不进去。
 Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
   if (absPath == null || absPath.isEmpty) return ExternalOpenResult.missing;
   if (!File(absPath).existsSync()) return ExternalOpenResult.missing;
   if (!Platform.isWindows) return ExternalOpenResult.unsupported;
+  final winPath = absPath.replaceAll('/', r'\');
+  try {
+    final shown = await _shellChannel.invokeMethod<bool>('openWith', winPath);
+    return shown == true ? ExternalOpenResult.ok : ExternalOpenResult.failed;
+  } on MissingPluginException {
+    // 没有原生通道，往下走进程方案。
+  } on PlatformException {
+    // 原生那边报错，同样往下退。
+  }
+  final quoted = winPath.contains(' ') ? '"$winPath"' : winPath;
   try {
     await Process.start(
       'rundll32.exe',
-      ['shell32.dll,OpenAs_RunDLL', absPath],
+      ['shell32.dll,OpenAs_RunDLL', quoted],
+      mode: ProcessStartMode.detached,
+    );
+    return ExternalOpenResult.ok;
+  } catch (_) {
+    // 继续往下试第二条路，不在这里就判失败。
+  }
+  try {
+    await Process.start(
+      'OpenWith.exe',
+      [winPath],
       mode: ProcessStartMode.detached,
     );
     return ExternalOpenResult.ok;

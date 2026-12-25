@@ -1287,8 +1287,10 @@ class _PermGroupState extends State<_PermGroup> {
         if (r != null)
           for (final item in r.items)
             _Row(
+              // 可读的行首不再挂圆形打勾：右边那颗状态胶囊已经写着「可读」，
+              // 同一个结论画两遍。只有「被拒绝 / 无法判断」才需要行首的警示图标。
               icon: item.read
-                  ? Icons.check_circle_outline
+                  ? null
                   : item.denied
                       ? Icons.lock_outline
                       : Icons.help_outline,

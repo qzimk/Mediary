@@ -72,6 +72,7 @@ class ScrollMemory extends StatefulWidget {
     this.rightInset = 0,
     this.bottomInset = 0,
     this.progressive = true,
+    this.bar = true,
   });
 
   final Library lib;
@@ -81,6 +82,13 @@ class ScrollMemory extends StatefulWidget {
   /// 滚动条距右边的距离（信息面板打开时可以让开）。
   final double rightInset;
   final double bottomInset;
+
+  /// 是否由这里画竖向滚动条。
+  ///
+  /// 表格视图自己带一条：它的滚动条装在表格外框右侧的窄槽里，和外框一起
+  /// 定位。这里再画一条 24px 的轨道就会压在表格最右那列上，指针先被轨道
+  /// 截走，视觉上也是两条竖条并排。
+  final bool bar;
 
   /// 滚动到底是否继续展开下一批（渐进载入）。
   ///
@@ -531,31 +539,33 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           // 竖向滚动指示：画在右缘那条 24px 轨道「里面」的一条纯白横线。
           // 位置=进度（轨道内上下移动），粗细 3px（悬停 4 / 拖动 6）。
           // 只画不吃指针——指针交互仍由下面那层 SlimScrollbar 接。
-          Positioned(
-            top: 0,
-            bottom: widget.bottomInset,
-            right: widget.rightInset + 2,
-            width: 24,
-            child: IgnorePointer(
-              child: ScrollLineIndicator(
+          if (widget.bar) ...[
+            Positioned(
+              top: 0,
+              bottom: widget.bottomInset,
+              right: widget.rightInset + 2,
+              width: 24,
+              child: IgnorePointer(
+                child: ScrollLineIndicator(
+                  controller: _controller,
+                  hot: _sbHot,
+                  drag: _sbDrag,
+                ),
+              ),
+            ),
+            Positioned(
+              top: 0,
+              bottom: widget.bottomInset,
+              right: widget.rightInset + 2,
+              // 整个命中区 24px：可点、可拖、可滚轮的区域，不只是把线画粗。
+              width: 24,
+              child: SlimScrollbar(
                 controller: _controller,
                 hot: _sbHot,
                 drag: _sbDrag,
               ),
             ),
-          ),
-          Positioned(
-            top: 0,
-            bottom: widget.bottomInset,
-            right: widget.rightInset + 2,
-            // 整个命中区 24px：可点、可拖、可滚轮的区域，不只是把线画粗。
-            width: 24,
-            child: SlimScrollbar(
-              controller: _controller,
-              hot: _sbHot,
-              drag: _sbDrag,
-            ),
-          ),
+          ],
           // 「又载入了一批」的可见回执，浮在列表底部中央。
           Positioned(
             left: 0,

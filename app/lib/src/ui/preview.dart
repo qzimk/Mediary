@@ -317,8 +317,11 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                           padding: const EdgeInsets.fromLTRB(56, 14, 56, 18),
                           child: PreviewStage(
                             key: ValueKey(item.id),
+                            lib: widget.lib,
                             item: item,
                             thumbs: widget.thumbs,
+                            list: widget.list,
+                            onIndex: widget.onIndex,
                             onOpenExternal: () {},
                           ),
                         ),
@@ -835,9 +838,24 @@ class _NavButton extends StatelessWidget {
 /// stage dispatch
 /// ------------------------------------------------------------
 class PreviewStage extends StatelessWidget {
-  const PreviewStage({super.key, required this.item, required this.thumbs, required this.onOpenExternal});
+  const PreviewStage({
+    super.key,
+    required this.lib,
+    required this.item,
+    required this.thumbs,
+    required this.list,
+    required this.onIndex,
+    required this.onOpenExternal,
+  });
+  final Library lib;
   final MediaItem item;
   final ThumbEngine thumbs;
+
+  /// 灯箱这次会话的完整列表：音频页要靠它算播放队列。
+  final List<MediaItem> list;
+
+  /// 灯箱的翻页通道：播放队列点一行、上一首 / 下一首都走它。
+  final void Function(int index) onIndex;
   final VoidCallback onOpenExternal;
 
   @override
@@ -854,7 +872,13 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.video:
         return _VideoStage(item: item);
       case MediaKind.audio:
-        return _AudioStage(item: item, thumbs: thumbs);
+        return _AudioStage(
+          lib: lib,
+          item: item,
+          thumbs: thumbs,
+          list: list,
+          onIndex: onIndex,
+        );
       case MediaKind.pdf:
         return _PdfStage(item: item);
       case MediaKind.html:
@@ -2745,16 +2769,56 @@ class _WavePainter extends CustomPainter {
       old.auditionTo != auditionTo;
 }
 
+/// 当前播放 + 播放队列（Figma「Mediary · 听觉中心」8:91 / 8:93）。
+///
+/// 左边「当前播放」占满剩余宽度，右边「播放队列」固定 360；可用宽度不足 900
+/// 时只留左边那块——两栏硬挤到一起，两边的字都要被截。
+///
+/// 队列不另存一份数据：它就是这个灯箱会话里所有音频条目，按列表顺序排。
+/// 所以上一首 / 下一首 / 点队列里的一行，走的都是灯箱自己的翻页通道
+/// （[onIndex]），胶片条和右栏会跟着一起换。
 class _AudioStage extends StatefulWidget {
-  const _AudioStage({required this.item, required this.thumbs});
+  const _AudioStage({
+    required this.lib,
+    required this.item,
+    required this.thumbs,
+    required this.list,
+    required this.onIndex,
+  });
+
+  final Library lib;
   final MediaItem item;
   final ThumbEngine thumbs;
+
+  /// 这次灯箱会话的完整列表；队列＝其中 kind 为音频的条目。
+  final List<MediaItem> list;
+
+  /// 换到列表里的第几条（灯箱的翻页通道）。
+  final void Function(int index) onIndex;
 
   @override
   State<_AudioStage> createState() => _AudioStageState();
 }
 
 class _AudioStageState extends State<_AudioStage> {
+  static const double _queueW = 360;
+  static const double _cardMaxW = 760;
+
+  /// 队列按列表缓存：每换一首都会重挂一次 State，但列表还是同一份，
+  /// 不能每次都把十几万条重新筛一遍。
+  static List<MediaItem>? _queueCache;
+  static List<MediaItem>? _queueFor;
+
+  static List<MediaItem> _queueOf(List<MediaItem> list) {
+    if (identical(_queueFor, list)) return _queueCache!;
+    final out = <MediaItem>[
+      for (final i in list)
+        if (i.kind == MediaKind.audio) i,
+    ];
+    _queueFor = list;
+    return _queueCache = out;
+  }
+
   AudioClip? _clip;
   Timer? _timer;
   String? _url;
@@ -2762,6 +2826,9 @@ class _AudioStageState extends State<_AudioStage> {
   double _pos = 0;
   double _dur = 0;
   double _vol = 0.85;
+  double _rate = 1.0;
+  bool _repeat = false;
+  late List<MediaItem> _queue;
 
   /// 还在准备（取 URL、开解码后端、量时长）。
   ///
@@ -2776,6 +2843,7 @@ class _AudioStageState extends State<_AudioStage> {
   @override
   void initState() {
     super.initState();
+    _queue = _queueOf(widget.list);
     _init();
     _cover();
   }
@@ -2809,9 +2877,25 @@ class _AudioStageState extends State<_AudioStage> {
       _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || _clip == null) return;
         final c = _clip!;
+        final pos = c.position();
+        final d = c.duration();
+        // 播到尾巴：循环开着就回头，否则停在末尾。不自动跳下一首——
+        // 「接下来」那几行要用户自己点，静悄悄换曲比停住更让人意外。
+        if (d.isFinite && d > 0 && pos >= d - 0.25) {
+          if (_repeat) {
+            c.seek(0);
+            c.play();
+            setState(() {
+              _pos = 0;
+              _dur = d;
+              _playing = true;
+            });
+            return;
+          }
+          if (!c.paused()) c.pause();
+        }
         setState(() {
-          _pos = c.position();
-          final d = c.duration();
+          _pos = pos;
           _dur = d.isFinite ? d : 0;
           _playing = !c.paused();
         });
@@ -2844,215 +2928,684 @@ class _AudioStageState extends State<_AudioStage> {
     setState(() => _playing = !clip.paused());
   }
 
+  void _seek(double seconds) {
+    final clip = _clip;
+    if (clip == null || _dur <= 0) return;
+    final target = seconds.clamp(0.0, _dur);
+    clip.seek(target);
+    setState(() => _pos = target);
+  }
+
+  void _setRate(double r) {
+    _clip?.setRate?.call(r);
+    setState(() => _rate = r);
+  }
+
+  /// 队列里的上一首 / 下一首。到头就绕回去（和「循环播放」同一个口径）。
+  void _step(int delta) {
+    if (_queue.length < 2) return;
+    final i = _queue.indexWhere((e) => e.id == widget.item.id);
+    if (i < 0) return;
+    _openQueueItem(_queue[(i + delta + _queue.length) % _queue.length]);
+  }
+
+  void _openQueueItem(MediaItem e) {
+    final idx = widget.list.indexWhere((x) => x.id == e.id);
+    if (idx >= 0) widget.onIndex(idx);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
-    return Center(
-      child: Container(
-        width: 520,
-        padding: const EdgeInsets.all(28),
-        decoration: BoxDecoration(
-          color: Pal.mediaWellSoft,
-          borderRadius: BorderRadius.circular(Radii.panel),
-          border: Border.all(color: Pal.veilPress),
-          boxShadow: [BoxShadow(color: Pal.shadowStrong, blurRadius: 60, offset: Offset(0, 24))],
+    return LayoutBuilder(builder: (context, c) {
+      final showQueue = c.maxWidth >= 900;
+      final cardW = showQueue
+          ? math.min(_cardMaxW, c.maxWidth - _queueW - 24)
+          : math.min(_cardMaxW, c.maxWidth);
+      return SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: cardW, child: _nowPlayingCard()),
+              if (showQueue) ...[
+                const SizedBox(width: 24),
+                SizedBox(width: _queueW, child: _queueCard()),
+              ],
+            ],
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(Radii.panel),
-              child: SizedBox(
-                width: 190,
-                height: 190,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // 无封面的音频在预览里也只是「没有画面」：给一档中性面 +
-                    // 一枚音符，不再按文件名哈希出一紫一红的渐变。
-                    DecoratedBox(
-                      decoration: BoxDecoration(color: Pal.bg2),
-                    ),
-                    Center(
-                      child: Container(
-                        width: 108,
-                        height: 108,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Pal.line,
-                          border: Border.all(color: Pal.veilPress),
-                        ),
-                        child: Icon(Icons.music_note_rounded, size: 40, color: Pal.inkHigh),
-                      ),
-                    ),
-                    // 专辑封面盖在占位之上：没有封面时上面两层就是最终样子，
-                    // 有封面时 `BoxFit.cover` 整块盖住它们。
-                    if (item.hasCover)
-                      Image.memory(
-                        item.coverBytes!,
-                        fit: BoxFit.cover,
-                        cacheWidth: 512,
-                        gaplessPlayback: true,
-                      ),
-                  ],
+      );
+    });
+  }
+
+  // ── 当前播放 ────────────────────────────────────────────────
+
+  Widget _nowPlayingCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.panel),
+        // 稿里这张卡是 #111113 底 + #212124 描边，落在 bg1 / bg3 两档上。
+        border: Border.all(color: Pal.bg3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _titleRow(),
+          const SizedBox(height: 24),
+          _waveBlock(),
+          const SizedBox(height: 24),
+          _controlRow(),
+          if (_boot) ...[
+            const SizedBox(height: 14),
+            // 播放键此刻按不了，但「按不了」和「正在准备」不能长得一样。
+            _LoadStage(item: widget.item, compact: true, phase: '准备音频'),
+          ],
+          if (_offline && widget.item.absPath != null) ...[
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _externalButton(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _titleRow() {
+    final item = widget.item;
+    final tagTitle = item.audio?.title?.trim();
+    final title = (tagTitle != null && tagTitle.isNotEmpty) ? tagTitle : baseOf(item.name);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        _coverBox(item),
+        const SizedBox(width: 24),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Tooltip(
+                message: title,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 24,
+                    height: 36 / 24,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: -0.48,
+                    color: Pal.text,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 18),
-            Text(baseOf(item.name), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white)),
-            const SizedBox(height: 4),
-            Text('${item.ext.toUpperCase()} · ${humanSize(item.size)} · ${fmtDate(item.modified)}',
-                style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 38,
-              width: double.infinity,
-              child: _boot
-                  // 波形是从文件里真解出来的，还没解好就不画一条假的平线。
-                  ? _PulseBox(width: double.infinity, height: 38, item: item)
-                  : _Waveform(
-                      peaks: item.peaks,
-                      enabled: !_offline,
-                      auditionFrom: (_dur > 0 && item.hasAudition)
-                          ? (item.auditionStart! / _dur).clamp(0.0, 1.0)
-                          : null,
-                      auditionTo: (_dur > 0 && item.hasAudition)
-                          ? (item.auditionEnd! / _dur).clamp(0.0, 1.0)
-                          : null,
-                      progress: _dur > 0 ? (_pos / _dur).clamp(0.0, 1.0) : 0.0,
-                      onSeek: (f) {
-                        final clip = _clip;
-                        if (clip == null || _dur <= 0) return;
-                        clip.seek(f * _dur);
-                        setState(() => _pos = f * _dur);
-                      },
-                    ),
-            ),
-            const SizedBox(height: 2),
-            Row(
-              children: [
-                Text(_boot ? '--:--' : fmtDur(_pos), style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
-                const Spacer(),
-                if (item.hasAudition && !_boot)
-                  GestureDetector(
-                    onTap: _offline
-                        ? null
-                        : () {
-                            final clip = _clip;
-                            if (clip == null || _dur <= 0) return;
-                            final from = item.auditionStart!;
-                            clip.seek(from);
-                            setState(() => _pos = from);
-                            if (clip.paused()) _toggle();
-                          },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Pal.accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(Radii.pill),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.graphic_eq, size: 11, color: Pal.accent),
-                          const SizedBox(width: 4),
-                          Text(
-                            '试听片段 ${fmtDur(item.auditionStart!)}',
-                            style: TextStyle(fontSize: 10, color: Pal.accent, fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                const Spacer(),
-                Text(_boot ? '--:--' : fmtDur(_dur), style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (_boot)
-              // 播放键此刻确实按不了，但「按不了」和「正在准备」不能长得一样：
-              // 前者是灰按钮（用户早就否掉了），后者要说明在等什么。
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: _LoadStage(item: item, compact: true, phase: '准备音频'),
-              )
-            else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              const SizedBox(height: 4),
+              Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text2),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        _moreButton(),
+      ],
+    );
+  }
+
+  Widget _coverBox(MediaItem item) {
+    return Container(
+      width: 162,
+      height: 150,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Pal.bg2,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Pal.bg3),
+      ),
+      child: item.hasCover
+          ? Image.memory(
+              item.coverBytes!,
+              fit: BoxFit.cover,
+              cacheWidth: 400,
+              gaplessPlayback: true,
+            )
+          // 没有封面的音频在预览里也只是「没有画面」：一档中性面 + 一个图像
+          // 占位，不按文件名哈希出一紫一红的渐变。
+          : Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.volume_up, size: 14, color: Colors.white.withValues(alpha: 0.35)),
-                  SizedBox(
-                    width: 110,
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 2,
-                        activeTrackColor: Pal.inkFaint,
-                        inactiveTrackColor: Pal.veilStrong,
-                        thumbColor: Pal.inkStrong,
-                        overlayShape: SliderComponentShape.noOverlay,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
-                      ),
-                      child: Slider(
-                        value: _vol,
-                        onChanged: _offline
-                            ? null
-                            : (v) {
-                                setState(() => _vol = v);
-                                _clip?.setVolume(v);
-                              },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 22),
-                  GestureDetector(
-                    onTap: _offline ? null : _toggle,
-                    child: Container(
-                      width: 54,
-                      height: 54,
-                      decoration: BoxDecoration(
-                        color: _offline ? Pal.veilFirm : Pal.accent,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _playing ? Icons.pause : Icons.play_arrow,
-                        size: 26,
-                        color: _offline ? Pal.inkFaint : Pal.onAccent,
-                      ),
-                    ),
-                  ),
+                  Icon(Icons.image_outlined, size: 20, color: Pal.text3),
+                  const SizedBox(height: 6),
+                  Text('封面',
+                      style: TextStyle(
+                          fontSize: 10, height: 15 / 10, color: Pal.text3)),
                 ],
               ),
-            if (_offline && widget.item.absPath != null) ...[
-              const SizedBox(height: 14),
-              HoverBuilder(builder: (context, hover) {
-                return GestureDetector(
-                  onTap: () => openItemExternally(widget.item.absPath),
-                  child: Container(
-                    height: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: hover ? Pal.veilFirm : Pal.veilStrong,
-                      borderRadius: BorderRadius.circular(Radii.control),
-                      border: Border.all(color: Pal.veilPress),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.open_in_new, size: 13, color: Pal.inkHigh),
-                        const SizedBox(width: 6),
-                        Text('用系统播放器打开', style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
-                      ],
-                    ),
-                  ),
-                );
-              }),
-            ],
-          ],
+            ),
+    );
+  }
+
+  Widget _moreButton() {
+    return MenuAnchor(
+      style: _menuStyle(),
+      menuChildren: [
+        MenuItemButton(
+          onPressed: () => revealInFileManager(widget.item.displayPath),
+          leadingIcon: Icon(Icons.folder_open, size: 14, color: Pal.text3),
+          child: Text('在资源管理器中显示', style: Tx.body2),
+        ),
+        MenuItemButton(
+          onPressed: () => openItemExternally(widget.item.displayPath),
+          leadingIcon: Icon(Icons.open_in_new, size: 14, color: Pal.text3),
+          child: Text('用系统程序打开', style: Tx.body2),
+        ),
+      ],
+      builder: (context, controller, child) => HoverBuilder(
+        builder: (context, hover) => Tooltip(
+          message: '更多播放选项',
+          child: GestureDetector(
+            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            child: Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: hover ? Pal.bg3 : Pal.bg2,
+                borderRadius: BorderRadius.circular(Radii.control),
+                border: Border.all(color: Pal.bg3),
+              ),
+              child: Icon(Icons.more_horiz, size: 16, color: Pal.text2),
+            ),
+          ),
         ),
       ),
     );
   }
+
+  Widget _waveBlock() {
+    final item = widget.item;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          height: 188,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            color: Pal.bg,
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: Pal.bg3),
+          ),
+          child: _boot
+              // 波形是从文件里真解出来的，还没解好就不画一条假的平线。
+              ? _PulseBox(width: double.infinity, height: 164, item: item)
+              : _Waveform(
+                  peaks: item.peaks,
+                  enabled: !_offline,
+                  auditionFrom: (_dur > 0 && item.hasAudition)
+                      ? (item.auditionStart! / _dur).clamp(0.0, 1.0)
+                      : null,
+                  auditionTo: (_dur > 0 && item.hasAudition)
+                      ? (item.auditionEnd! / _dur).clamp(0.0, 1.0)
+                      : null,
+                  progress: _dur > 0 ? (_pos / _dur).clamp(0.0, 1.0) : 0.0,
+                  onSeek: (f) => _seek(f * _dur),
+                ),
+        ),
+        const SizedBox(height: 12),
+        _timeRuler(),
+      ],
+    );
+  }
+
+  /// 时间刻度：等分五档，最后一格是真实总时长（稿里 00:00 / 01:00 / … / 04:18）。
+  Widget _timeRuler() {
+    final total = _dur > 0 ? _dur : (widget.item.duration ?? 0);
+    final tick = TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text3);
+    return SizedBox(
+      height: 18,
+      child: Row(
+        children: [
+          for (var i = 0; i <= 4; i++) ...[
+            if (i > 0) const Spacer(),
+            Text(total > 0 ? fmtDur(total * i / 4) : '--:--', style: tick),
+          ],
+          if (widget.item.hasAudition && !_boot) ...[
+            const Spacer(),
+            const SizedBox(width: 12),
+            GestureDetector(
+              onTap: _offline ? null : _jumpToAudition,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.graphic_eq, size: 11, color: Pal.accent),
+                  const SizedBox(width: 4),
+                  Text(
+                    '试听片段 ${fmtDur(widget.item.auditionStart!)}',
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 15 / 10,
+                      fontWeight: FontWeight.w600,
+                      color: Pal.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _jumpToAudition() {
+    final from = widget.item.auditionStart;
+    if (from == null) return;
+    _seek(from);
+    if (_clip?.paused() ?? false) _toggle();
+  }
+
+  Widget _controlRow() {
+    return Row(
+      children: [
+        // 左：当前时间 / 总时长 / 倍速。
+        SizedBox(
+          width: 228,
+          child: Row(
+            children: [
+              Text(
+                _boot ? '--:--' : fmtDur(_pos),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 20 / 13,
+                  fontWeight: FontWeight.w500,
+                  color: Pal.text,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text('/', style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text3)),
+              const SizedBox(width: 5),
+              Text(
+                _boot ? '--:--' : fmtDur(_dur),
+                style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text2),
+              ),
+              const SizedBox(width: 8),
+              _speedButton(),
+            ],
+          ),
+        ),
+        // 中：上一首 / 播放 / 下一首。
+        Expanded(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _skipButton(Icons.skip_previous_rounded, '上一首', () => _step(-1)),
+              const SizedBox(width: 12),
+              _playButton(),
+              const SizedBox(width: 12),
+              _skipButton(Icons.skip_next_rounded, '下一首', () => _step(1)),
+            ],
+          ),
+        ),
+        // 右：循环 + 音量。
+        SizedBox(
+          width: 228,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              _squareIconButton(
+                icon: Icons.repeat_rounded,
+                tooltip: _repeat ? '循环播放已开启' : '循环播放',
+                active: _repeat,
+                onTap: () => setState(() => _repeat = !_repeat),
+              ),
+              const SizedBox(width: 8),
+              Icon(Icons.volume_up_rounded, size: 15, color: Pal.text3),
+              const SizedBox(width: 6),
+              SizedBox(
+                width: 72,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    activeTrackColor: Pal.text3,
+                    inactiveTrackColor: Pal.bg3,
+                    thumbColor: Pal.text2,
+                    overlayShape: SliderComponentShape.noOverlay,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
+                  ),
+                  child: Slider(
+                    value: _vol,
+                    onChanged: _offline
+                        ? null
+                        : (v) {
+                            setState(() => _vol = v);
+                            _clip?.setVolume(v);
+                          },
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _playButton() {
+    final on = !_offline;
+    return Tooltip(
+      message: _playing ? '暂停' : '播放',
+      child: GestureDetector(
+        onTap: on ? _toggle : null,
+        child: Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            // 稿里这颗是浅色实心圆 + 深色图标：一屏里只有它是「亮」的。
+            color: on ? Pal.text : Pal.veilFirm,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            size: 22,
+            color: on ? Pal.onAccent : Pal.text3,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _skipButton(IconData icon, String tooltip, VoidCallback onTap) {
+    final enabled = _queue.length > 1;
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: enabled ? onTap : null,
+          child: Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Pal.bg2,
+              borderRadius: BorderRadius.circular(Radii.control),
+              border: Border.all(color: Pal.bg3),
+            ),
+            child: Icon(icon, size: 18, color: enabled ? Pal.text : Pal.text4),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _squareIconButton({
+    required IconData icon,
+    required String tooltip,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: 32,
+            height: 32,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active ? Pal.accentSoft : Colors.transparent,
+              borderRadius: BorderRadius.circular(Radii.control),
+            ),
+            child: Icon(icon, size: 16, color: active ? Pal.accent2 : Pal.text3),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _speedButton() {
+    const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+    final label = '${_rate == _rate.roundToDouble() ? _rate.toStringAsFixed(1) : _rate.toStringAsFixed(2)}×';
+    return MenuAnchor(
+      style: _menuStyle(),
+      menuChildren: [
+        for (final r in rates)
+          MenuItemButton(
+            onPressed: () => _setRate(r),
+            child: SizedBox(
+              width: 88,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${r.toStringAsFixed(r == r.roundToDouble() ? 1 : 2)}×',
+                      style: Tx.body2.copyWith(
+                          color: _rate == r ? Pal.accent2 : Pal.text2),
+                    ),
+                  ),
+                  if (_rate == r) Icon(Icons.check, size: 13, color: Pal.accent),
+                ],
+              ),
+            ),
+          ),
+      ],
+      builder: (context, controller, child) => HoverBuilder(
+        builder: (context, hover) => Tooltip(
+          message: '播放速率',
+          child: GestureDetector(
+            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            child: Container(
+              height: 32,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: hover ? Pal.bg3 : Pal.bg2,
+                borderRadius: BorderRadius.circular(Radii.control),
+                border: Border.all(color: Pal.bg3),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(label,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: Pal.text)),
+                  const SizedBox(width: 6),
+                  Icon(Icons.expand_more, size: 10, color: Pal.text2),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _externalButton() {
+    return HoverBuilder(builder: (context, hover) {
+      return GestureDetector(
+        onTap: () => openItemExternally(widget.item.displayPath),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: hover ? Pal.veilFirm : Pal.veilStrong,
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: Pal.veilPress),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.open_in_new, size: 13, color: Pal.text2),
+              const SizedBox(width: 6),
+              Text('用系统播放器打开',
+                  style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text2)),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  // ── 播放队列 ────────────────────────────────────────────────
+
+  Widget _queueCard() {
+    final current = widget.item;
+    final idx = _queue.indexWhere((e) => e.id == current.id);
+    // 「接下来」＝当前之后的那几首，绕回队首；最多 8 行，再多这张卡就长得
+    // 和右边那栏信息面板一样高，一屏放不下两件事。
+    final upcoming = <MediaItem>[];
+    if (_queue.length > 1) {
+      final start = idx < 0 ? 0 : idx + 1;
+      for (var k = 0; k < _queue.length - 1 && upcoming.length < 8; k++) {
+        final e = _queue[(start + k) % _queue.length];
+        if (e.id == current.id) continue;
+        upcoming.add(e);
+      }
+    }
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.panel),
+        border: Border.all(color: Pal.bg3),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text('播放队列',
+                  style: TextStyle(
+                      fontSize: 15,
+                      height: 23 / 15,
+                      fontWeight: FontWeight.w500,
+                      color: Pal.text)),
+              const Spacer(),
+              Text('${_queue.length} 项',
+                  style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text('正在播放',
+              style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2)),
+          const SizedBox(height: 8),
+          _queueRow(current, current: true),
+          if (upcoming.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Text('接下来',
+                  style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text2)),
+            ),
+            const SizedBox(height: 4),
+            for (var i = 0; i < upcoming.length; i++) ...[
+              if (i > 0) Container(height: 1, color: Pal.line),
+              _queueRow(upcoming[i], current: false),
+            ],
+          ] else if (_queue.length <= 1)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text('这一页里没有别的音频',
+                  style: TextStyle(fontSize: 11, height: 17 / 11, color: Pal.text4)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _queueRow(MediaItem e, {required bool current}) {
+    final tagTitle = e.audio?.title?.trim();
+    final title = (tagTitle != null && tagTitle.isNotEmpty) ? tagTitle : baseOf(e.name);
+    final d = e.duration;
+    return HoverBuilder(builder: (context, hover) {
+      return MouseRegion(
+        cursor: current ? SystemMouseCursors.basic : SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: current ? null : () => _openQueueItem(e),
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: current ? Pal.bg2 : (hover ? Pal.veilSoft : Colors.transparent),
+              borderRadius: BorderRadius.circular(Radii.control),
+              // 当前这一行靠描边站住：稿里这一格是 #18181B 底 + #303036 边。
+              border: Border.all(color: current ? Pal.lineStrong : Colors.transparent),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: current ? Pal.line : Pal.veilFirm,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(
+                    current ? Icons.graphic_eq : Icons.play_arrow_rounded,
+                    size: 14,
+                    color: current ? Pal.text2 : Pal.text3,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 12,
+                              height: 18 / 12,
+                              fontWeight: FontWeight.w500,
+                              color: Pal.text)),
+                      const SizedBox(height: 2),
+                      Text(e.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 10, height: 15 / 10, color: Pal.text2)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(d != null && d > 0 ? fmtDur(d) : '',
+                    style: TextStyle(
+                        fontSize: 11, height: 17 / 11, color: Pal.text2)),
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  /// 浮层菜单统一外观（与工具栏那套一致）。
+  MenuStyle _menuStyle() {
+    return MenuStyle(
+      backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+      elevation: const WidgetStatePropertyAll(24),
+      shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+      padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+    );
+  }
 }
+
 
 /* ---------------- html ---------------- */
 enum _HtmlMode { preview, source, run }

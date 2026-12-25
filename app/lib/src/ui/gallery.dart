@@ -29,6 +29,7 @@ import 'home.dart';
 import 'gallery/geometry_engine.dart';
 import 'gallery/time_ticks.dart';
 import 'scroll_memory.dart';
+import 'selection_bar.dart';
 import 'settings.dart';
 import 'thumb_pace.dart';
 
@@ -39,6 +40,10 @@ part 'gallery/sections.dart';
 part 'gallery/media_card.dart';
 part 'gallery/list_view.dart';
 part 'gallery/table_view.dart';
+part 'gallery/table_schema.dart';
+part 'gallery/table_logic.dart';
+part 'gallery/table_render.dart';
+part 'gallery/table_controls.dart';
 part 'gallery/timeline_view.dart';
 part 'gallery/timeline_day.dart';
 part 'gallery/timeline_picker.dart';

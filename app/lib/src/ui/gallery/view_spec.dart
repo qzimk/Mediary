@@ -17,7 +17,7 @@ enum ViewDataMode {
 
 /// 进页骨架的形态。骨架得和目标布局同形，否则「正在整理」和「整理完」
 /// 之间会跳一下。
-enum SkeletonKind { grid, calendar }
+enum SkeletonKind { grid, calendar, table }
 
 class ViewSpec {
   const ViewSpec({
@@ -38,6 +38,13 @@ class ViewSpec {
 
 const ViewSpec _paged = ViewSpec(mode: ViewDataMode.paged);
 
+/// 表格：一样是分页视图，但骨架必须是「分组条 + 表头 + 行」，不是一片方块。
+/// 之前表格用的就是网格骨，切进表格页先看到一屏方卡、再跳成表格。
+const ViewSpec _table = ViewSpec(
+  mode: ViewDataMode.paged,
+  skeleton: SkeletonKind.table,
+);
+
 const ViewSpec _timeline = ViewSpec(
   mode: ViewDataMode.aggregate,
   skeleton: SkeletonKind.calendar,
@@ -46,5 +53,6 @@ const ViewSpec _timeline = ViewSpec(
 
 ViewSpec specOfView(LibraryView v) => switch (v) {
       LibraryView.timeline => _timeline,
+      LibraryView.table => _table,
       _ => _paged,
     };

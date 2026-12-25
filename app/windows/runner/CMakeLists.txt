@@ -40,6 +40,8 @@ target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+# 「打开方式」面板走 SHOpenWithDialog（shell32）。托盘也在用 shell32，这里写明依赖。
+target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

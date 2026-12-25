@@ -35,6 +35,7 @@ import 'src/ui/preview.dart';
 import 'src/ui/preview_3d.dart';
 import 'src/ui/resizable_pane.dart';
 import 'src/ui/scroll_memory.dart';
+import 'src/ui/selection_bar.dart';
 import 'src/ui/task_panel.dart';
 import 'src/ui/thumb_pace.dart';
 
@@ -198,7 +199,9 @@ void main(List<String> args) {
       if (gap > 300) {
         IsolateLedger.gap(gap, now.subtract(Duration(milliseconds: gap)), 250);
       }
-      if (gap > 600) traceLog('STALL ${gap}ms phase=${tracePhase.isEmpty ? '-' : tracePhase}');
+      if (gap > 600)
+        traceLog(
+            'STALL ${gap}ms phase=${tracePhase.isEmpty ? '-' : tracePhase}');
     });
   }
   // 首帧之前就按窗口给 grid 面估一个成品宽度：第一屏的缩略图在卡片完成
@@ -358,8 +361,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 手动起/停一个焦点：验证「焦点在时 visible/bulk 真的归零」。
           final v = line.substring(6).trim();
           _manualFocus?.end();
-          _manualFocus = v == 'on' ? TaskScheduler.instance.beginFocus('manual') : null;
-          traceLog('DBG focus manual=${_manualFocus != null} active=${TaskScheduler.instance.hasFocus}');
+          _manualFocus =
+              v == 'on' ? TaskScheduler.instance.beginFocus('manual') : null;
+          traceLog(
+              'DBG focus manual=${_manualFocus != null} active=${TaskScheduler.instance.hasFocus}');
         } else if (line == 'pace=1') {
           // 一行读数：焦点、各档实际并发、构视图走到哪、缓存命中几次。
           traceLog('DBG pace focus=${TaskScheduler.instance.hasFocus ? 1 : 0} '
@@ -373,10 +378,12 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 「焦点期构视图推进了多少」就是这两行之差。
           final ms = int.tryParse(line.substring(8).trim()) ?? 300;
           final h = TaskScheduler.instance.beginFocus('manual');
-          traceLog('DBG preempt start ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+          traceLog(
+              'DBG preempt start ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
           Timer(Duration(milliseconds: ms), () {
             h.end();
-            traceLog('DBG preempt end ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+            traceLog(
+                'DBG preempt end ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
           });
         } else if (line.startsWith('muterule=')) {
           final rest = line.substring(9).trim();
@@ -385,17 +392,20 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
             final scope = rest.substring(0, cut);
             final pat = rest.substring(cut + 1);
             lib.addMuteRule(pat, byName: scope == 'name');
-            traceLog('DBG muterule scope=$scope pat=$pat muted=${lib.mutedTotal} inView=${lib.mutedInView}');
+            traceLog(
+                'DBG muterule scope=$scope pat=$pat muted=${lib.mutedTotal} inView=${lib.mutedInView}');
           }
         } else if (line.startsWith('mute=')) {
           // 沉底开关：取证要能证明「不关注目录的文件确实还在，只是排在末尾」。
           final m = line.substring(5).trim();
           if (m == 'inline' && lib.muteSink) lib.toggleMuteSink();
           if (m == 'sink' && !lib.muteSink) lib.toggleMuteSink();
-          traceLog('DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}');
+          traceLog(
+              'DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}');
         } else if (line.startsWith('step=')) {
           // 预览里连按 N 次「下一张」。
-          Shell.debugStepPreview?.call(int.tryParse(line.substring(5).trim()) ?? 1);
+          Shell.debugStepPreview
+              ?.call(int.tryParse(line.substring(5).trim()) ?? 1);
         } else if (line == 'openvideo') {
           Shell.debugOpenFirstVideo?.call();
         } else if (line.startsWith('openfirst=')) {
@@ -410,17 +420,20 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 信息面板开关：开合是跨会话偏好，截一张带面板的图没法靠注入鼠标。
           final v = line.substring(10).trim();
           Shell.debugSetInspector?.call(v != 'closed');
-          traceLog('DBG inspector cmd=$v ready=${Shell.debugSetInspector != null}');
+          traceLog(
+              'DBG inspector cmd=$v ready=${Shell.debugSetInspector != null}');
         } else if (line.startsWith('inspectorw=')) {
           // 信息面板宽度：取 264 / 560 两档的截图时用。
           final w = double.tryParse(line.substring(11).trim());
           if (w != null) Shell.debugSetInspectorWidth?.call(w);
-          traceLog('DBG inspectorw cmd=$w ready=${Shell.debugSetInspectorWidth != null}');
+          traceLog(
+              'DBG inspectorw cmd=$w ready=${Shell.debugSetInspectorWidth != null}');
         } else if (line.startsWith('railw=')) {
           // 灯箱右栏宽度：取 220 / 268 两档的截图时用。
           final w = double.tryParse(line.substring(6).trim());
           if (w != null) PreviewOverlay.debugSetRailWidth?.call(w);
-          traceLog('DBG railw cmd=$w ready=${PreviewOverlay.debugSetRailWidth != null}');
+          traceLog(
+              'DBG railw cmd=$w ready=${PreviewOverlay.debugSetRailWidth != null}');
         } else if (line == 'info=panel') {
           // 面板顶部「信息」那颗按钮：滚到元数据区并聚焦第一个可写字段。
           // 按钮坐标会随窗口/DPI 漂移，这里调的是同一个处理函数。
@@ -432,7 +445,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         } else if (line == 'back') {
           // 页面回退：回归脚本要能验「点了侧栏、按了回退，回到原来那页」。
           final ok = lib.goBack();
-          traceLog('DBG back cmd ok=$ok page=${lib.page} depth=${lib.navDepth}');
+          traceLog(
+              'DBG back cmd ok=$ok page=${lib.page} depth=${lib.navDepth}');
         } else if (line.startsWith('stat=')) {
           // 分段帧统计：测试用「先标记、只做滚动、再标记」把进页重建和
           // 持续交互分开量，避免一次性重建被算进滚动预算。
@@ -559,7 +573,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
     // demo mode for quick evaluation: ?demo=1
     final href = Uri.base.toString();
     if (href.contains('demo=1')) {
-      Future<void>.delayed(const Duration(milliseconds: 300), () => lib.loadDemo());
+      Future<void>.delayed(
+          const Duration(milliseconds: 300), () => lib.loadDemo());
     }
     // 托盘常驻：关窗只是收进托盘，真正退出走托盘菜单。菜单里的「暂停索引」
     // 直接打服务端的暂停开关——索引是服务进程的活，界面只是个遥控器。
@@ -670,8 +685,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       builder: _debugTextScale == null
           ? null
           : (context, child) => MediaQuery(
-                data: MediaQuery.of(context).copyWith(
-                    textScaler: TextScaler.linear(_debugTextScale!)),
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: TextScaler.linear(_debugTextScale!)),
                 child: child!,
               ),
       scrollBehavior: const AppScrollBehavior(),
@@ -682,7 +697,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
               // 只留「按下」这一条：hover / 滚轮每条事件都记一次，等于给
               // 指针路径挂了个同步写盘的钩子，测出来的卡顿是仪器自己的。
               onPointerDown: (e) {
-                final v = WidgetsBinding.instance.platformDispatcher.views.first;
+                final v =
+                    WidgetsBinding.instance.platformDispatcher.views.first;
                 traceLog(
                   'DOWN kind=${e.kind} btn=${e.buttons} pos=${_pt(e)}'
                   ' phys=${v.physicalSize.width}x${v.physicalSize.height}'
@@ -700,8 +716,6 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         behavior: HitTestBehavior.translucent,
         onPointerDown: (_) => TaskScheduler.instance.noteInteraction(),
         onPointerSignal: (_) => TaskScheduler.instance.noteInteraction(),
-        child: Shell(
-            lib: lib, thumbs: thumbs, initialFile: widget.initialFile),
+        child: Shell(lib: lib, thumbs: thumbs, initialFile: widget.initialFile),
       );
 }
-

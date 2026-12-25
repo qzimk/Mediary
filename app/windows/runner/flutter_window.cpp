@@ -2,6 +2,7 @@
 
 #include <flutter/standard_method_codec.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <windows.h>
 #include <windowsx.h>
 
@@ -91,6 +92,45 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         result->NotImplemented();
+      });
+
+  // Dart ⇄ 原生：系统「打开方式」面板（和资源管理器右键「打开方式」同一个框）。
+  //
+  // 走 `SHOpenWithDialog` 而不是 `Process.start('rundll32', …)`：后者拉起的
+  // 进程没有 owner 窗口，选择框会排在应用后面（甚至被 Windows 换成一句
+  // 「请到设置里改默认应用」的气泡）。这里把本窗口当 owner，框就压在应用上。
+  shell_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "mediary/shell",
+          &flutter::StandardMethodCodec::GetInstance());
+  shell_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "openWith") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* path = std::get_if<std::string>(call.arguments());
+        if (path == nullptr || path->empty()) {
+          result->Error("bad-args", "openWith needs a file path");
+          return;
+        }
+        const std::wstring wide = Utf16FromUtf8(*path);
+        if (wide.empty()) {
+          result->Error("bad-args", "path is not valid UTF-8");
+          return;
+        }
+        OPENASINFO info = {};
+        info.pcszFile = wide.c_str();
+        info.pcszClass = nullptr;
+        // 和资源管理器右键「打开方式」一致：带「始终使用这个应用」那个勾，选完
+        // 就把文件交给选中的应用。取消（ERROR_CANCELLED）不算失败——那只是
+        // 用户关掉了面板，不该弹一句「打开方式失败」。
+        info.oaifInFlags = OAIF_ALLOW_REGISTRATION | OAIF_EXEC;
+        const HRESULT hr = SHOpenWithDialog(GetHandle(), &info);
+        const bool ok = SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        result->Success(flutter::EncodableValue(ok));
       });
 
   CreateTrayIcon();

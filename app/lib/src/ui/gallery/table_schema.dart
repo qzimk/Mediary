@@ -1,0 +1,279 @@
+part of '../gallery.dart';
+
+// ─────────────────────────── 骨架尺寸（全部来自 8:319） ───────────────────────────
+
+const double _kRowH = 44;
+const double _kHeadH = 40;
+const double _kGroupH = 30;
+
+/// 横向滚动位置那一行：滑块 6px + 上下各留一点。
+const double _kStripH = 36;
+
+/// 表格摘要那一行已经移到 Shell 的外部 Dock。
+const double _kRowNoW = 36;
+const double _kNameW = 300;
+
+// ─────────────────────────── 四档底色 ───────────────────────────
+//
+// 稿子里是 #111113 / #141417 / #18181B / #232328 四级。主题只有 surface1–4
+// 四档（#111111 / #181818 / #212121 / #272727），没有 1.5 那一档，所以按
+// **明度高低**一一落位：分组条比表体亮一档、表头再亮一档、选区覆盖到的行号
+// 与列头最亮。四档仍是四档，层次方向与稿子一致。
+// 【缺口】稿子分组条那一级（#141417，介于 surface1 与 surface2 之间）主题里
+// 没有对应标记，这里没有自造色值，落在 surface2 上。
+Color get _cBody => Pal.bg1;
+Color get _cGroupBar => Pal.bg2;
+Color get _cHead => Pal.bg3;
+Color get _cPick => Pal.bg4;
+
+/// 只读格的底：比表体更沉一档，读作「这是背景板，不是输入位」。
+Color get _cReadonly => Pal.bg;
+
+/// 表框：稿子 1px #2B2B30，落在标记 `lineStrong` 上。
+Color get _cFrame => Pal.lineStrong;
+
+// ─────────────────────────── 列定义（唯一真源） ───────────────────────────
+
+enum _ColKind { rowNo, name, meta }
+
+class _TCol {
+  const _TCol({
+    required this.label,
+    required this.width,
+    required this.group,
+    this.kind = _ColKind.meta,
+    this.fields = const <MetaField>[],
+    this.tint = false,
+    this.sort,
+    this.right = false,
+  });
+
+  final String label;
+  final double width;
+  final String group;
+  final _ColKind kind;
+
+  /// 这一列读哪个字段。同一列在不同容器里指向不同字段（标题：图片 XMP、
+  /// 音频 ID3、视频 ItemList），按顺序取第一个这个格式支持的。
+  final List<MetaField> fields;
+
+  /// 只读底 + 表头弱字。表达的是「这一格永远不会有编辑态」——它与分组是
+  /// 两个独立的轴：「格式」落在媒体元数据组里，但它是解码器验出来的真实
+  /// 格式，只读。
+  final bool tint;
+  final _SortCol? sort;
+
+  /// 数值列右对齐（体积）。
+  final bool right;
+
+  bool get frozen => kind != _ColKind.meta;
+}
+
+const String _gFile = '文件';
+const String _gBasic = '基本信息';
+const String _gMedia = '媒体元数据';
+const String _gAttrs = '文件属性 · 只读';
+
+/// 列的顺序即界面顺序；宽度一处声明，表头 / 分组条 / 每一行都读它。
+const List<_TCol> _kCols = <_TCol>[
+  // 冻结在左边、不参与横滚的两列
+  _TCol(label: '', width: _kRowNoW, group: _gFile, kind: _ColKind.rowNo),
+  _TCol(
+    label: '文件名',
+    width: _kNameW,
+    group: _gFile,
+    kind: _ColKind.name,
+    sort: _SortCol.name,
+  ),
+
+  // 基本信息：能改的那几列
+  _TCol(
+    label: '标题',
+    width: 200,
+    group: _gBasic,
+    fields: <MetaField>[
+      MetaField.title,
+      MetaField.audioTitle,
+      MetaField.videoTitle
+    ],
+  ),
+  _TCol(
+      label: '标签',
+      width: 120,
+      group: _gBasic,
+      fields: <MetaField>[MetaField.keywords]),
+  _TCol(
+    label: '备注',
+    width: 150,
+    group: _gBasic,
+    fields: <MetaField>[MetaField.caption, MetaField.audioComment],
+  ),
+
+  // 媒体元数据：解码 / 索引读出来的事实，多数只读
+  _TCol(label: '分辨率', width: 108, group: _gMedia),
+  _TCol(label: '时长', width: 72, group: _gMedia),
+  _TCol(
+    label: '拍摄时间',
+    width: 140,
+    group: _gMedia,
+    fields: <MetaField>[MetaField.shotAt],
+    sort: _SortCol.shotAt,
+  ),
+  _TCol(
+      label: '相机',
+      width: 120,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.model]),
+  _TCol(
+      label: '镜头',
+      width: 84,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.lens]),
+  _TCol(
+      label: 'ISO',
+      width: 64,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.iso]),
+  _TCol(
+      label: '光圈',
+      width: 72,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.aperture]),
+  _TCol(
+      label: '快门',
+      width: 80,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.shutter]),
+  _TCol(
+      label: '焦距',
+      width: 72,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.focal]),
+  _TCol(
+      label: '视频编码',
+      width: 92,
+      group: _gMedia,
+      fields: <MetaField>[MetaField.videoCodec]),
+  _TCol(label: '采样率', width: 84, group: _gMedia),
+  _TCol(label: '声道', width: 72, group: _gMedia),
+  _TCol(label: '页数', width: 64, group: _gMedia),
+  // 格式 = 解码器验出来的真实格式（签名说了算，不看扩展名），只读。
+  _TCol(label: '格式', width: 72, group: _gMedia, tint: true),
+
+  // 文件属性：索引里的事实，只读
+  _TCol(
+    label: '大小',
+    width: 90,
+    group: _gAttrs,
+    tint: true,
+    sort: _SortCol.size,
+    right: true,
+  ),
+  _TCol(
+      label: '修改时间',
+      width: 150,
+      group: _gAttrs,
+      tint: true,
+      sort: _SortCol.when),
+  _TCol(label: '来源', width: 120, group: _gAttrs, tint: true),
+];
+
+/// 冻结列的合计宽度：行号 + 文件名。横滚只发生在它右边。
+const double _kFrozenW = _kRowNoW + _kNameW;
+
+/// 每列左缘在全表坐标系里的偏移（第 0 列从 0 开始）。
+/// 表头、分组条、每一行、选区的边框与填充柄全按这一份算，绝不各算一份。
+final List<double> _kColX = () {
+  final out = <double>[];
+  var x = 0.0;
+  for (final c in _kCols) {
+    out.add(x);
+    x += c.width;
+  }
+  return out;
+}();
+
+/// 右侧滚动区的总宽（不含冻结列）。
+final double _kMetaW = _kColX.last + _kCols.last.width - _kFrozenW;
+
+/// 分组条上的一格：宽度 = 组内列宽合计。
+class _TGroup {
+  const _TGroup(this.name, this.width, {required this.frozen});
+  final String name;
+  final double width;
+  final bool frozen;
+  bool get lock => name == _gAttrs;
+}
+
+/// 连续同组的列拼成一格。列定义改了，分组条自己跟着变，不会有第二个真值。
+final List<_TGroup> _kGroups = () {
+  final out = <_TGroup>[];
+  for (final c in _kCols) {
+    if (out.isNotEmpty && out.last.name == c.group) {
+      final last = out.removeLast();
+      out.add(_TGroup(last.name, last.width + c.width, frozen: last.frozen));
+    } else {
+      out.add(_TGroup(c.group, c.width, frozen: c.frozen));
+    }
+  }
+  return out;
+}();
+
+final List<_TGroup> _kFrozenGroups = [
+  for (final g in _kGroups)
+    if (g.frozen) g
+];
+final List<_TGroup> _kMetaGroups = [
+  for (final g in _kGroups)
+    if (!g.frozen) g
+];
+
+/// `yyyy-MM-dd HH:mm`。与 `MetaEditController.displayValue` 同一口径（横线），
+/// 不在同一张表里混两种日期写法。
+String _ymdHm(DateTime d) =>
+    '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+
+/// 一个矩形选区。归一化：`r0<=r1`、`c0<=c1`。
+///
+/// `ar/ac` 是起点，也就是**活动单元格**：它用更强的高亮单独标出来，键盘删除
+/// 只作用于它——不然用户不知道删的是哪一格。
+class _CellSel {
+  _CellSel(this.ar, this.ac)
+      : r0 = ar,
+        r1 = ar,
+        c0 = ac,
+        c1 = ac;
+
+  final int ar;
+  final int ac;
+  int r0, r1, c0, c1;
+
+  void extendTo(int r, int c) {
+    r0 = math.min(ar, r);
+    r1 = math.max(ar, r);
+    c0 = math.min(ac, c);
+    c1 = math.max(ac, c);
+  }
+
+  bool has(int r, int c) => r >= r0 && r <= r1 && c >= c0 && c <= c1;
+  int get rows => r1 - r0 + 1;
+  int get cols => c1 - c0 + 1;
+  int get cells => rows * cols;
+}
+
+class _TableEdit {
+  _TableEdit({
+    required this.col,
+    required this.item,
+    required this.spec,
+    required this.controller,
+    required this.focus,
+  });
+
+  final int col;
+  final MediaItem item;
+  final MetaFieldSpec spec;
+  final TextEditingController controller;
+  final FocusNode focus;
+  bool saving = false;
+}

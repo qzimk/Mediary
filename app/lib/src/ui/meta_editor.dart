@@ -31,6 +31,7 @@ class MetaEditorPanel extends StatefulWidget {
     this.controller,
     this.focusRequest,
     this.showTitle = true,
+    this.groupHeader,
   });
 
   final Library lib;
@@ -46,6 +47,10 @@ class MetaEditorPanel extends StatefulWidget {
   /// 是否自己画「元数据」这一行标题。面板里它是折叠组的一个正文块，
   /// 标题与开合交给折叠头，所以那边传 false。
   final bool showTitle;
+
+  /// 卡片自己的头（铅笔 + 「可编辑」）。卡片底是这一整个块的身份，头必须在
+  /// 卡内才读成「这一块能改」，戳在卡外就只是旁边的一行批注。
+  final Widget? groupHeader;
 
   @override
   State<MetaEditorPanel> createState() => _MetaEditorPanelState();
@@ -324,21 +329,27 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
               // 这里直接用 8 并在报告里记一笔（不改进 tokens，那是全仓共用的）。
               borderRadius: BorderRadius.circular(8),
             ),
-            child: IgnorePointer(
-              ignoring: busy,
-              child: AnimatedOpacity(
-                opacity: busy ? 0.55 : 1,
-                duration: const Duration(milliseconds: 120),
-                child: Column(
-                  children: [
-                    for (var i = 0; i < specs.length; i++)
-                      _fieldRow(
-                        specs[i],
-                        focus: i == 0 ? _firstField : null,
-                      ),
-                  ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.groupHeader != null) widget.groupHeader!,
+                IgnorePointer(
+                  ignoring: busy,
+                  child: AnimatedOpacity(
+                    opacity: busy ? 0.55 : 1,
+                    duration: const Duration(milliseconds: 120),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < specs.length; i++)
+                          _fieldRow(
+                            specs[i],
+                            focus: i == 0 ? _firstField : null,
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
           // 底部原本还有一行「改动任意一项后会出现写入按钮」，清掉之后这里

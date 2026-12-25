@@ -4518,9 +4518,22 @@ class Library extends ChangeNotifier {
     // 集合视图是后台按「数据版本」缓存出来的：刚加进来的手动集合如果不等
     // 这一份缓存失效重算，`collectionById` 会继续返回旧的那份（里面没有这个
     // 集合，或成员还是空的），页面于是拿到 0 个 rel、整页空白。
-    _collectionsAll = null;
-    _collectionsVersion = -1;
-    _scheduleCollections();
+    //
+    // 这里不再整份置空：信息面板的「所在集合」读的就是这份缓存，置空等于
+    // 「刚建好就少一张卡」。改成把**这一张**新视图并进去，后台那一轮算完覆盖。
+    _putCollectionView(CollectionView(
+      Collection(
+        id: 'manual:$id',
+        name: m.name,
+        desc: m.desc,
+        smart: false,
+        ruleLabel: '手动集合 · ${m.rels.length} 个文件',
+        accent: 1,
+        pinned: m.pinned,
+        hidden: m.hidden,
+      ),
+      List<MediaItem>.from(seed),
+    ));
     _persistCollections();
     notifyListeners();
     return m;
@@ -4544,10 +4557,15 @@ class Library extends ChangeNotifier {
 
   void addToManualCollection(String id, List<MediaItem> list) {
     final m = manualCollections.firstWhere((e) => e.id == id);
+    final added = <MediaItem>[];
     for (final i in list) {
-      if (!m.rels.contains(i.rel)) m.rels.add(i.rel);
+      if (!m.rels.contains(i.rel)) {
+        m.rels.add(i.rel);
+        added.add(i);
+      }
     }
     _touchData();
+    _syncManualMembers(id, added: added);
     _persistCollections();
     notifyListeners();
     toast('已加入「${m.name}」');
@@ -4556,8 +4574,45 @@ class Library extends ChangeNotifier {
   void removeFromManualCollection(String id, MediaItem item) {
     manualCollections.firstWhere((e) => e.id == id).rels.remove(item.rel);
     _touchData();
+    _syncManualMembers(id, removed: item);
     _persistCollections();
     notifyListeners();
+  }
+
+  /// 把刚加入 / 移除的成员**就地**补进已经算好的集合缓存。
+  ///
+  /// 集合视图按数据版本在后台重算，算完才 notify：只靠 `_touchData` 的话，
+  /// 面板上「所在集合」会一直停在旧结果上（用户看到的是「点了没反应」）。
+  /// 这里先改缓存里的那份成员表，这一帧就能多出 / 少掉这张卡；排序与封面
+  /// 仍由后台那一轮重算覆盖。版本标脏是为了让那一轮真的重算。
+  void _syncManualMembers(String id, {List<MediaItem> added = const [], MediaItem? removed}) {
+    final key = 'manual:$id';
+    for (final list in <List<CollectionView>?>[_collectionsAll, _collectionsVisible]) {
+      if (list == null) continue;
+      for (final v in list) {
+        if (v.collection.id != key) continue;
+        for (final i in added) {
+          if (!v.items.any((e) => e.rel == i.rel)) v.items.add(i);
+        }
+        if (removed != null) v.items.removeWhere((e) => e.rel == removed.rel);
+      }
+    }
+    _collectionsVersion = -1;
+    _scheduleCollections();
+  }
+
+  /// 把一张视图并进缓存（同 id 覆盖），再让后台按新数据重算一遍。
+  void _putCollectionView(CollectionView view) {
+    void put(List<CollectionView>? list) {
+      if (list == null) return;
+      list.removeWhere((v) => v.collection.id == view.collection.id);
+      if (!view.collection.hidden) list.add(view);
+    }
+
+    put(_collectionsAll);
+    put(_collectionsVisible);
+    _collectionsVersion = -1;
+    _scheduleCollections();
   }
 
   /* ---------------- home modules ---------------- */

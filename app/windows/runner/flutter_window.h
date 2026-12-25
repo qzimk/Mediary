@@ -46,6 +46,13 @@ class FlutterWindow : public Win32Window {
   // Dart ⇄ 原生：mediary/tray（暂停索引 / 恢复 / 隐藏 / 退出 / 打开文件）。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;
 
+  // Dart ⇄ 原生：mediary/shell（系统「打开方式」面板）。
+  //
+  // 这件事必须在本进程、按本窗口当 owner 做：从 Dart 另外起 rundll32 拉起来
+  // 的那个选择框没有 owner，Windows 会把它排在应用后面，用户看到的就是
+  // 「点了没反应」，或者只弹一个「请到设置里改默认应用」的气泡。
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> shell_channel_;
+
   bool tray_added_ = false;
   bool balloon_shown_ = false;
   bool index_paused_ = false;

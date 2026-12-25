@@ -31,7 +31,13 @@ class Toolbar extends StatelessWidget {
   }
 
   Widget _build(BuildContext context) {
-    final isLibrary = lib.page != 'recap' && lib.page != 'collections' && lib.page != 'settings';
+    // 第二行（类型 / 关注 / 筛选 / 排序 / 分组 / 视图 / 密度）只属于文件列表页。
+    // 「重复图片」页是一份按 dHash 分好组的结果清单，换视图、换排序、换密度
+    // 都不会让它变一个像素——摆一排点了没反应的控件比不摆更糟。
+    final isLibrary = lib.page != 'recap' &&
+        lib.page != 'collections' &&
+        lib.page != 'settings' &&
+        lib.page != 'dups';
     return LayoutBuilder(builder: (context, box) {
     // 字号放大后同一行控件要占的宽度也跟着涨：判断「挤不挤」的阈值和搜索框
     // 宽度都乘上这个比例，否则 200% 字号下顶栏还按 100% 的宽度算，右侧控件

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+
 import '../attention.dart';
+import '../classify.dart';
 import '../design/tokens.dart';
 import '../library.dart';
 import '../meta/edit.dart';
@@ -294,14 +297,6 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   /// 「N 项 · 前两个值」这类概括句；稿里明写的「20 项」「4/7 项具备」「91」
   /// 属于文件名/计数/状态值那一类，必须直出（见 20:67 / 20:221 / 20:257）。
 
-  /// 目录是不是本机绝对路径。
-  ///
-  /// 「全部 / 查看其余」要跳到文件夹页（`path:`）。相对路径（演示数据里的
-  /// `图片/Gallery studies`）跳过去只会得到一页空白，所以这类文件不摆这两个
-  /// 入口——宁缺，不做一个走到空页的链接。
-  static bool _isAbsoluteDir(String d) =>
-      d.startsWith('/') || (d.length > 1 && d[1] == ':');
-
   @override
   Widget build(BuildContext context) {
     final lib = widget.lib;
@@ -312,8 +307,6 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
     // 稿里「信息」（20:112）是一段连续的只读列表，不再按基本信息/拍摄信息分组。
     final readonly = <MetaField>[for (final g in groups) ...g.fields];
     final editable = spec.writableSpecsFor(formatOfName(item.name)).length;
-    final ownTags = lib.tagsOf(item);
-    final autoTags = lib.autoTags(item);
     final sameDirAll = lib.items.where((i) => i.id != item.id && i.dir == item.dir).toList();
     final relClusters = lib
         .similarClustersCached()
@@ -324,7 +317,6 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
         for (final i in c.items)
           if (i.rel != item.rel) i,
     ];
-    final folderOpen = _isAbsoluteDir(item.dir);
 
     return perfSpan(widget.perfTag, () {
       return Container(
@@ -338,8 +330,13 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 头部固定：标题、动作都不参与滚动。
+              //
+              // 底部必须留一档间距（原来这里是 0）：滚动区从头部下沿开始，
+              // 内容一往上滚就直接顶到三颗动作按钮的底边，看起来像按钮被切了
+              // 一半。固定区自己收一段尾巴，滚动内容永远和按钮隔开。
               Padding(
-                padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.xl, Insets.xl, 0),
+                padding: const EdgeInsets.fromLTRB(
+                    Insets.xl, Insets.xl, Insets.xl, Insets.md),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -414,7 +411,17 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           title: '标签',
                           open: _open('tags'),
                           onToggle: () => _toggleFold('tags'),
-                          child: _TagsBlock(lib: lib, item: item, ownTags: ownTags, autoTags: autoTags),
+                          // 标签是能当场改的（加一颗建议、删一个 ✕），删完立刻要
+                          // 从这一行消失。面板本身只跟选中项刷新，所以这里订阅 lib。
+                          child: ListenableBuilder(
+                            listenable: lib,
+                            builder: (context, _) => _TagsBlock(
+                              lib: lib,
+                              item: item,
+                              ownTags: lib.tagsOf(item),
+                              autoTags: lib.autoTags(item),
+                            ),
+                          ),
                         ),
                         _FoldGroup(
                           title: '所在集合',
@@ -428,16 +435,14 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                             open: _open('samedir'),
                             onToggle: () => _toggleFold('samedir'),
                             trailing: _FoldCount('${sameDirAll.length} 项'),
-                            action: folderOpen
-                                ? _FolderLink(label: '全部', onTap: () => lib.setPage('path:${item.dir}'))
-                                : null,
+                            // 折叠头右侧不再摆「全部 >」：它跳到文件夹页，和下面
+                            // 「查看其余 N 个文件」是同一件事的两种说法，而后者
+                            // 现在就地展开——两个入口指同一处就是冗余。
                             child: _SameDirBlock(
-                              lib: lib,
                               thumbs: thumbs,
                               item: item,
                               others: sameDirAll,
                               onTap: widget.onRelatedTap,
-                              canOpenFolder: folderOpen,
                             ),
                           ),
                         if (similarAll.isNotEmpty)
@@ -910,7 +915,6 @@ class _FoldGroup extends StatelessWidget {
     required this.onToggle,
     required this.child,
     this.trailing,
-    this.action,
   });
 
   final String title;
@@ -918,7 +922,6 @@ class _FoldGroup extends StatelessWidget {
   final VoidCallback onToggle;
   final Widget child;
   final Widget? trailing;
-  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
@@ -959,10 +962,6 @@ class _FoldGroup extends StatelessWidget {
                         ],
                       ),
                     ),
-                    if (action != null) ...[
-                      action!,
-                      const SizedBox(width: Insets.xs),
-                    ],
                     Icon(open ? Icons.expand_more : Icons.chevron_right, size: 14, color: Pal.text4),
                   ],
                 ),
@@ -1097,13 +1096,32 @@ class _PlaceBlock extends StatelessWidget {
           ),
           const SizedBox(height: Insets.sm),
           // 20:55 完整路径：11 / 17，辅助色。
+          //
+          // 路径**不能只截断**：这是一条真路径，缩略图后面的文件夹名再长，
+          // 人得能自己划过去看尾巴。所以它是一个横向滚动框，不是一行省略号；
+          // 拖动按鼠标也算（桌面端默认只有触摸能拖）。
           Tooltip(
             message: _path,
-            child: Text(
-              _path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Tx.body2.copyWith(fontSize: 11, height: 17 / 11, color: Pal.text3),
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                scrollbars: false,
+                dragDevices: const {
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.trackpad,
+                  PointerDeviceKind.stylus,
+                },
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.zero,
+                child: Text(
+                  _path,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: Tx.body2.copyWith(fontSize: 11, height: 17 / 11, color: Pal.text3),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: Insets.sm),
@@ -1195,10 +1213,10 @@ class _CopyPathButton extends StatelessWidget {
   }
 }
 
-/// 「信息」（设计稿 20:63）：可编辑一组（带卡片）+ 只读一组（无卡无线）。
+/// 「信息」（设计稿 20:63）：两块——可编辑一组（有底色）与只读一组。
 ///
-/// 可编辑与只读各带一个小标（铅笔 12 / 锁 12），这是稿里唯一区分「哪块能改」
-/// 的东西——没有它，两组行长得一样。
+/// 「可编辑」与「只读」都是灰块里的一行小标，两块形状一致：有底的那块是能改的，
+/// 块内的行分隔线是「这一行可以单独点」的暗示，只读那块没有线，只求扫读。
 class _InfoBlock extends StatelessWidget {
   const _InfoBlock({
     required this.lib,
@@ -1212,6 +1230,17 @@ class _InfoBlock extends StatelessWidget {
   final List<MetaField> readonly;
   final ValueNotifier<int> focusRequest;
 
+  /// 只读块的内边距：上 4、左右 12、**下 12**。
+  ///
+  /// 下边不能跟上面一样薄：块的最后一行是字段值，下面没有分隔线收口，底边
+  /// 贴得太近会读成「文字溢出了块」。
+  static const EdgeInsets _cardPadding =
+      EdgeInsets.fromLTRB(Insets.md, Insets.xs, Insets.md, Insets.md);
+
+  /// 块内小标：上 4 接住块顶、下 6 和第一行分开。
+  static const EdgeInsets _cardLabelBox =
+      EdgeInsets.only(top: Insets.xs, bottom: Insets.xs + 2);
+
   @override
   Widget build(BuildContext context) {
     final fmt = formatOfName(item.name);
@@ -1219,52 +1248,107 @@ class _InfoBlock extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (canEdit) ...[
-          // 20:68：上 4，铅笔 12，11 / 500 辅助色。
-          const _SubLabel(icon: Icons.edit_outlined, text: '可编辑', top: Insets.xs),
+        if (canEdit)
           MetaEditorPanel(
             key: ValueKey('meta:${item.id}'),
             lib: lib,
             item: item,
             focusRequest: focusRequest,
             showTitle: false,
+            // 铅笔和「可编辑」在卡里：卡的底色就是这一块的身份，头戳在卡外
+            // 只是旁边的一行批注。上下各 6 —— 卡自己有 2，合计 8，和下面
+            // 「只读」那块（块 4 + 头 4）对齐。
+            groupHeader: const _SubLabel(
+              icon: Icons.edit_outlined,
+              text: '可编辑',
+              inset: 0,
+              padding: EdgeInsets.only(top: Insets.xs + 2, bottom: Insets.xs + 2),
+            ),
           ),
-        ],
-        if (readonly.isNotEmpty) ...[
-          // 20:107：上 10，锁 12。
-          _SubLabel(icon: Icons.lock_outline, text: '只读', top: canEdit ? 10 : Insets.xs),
-          for (final f in readonly) MetaFieldView(f),
-        ],
+        if (readonly.isNotEmpty)
+          Padding(
+            // 块外也要留出来：上 12 和上面那块分开，下 12 和「标签」那一组分开。
+            padding: EdgeInsets.only(
+              top: canEdit ? Insets.md : Insets.xs,
+              bottom: Insets.md,
+            ),
+            child: Container(
+              padding: _cardPadding,
+              decoration: BoxDecoration(
+                color: Pal.bg2,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                children: [
+                  const _SubLabel(
+                    icon: Icons.lock_outline,
+                    text: '只读',
+                    inset: 0,
+                    padding: _cardLabelBox,
+                  ),
+                  // 行自己不带左右缩进（inset: 0）：块已经给了 12。
+                  for (final f in readonly) MetaFieldView(f, inset: 0),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
 }
 
-/// 一组字段的小标：图标 12 + 11 / 500。
+/// 一块的标题：图标 12 + 11 / 500。
+///
+/// 左缩进和同一块里的字段行同一档：默认 12（行在面板里顶格，缩进是行自己的），
+/// 行在卡片里时传 0（卡片的 padding 已经给了 12）。以前它顶格，比整块内容左探
+/// 12，读起来像挂在栏外面的批注，而不是这一块的头。
 class _SubLabel extends StatelessWidget {
-  const _SubLabel({required this.icon, required this.text, this.top = 0});
+  const _SubLabel({
+    required this.icon,
+    required this.text,
+    this.inset = 12,
+    this.padding = EdgeInsets.zero,
+  });
   final IconData icon;
   final String text;
-  final double top;
+
+  /// 左右缩进，见类注释。
+  final double inset;
+
+  /// 额外的上下留白。合在一起而不是各写一个 top/bottom：这两头是一组。
+  final EdgeInsets padding;
+
+  /// 行盒高：图标与文字共用这一条中线，图标不会比字压低半格。
+  static const double _rowHeight = 17;
 
   @override
   Widget build(BuildContext context) {
+    // 图标比文字暗一档会读成「两个层级」；这一行是一个整体，取同一个颜色。
+    final color = Pal.text2;
     return Padding(
-      padding: EdgeInsets.only(top: top),
-      child: Row(
-        children: [
-          Icon(icon, size: 12, color: Pal.text3),
-          const SizedBox(width: 6),
-          Text(
-            text,
-            style: Tx.body2.copyWith(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              height: 17 / 11,
-              color: Pal.text2,
+      padding: padding +
+          EdgeInsets.only(left: inset, right: inset),
+      child: SizedBox(
+        height: _rowHeight,
+        child: Row(
+          children: [
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Tx.body2.copyWith(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  height: _rowHeight / 11,
+                  color: color,
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1370,7 +1454,11 @@ class _TagsBlockState extends State<_TagsBlock> {
               onDone: () => setState(() => _adding = false),
             ),
           ),
-        const _SuggestBlock(),
+        _SuggestBlock(
+          lib: lib,
+          item: item,
+          existing: [...widget.ownTags, ...widget.autoTags],
+        ),
       ],
     );
   }
@@ -1403,48 +1491,161 @@ class _AddTagPill extends StatelessWidget {
   }
 }
 
-/// 「标签建议」（设计稿 20:149）：spark 12 +「建议」+ 右侧「全部添加」。
+/// 「标签建议」（设计稿 20:149）：spark 12 +「建议」+ 右侧「全部添加」，
+/// 下面一排骨虚线胶囊。
 ///
-/// 仓库里**没有**标签建议来源：`Library.autoTags` 是已经生效的自动标签，不是
-/// 候选建议；其余地方也没有「推荐若干标签」的接口。所以这一块只摆稿里的标题
-/// 行，右侧如实写「需要 标签建议来源 数据」，不编 5 个假胶囊。
-/// 等有了数据，虚线胶囊照 20:156 补：padding 4/9/4/7、gap 3、描边 1px 虚线 3-2。
+/// 建议来源是 `Library.classificationsOf(item)`：系统按规则给出的归类结论，
+/// 也就是重构前面板里那块「归类建议」。给一条建议就是把它固定成标签
+/// （`confirmClassification` 内部调 `addTag`），所以这里就是「建议 → 标签」
+/// 的入口。已经有同名标签（含自动标签）的不再列出来，宁缺不重复。
 class _SuggestBlock extends StatelessWidget {
-  const _SuggestBlock();
+  const _SuggestBlock({
+    required this.lib,
+    required this.item,
+    required this.existing,
+  });
+
+  final Library lib;
+  final MediaItem item;
+
+  /// 已经挂在文件上的标签（自己的 + 自动的）。
+  final List<String> existing;
+
+  /// 一次最多摆这么几颗：稿里是一行，再多会把「标签」这一组撑成长条。
+  static const int _max = 6;
+
+  List<Classification> _picks() {
+    final seen = <String>{for (final t in existing) t};
+    final out = <Classification>[];
+    for (final c in lib.classificationsOf(item)) {
+      if (c.value.trim().isEmpty) continue;
+      // 同名只留第一条：同一个词挂在两个维度上时，加进标签只会得到一颗。
+      if (!seen.add(c.value)) continue;
+      out.add(c);
+      if (out.length >= _max) break;
+    }
+    return out;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final picks = _picks();
+    // 没有建议就整块不出现：不摆一行「暂无建议」占位（提示性文字默认不放）。
+    if (picks.isEmpty) return const SizedBox.shrink();
     return Padding(
       // 20:149：上 12。
       padding: const EdgeInsets.only(top: Insets.md),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.auto_awesome, size: 12, color: Pal.text3),
-          const SizedBox(width: 5),
-          Text(
-            '建议',
-            maxLines: 1,
-            style: Tx.body2.copyWith(
-              fontSize: 11,
-              fontWeight: FontWeight.w500,
-              height: 17 / 11,
-              color: Pal.text2,
-            ),
+          Row(
+            children: [
+              Icon(Icons.auto_awesome, size: 12, color: Pal.text3),
+              const SizedBox(width: 5),
+              Text(
+                '建议',
+                maxLines: 1,
+                style: Tx.body2.copyWith(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  height: 17 / 11,
+                  color: Pal.text2,
+                ),
+              ),
+              const Spacer(),
+              _TextAction(
+                label: '全部添加',
+                onTap: () {
+                  for (final c in picks) {
+                    lib.confirmClassification(item, c);
+                  }
+                },
+              ),
+            ],
           ),
-          // 右侧那句要能缩：窄栏 + 200% 字号时它比一行宽，用 Expanded 收着，
-          // 宁可省略也不让整行溢出（原来用 Spacer 时这里会 overflow 77px）。
-          Expanded(
-            child: Text(
-              '需要 标签建议来源 数据',
-              textAlign: TextAlign.right,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Tx.faint.copyWith(color: Pal.text4),
-            ),
+          const SizedBox(height: Insets.sm),
+          Wrap(
+            // 20:156：胶囊 gap 3、行距 4。
+            spacing: 3,
+            runSpacing: 4,
+            children: [
+              for (final c in picks)
+                _SuggestChip(
+                  label: c.value,
+                  hint: c.reason == null ? c.dimensionLabel : '${c.dimensionLabel} · ${c.reason}',
+                  onTap: () => lib.confirmClassification(item, c),
+                ),
+            ],
           ),
         ],
       ),
     );
+  }
+}
+
+/// 一颗建议：虚线胶囊、内边距 4 / 9 / 4 / 7（20:156），点了就变成标签。
+class _SuggestChip extends StatelessWidget {
+  const _SuggestChip({required this.label, required this.hint, required this.onTap});
+
+  final String label;
+
+  /// 悬停说明：这条建议是哪个维度推出来的、凭什么。Tooltip 只答「这是什么」，
+  /// 依据句留给它，不占面板正文一行。
+  final String hint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return Tooltip(
+        message: hint,
+        child: GestureDetector(
+          onTap: onTap,
+          child: _DashedOutline(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(9, 4, 7, 4),
+              color: hover ? Pal.veil : Colors.transparent,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.add, size: 10, color: hover ? Pal.text2 : Pal.text4),
+                  const SizedBox(width: 3),
+                  Text(label, style: Tx.faint.copyWith(color: hover ? Pal.text2 : Pal.text3)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+}
+
+/// 一行字的小动作（「全部添加」）：无底、无框，悬停才亮。
+class _TextAction extends StatelessWidget {
+  const _TextAction({required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return HoverBuilder(builder: (context, hover) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Text(
+            label,
+            maxLines: 1,
+            style: Tx.body2.copyWith(
+              fontSize: 11,
+              height: 17 / 11,
+              color: hover ? Pal.text2 : Pal.text3,
+            ),
+          ),
+        ),
+      );
+    });
   }
 }
 
@@ -1456,32 +1657,40 @@ class _CollectionsBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cols = lib
-        .buildCollections()
-        .where((v) => v.items.any((e) => e.rel == item.rel))
-        .take(3)
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final v in cols)
-          Padding(
-            // 18:80：卡片之间、卡片与虚线钮之间都是 8。
-            padding: const EdgeInsets.only(bottom: Insets.sm),
-            child: _CollectionCard(
-              name: v.collection.name,
-              count: v.count,
-              icon: v.collection.tag
-                  ? Icons.tag
-                  : (v.collection.smart ? Icons.auto_awesome : Icons.folder_outlined),
-              onTap: () {
-                lib.recordCollectionOpen(v.collection.id);
-                lib.setPage('col:${v.collection.id}');
-              },
-            ),
-          ),
-        _AddToCollection(lib: lib, item: item),
-      ],
+    // 名单跟着 [Library] 走：加进集合、新建集合都会 `notifyListeners`，
+    // 面板本身不监听它（它只跟选中项刷新），所以这里自己订阅一次。
+    // 没有这条订阅，「添加到集合」点完名单还是旧的——看起来像没生效。
+    return ListenableBuilder(
+      listenable: lib,
+      builder: (context, _) {
+        final cols = lib
+            .buildCollections()
+            .where((v) => v.items.any((e) => e.rel == item.rel))
+            .take(3)
+            .toList();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final v in cols)
+              Padding(
+                // 18:80：卡片之间、卡片与虚线钮之间都是 8。
+                padding: const EdgeInsets.only(bottom: Insets.sm),
+                child: _CollectionCard(
+                  name: v.collection.name,
+                  count: v.count,
+                  icon: v.collection.tag
+                      ? Icons.tag
+                      : (v.collection.smart ? Icons.auto_awesome : Icons.folder_outlined),
+                  onTap: () {
+                    lib.recordCollectionOpen(v.collection.id);
+                    lib.setPage('col:${v.collection.id}');
+                  },
+                ),
+              ),
+            _AddToCollection(lib: lib, item: item),
+          ],
+        );
+      },
     );
   }
 }
@@ -1551,48 +1760,60 @@ class _CollectionCard extends StatelessWidget {
   }
 }
 
-/// 「同目录文件」（设计稿 20:176）：当前文件 + 同目录其余文件，最多 6 行。
-class _SameDirBlock extends StatelessWidget {
+/// 「同目录文件」（设计稿 20:176）：当前文件 + 同目录其余文件，先露 6 行。
+///
+/// 余下的不是链到文件夹页，而是**就地展开**：这一组问的是「这个文件旁边还有
+/// 什么」，跳到另一个页面等于把人送出面板，回来还得重新选中。展开一次之后
+/// 入口就消失，不做「收起」——列表本来就在滚动区里，要收起有折叠头。
+class _SameDirBlock extends StatefulWidget {
   const _SameDirBlock({
-    required this.lib,
     required this.thumbs,
     required this.item,
     required this.others,
     required this.onTap,
-    required this.canOpenFolder,
   });
 
-  final Library lib;
   final ThumbEngine thumbs;
   final MediaItem item;
   final List<MediaItem> others;
   final void Function(MediaItem item) onTap;
-  final bool canOpenFolder;
 
   /// 稿里一屏 6 行（含当前文件），余下的收进「查看其余 N 个文件」。
   static const int _shown = 5;
 
   @override
+  State<_SameDirBlock> createState() => _SameDirBlockState();
+}
+
+class _SameDirBlockState extends State<_SameDirBlock> {
+  /// 已经点过「查看其余 N 个文件」：此后全部列出。
+  ///
+  /// 状态放在这里而不是请求外层重建：展开是一次纯展示的变化，不该把整个面板
+  /// （含元数据读取、缩略图请求）跟着重排一遍。
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
-    final list = others.take(_shown).toList();
+    final others = widget.others;
+    final list = _expanded ? others : others.take(_SameDirBlock._shown).toList();
     final rest = others.length - list.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 20:185：行与行 gap 2。
-        _FileRow(thumbs: thumbs, item: item, current: true),
+        _FileRow(thumbs: widget.thumbs, item: widget.item, current: true),
         for (final i in list) ...[
           const SizedBox(height: 2),
-          _FileRow(thumbs: thumbs, item: i, onTap: () => onTap(i)),
+          _FileRow(thumbs: widget.thumbs, item: i, onTap: () => widget.onTap(i)),
         ],
-        if (rest > 0 && canOpenFolder)
+        if (rest > 0)
           Padding(
             padding: const EdgeInsets.only(top: Insets.sm, left: 6),
             child: Align(
               alignment: Alignment.centerLeft,
               child: _FolderLink(
                 label: '查看其余 $rest 个文件',
-                onTap: () => lib.setPage('path:${item.dir}'),
+                onTap: () => setState(() => _expanded = true),
               ),
             ),
           ),

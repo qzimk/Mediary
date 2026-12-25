@@ -153,8 +153,14 @@ String _temperature(String v) =>
 /// 字段少一半，标签还各自换行对不齐。改成左右两栏后标签右缘是一条直线，
 /// 值从同一个 x 起步，扫读只剩纵向一条动线。
 class MetaFieldView extends StatelessWidget {
-  const MetaFieldView(this.field, {super.key});
+  const MetaFieldView(this.field, {super.key, this.inset = 12});
   final MetaField field;
+
+  /// 行内左右缩进。默认 12：字段行自己带缩进（面板里的内容顶格，缩进是行的）。
+  ///
+  /// 放进卡片时传 0——卡片的 padding 已经给了 12，行再缩一次就会和卡里
+  /// 别的行（可编辑那一组）差出一档，同一张卡里的两栏对不齐。
+  final double inset;
 
   /// 标签栏宽。行与行靠它对齐，不要在调用点再写别的宽度。
   static const double labelWidth = 64;
@@ -207,7 +213,7 @@ class MetaFieldView extends StatelessWidget {
     return LayoutBuilder(builder: (context, box) {
       if (box.maxWidth - labelW - labelGap < minValueWidth) {
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+          padding: EdgeInsets.symmetric(vertical: 5, horizontal: inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -221,7 +227,7 @@ class MetaFieldView extends StatelessWidget {
         );
       }
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+        padding: EdgeInsets.symmetric(vertical: 5, horizontal: inset),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

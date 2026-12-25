@@ -77,14 +77,7 @@ class _HomeFeedState extends State<HomeFeed> {
     /// 所以离开首页再回来还是同一档。
     final view = lib.homeView;
 
-    final children = <Widget>[
-      _WelcomeLine(
-          lib: lib,
-          greet: greet,
-          previewable: previewable,
-          view: view,
-          onView: lib.setHomeView),
-    ];
+    final children = <Widget>[];
     if (view != 'modules') {
       children.add(const SizedBox(height: 40));
       children.add(_BrowseBody(
@@ -124,19 +117,39 @@ class _HomeFeedState extends State<HomeFeed> {
       _revealMore(modules.length);
     }
 
-    return ScrollMemory(
-      lib: lib,
-      // 首页是模块墙，不是文件流：不做渐进载入。
-      progressive: false,
-      builder: (context, controller) => SingleChildScrollView(
-        controller: controller,
-        // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带（24）。
-        padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: children,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 顶部栏固定：日期、搜索入口、视图切换都不参与滚动。
+        // 首页往下翻三五屏之后，仍然要能一眼换视图、跳去搜索，所以它是这一页
+        // 的常驻顶层，不是第一段内容——跟着模块墙一起滚走，用户就得先滚回顶端。
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Insets.xl),
+          child: _WelcomeLine(
+              lib: lib,
+              greet: greet,
+              previewable: previewable,
+              view: view,
+              onView: lib.setHomeView),
         ),
-      ),
+        Expanded(
+          child: ScrollMemory(
+            lib: lib,
+            // 首页是模块墙，不是文件流：不做渐进载入。
+            progressive: false,
+            builder: (context, controller) => SingleChildScrollView(
+              controller: controller,
+              // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带。
+              padding:
+                  const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: children,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -616,7 +629,9 @@ class _HomeSearchPill extends StatelessWidget {
         child: GestureDetector(
           onTap: onTap,
           child: Container(
-            height: 26,
+            // 与右侧视图切换同高：两颗控件并排时高度不一致，读起来像
+            // 「一个按钮 + 一个标签」。
+            height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               // 无描边：这是一颗「可以点」的胶囊，不是一个输入框。
@@ -647,54 +662,106 @@ class _HomeViewSwitch extends StatelessWidget {
   final void Function(String) onView;
 
   static const _items = <(String, String, IconData)>[
-    ('modules', '模块', Icons.auto_awesome),
+    ('modules', '模块', Icons.auto_awesome_rounded),
     ('grid', '网格', Icons.grid_view_rounded),
     ('list', '列表', Icons.view_list_rounded),
   ];
 
+  /// 槽高与内衬：和工具栏那排视图切换同一套几何（32 的槽、3 的内衬、
+  /// 里面 26 高的选中片），两处的分段控件读起来才是一家人。
+  static const double _slotH = 32;
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 26,
-      padding: const EdgeInsets.all(2),
+      height: _slotH,
+      padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         // 分段控件本身就是一条「浅槽」，槽和里面的钮靠填充深浅分层；
         // 再围一条 1px 只会变成「槽外面还有一个盒子」。
-        color: Pal.veil,
-        borderRadius: BorderRadius.circular(Radii.control),
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.field),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final e in _items)
-            MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => onView(e.$1),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  decoration: BoxDecoration(
-                    color: view == e.$1
-                        ? Pal.veilPress
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(Radii.chip),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(e.$3,
-                          size: 12, color: view == e.$1 ? Pal.text : Pal.text4),
-                      const SizedBox(width: 5),
-                      Text(e.$2,
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: view == e.$1 ? Pal.text : Pal.text3)),
-                    ],
-                  ),
+        children: [for (final e in _items) _seg(e)],
+      ),
+    );
+  }
+
+  Widget _seg((String, String, IconData) e) {
+    final active = view == e.$1;
+    return _SwitchSeg(
+      icon: e.$3,
+      label: e.$2,
+      active: active,
+      onTap: () => onView(e.$1),
+    );
+  }
+}
+
+/// 分段里的一颗：选中是实心浅面，悬停是更淡的一层，静止透明。
+///
+/// 原来这里没有悬停态——三颗等宽并排、只有选中那颗有底，鼠标扫过去毫无
+/// 回应，读起来像三个标签而不是三个按钮。
+class _SwitchSeg extends StatefulWidget {
+  const _SwitchSeg({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  State<_SwitchSeg> createState() => _SwitchSegState();
+}
+
+class _SwitchSegState extends State<_SwitchSeg> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: Motion.hoverOut,
+          curve: Motion.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active
+                ? Pal.bg3
+                : (_hover ? Pal.veilHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(Radii.control - 2),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon,
+                  size: 13, color: active ? Pal.text : Pal.text4),
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.2,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? Pal.text : Pal.text3,
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }

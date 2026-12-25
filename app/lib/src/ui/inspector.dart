@@ -10,8 +10,9 @@ import 'file_panel.dart';
 
 /// 文件板块右侧那一栏。
 ///
-/// 除了「信 息」标题、返回条和多选汇总，剩下的内容全部交给 [FileInfoPanel]：
-/// 灯箱右栏挂的是同一个组件，只是动作与关联内容的去向不同。
+/// 除了返回条，剩下的内容全部交给 [FileInfoPanel]：灯箱右栏挂的是同一个
+/// 组件，只是动作与关联内容的去向不同。顶上没有「信 息」标题——这一栏本身
+/// 就是信息栏，标题是把同一件事说第二遍。
 class InspectorPanel extends StatelessWidget {
   const InspectorPanel({
     super.key,
@@ -60,11 +61,14 @@ class InspectorPanel extends StatelessWidget {
         ),
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 16, 10, 8),
-              child: Row(
-                children: [
-                  if (lib.inspectorBack.isNotEmpty) ...[
+            // 顶上不再有「信 息」这一行标题：这一栏本身就是信息栏，标题只是把
+            // 同一件事说第二遍，还占掉一行高度。头部只在「从同目录 / 相似跳
+            // 过来」时留着——那时这里不是标题位，是一条可以往回走的路径。
+            if (lib.inspectorBack.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 16, 10, 8),
+                child: Row(
+                  children: [
                     // 从「同目录 / 相似」跳过来时，标题位让给返回：这是一条
                     // 可以往回走的路径，不是一个新页面。
                     GestureDetector(
@@ -96,15 +100,12 @@ class InspectorPanel extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                  ] else
-                    Text('信 息', style: TextStyle(fontSize: 10, letterSpacing: 3, color: Pal.text4)),
-                  const Spacer(),
-                  // 面板头部不再放叉号：开合只走工具栏那颗常驻开关（形态切换是
-                  // 全局状态，不该在栏内再解释一遍）。标题位留白即可。
-                ],
+                    const Spacer(),
+                    // 面板头部不放叉号：开合只走工具栏那颗常驻开关（形态切换是
+                    // 全局状态，不该在栏内再解释一遍）。
+                  ],
+                ),
               ),
-            ),
             Expanded(
               child: item == null
                   ? const _EmptyInspector()

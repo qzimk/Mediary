@@ -144,12 +144,16 @@ class AudioClip {
     required this.duration,
     required this.paused,
     required this.dispose,
+    this.setRate,
   });
 
   final Future<void> Function() play;
   final void Function() pause;
   final void Function(double seconds) seek;
   final void Function(double volume) setVolume;
+
+  /// 播放速率（1.0 = 原速）。后端不支持时为空，界面上的速率菜单就不出现。
+  final void Function(double rate)? setRate;
 
   /// 播放头位置（秒）。
   final double Function() position;
