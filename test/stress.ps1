@@ -1632,10 +1632,18 @@ function Invoke-S8MetaWrite {
   # 不能按「有没有宽高字段」筛：索引接口现在只回 `p/n/d/s/m`，没有 `w`，
   # 之前按 `$f.W` 筛的结果是一条都捞不到（S8 就红在「可用路径 0 条」）。
   # 改成按扩展名判图片，回写接口自己会拒掉它不认识的路径。
+  #
+  # 也不能只认某一页：索引是按「目录里有什么」排的，某一页可能整页都是
+  # html/txt（2026-12-26 实测第 1200 条起 119 个 .html + 1 个 .txt，一张图
+  # 都没有），于是「可用路径 0 条」又不是产品问题。这里顺着往后翻，
+  # 凑够回写轮数就停，最多翻 8 页——索引长度变了也不会突然红。
   $imgExt = @('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.avif')
   $paths = @()
-  $r = Invoke-Api '/api/index?limit=120&offset=1200' 'GET' 15
-  if ($r.ok) {
+  $need = [int]$cfg.PatchRounds + 4
+  foreach ($off in @(0, 200, 400, 600, 900, 1200, 1800, 2600)) {
+    if ($paths.Count -ge $need) { break }
+    $r = Invoke-Api ("/api/index?limit=200&offset={0}" -f $off) 'GET' 15
+    if (-not $r.ok) { continue }
     try {
       $j = $r.body | ConvertFrom-Json
       foreach ($f in $j.files) {
