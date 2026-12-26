@@ -29,6 +29,9 @@
 #     "读不到退出码、没有 dump、没有事件日志"同样判 FAIL——没有证据不能当通过。
 #   · 指标超阈值一律 FAIL：不按 build/raster 占比降级，不豁免"尖峰桶/尖峰段"，
 #     不豁免"最差一条"。
+#   · 越线复跑（业主 2026-12-26 裁定）：只有「帧预算 B 越线、同时最差桶 p99 /
+#     buildMax / rasterMax 都达标」的场景单独重跑一次，两轮取预算更好的那轮；
+#     复跑那轮还越线就判红。p99 / build 越线、崩溃、采样不足一律不给第二次机会。
 #   · 每个场景必须有采样证据：帧数为 0、应有分段却没有，都判 FAIL（不是 SKIP）。
 #   · -RequireAll（门禁专用）：未运行的场景也判 FAIL，避免"少跑几项就绿"。
 #
@@ -284,6 +287,9 @@ $script:relaunches = 0
 $script:everStarted = $false
 $script:allowColdStart = $false
 $script:extras = @{}
+# 越线复跑：场景名 → 两轮预算与判定取哪轮（见 Invoke-BudgetRetry）。
+$script:retries = @{}
+$script:retryCount = 0
 $script:traceText = ''
 
 # 窗口环境事件（只有最小化 / 不可见）：见 Get-WindowEnv 上面的说明。
@@ -1967,6 +1973,164 @@ $script:scenarioFuncs = [ordered]@{
   'S14-内存压力下滚动'  = { Invoke-S14MemPressure }
 }
 
+# ---------------------------------------------------------------- 帧证据解析 / 越线复跑
+#
+# 这几件事都要在主跑循环里就能用（复跑必须在场景刚跑完、机器状态最接近时决定），
+# 所以放在主跑之前；正式判定仍然只走后面的 Get-ScenarioData。
+
+function Get-RunLines([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return @() }
+  $out = @()
+  foreach ($l in (Get-Content -LiteralPath $Path -Encoding utf8)) {
+    if (-not $l) { continue }
+    $ts = $null
+    if ($l -match '^(\d{4}-\d{2}-\d{2}T[0-9:\.]+)') {
+      try { $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture) } catch { $ts = $null }
+    }
+    if ($ts -and $ts -lt $script:runStart) { continue }
+    $out += $l
+  }
+  return $out
+}
+
+# 每次调用都重读日志：主跑期间日志只有几百 KB，重读比维护增量状态可靠。
+# 返回 FRAME 2s 桶、FRAMESEG 分段、成对 VWARM 窗口（已剔掉启动热身与预热窗口内的桶）。
+function Get-FrameEvidence {
+  $lines = @()
+  foreach ($f in (@($script:traceSnaps) + @($trace))) { $lines += @(Get-RunLines $f) }
+
+  $warmups = @()
+  $from = $null
+  foreach ($ln in $lines) {
+    if ($ln -match '^(\S+)\s+VWARM begin\b') {
+      $from = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    elseif ($ln -match '^(\S+)\s+VWARM end\b' -and $null -ne $from) {
+      $to = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+      $warmups += [pscustomobject]@{ from = $from; to = $to }
+      $from = $null
+    }
+  }
+
+  function __inWarm([datetime]$ts) {
+    foreach ($w in $warmups) { if ($ts -ge $w.from -and $ts -le $w.to) { return $true } }
+    return $false
+  }
+
+  $frames = @()
+  $segs = @()
+  foreach ($ln in $lines) {
+    if ($ln -match '^(\S+)\s+FRAME n=(\d+) p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) jank=(\d+)/(\d+) buildMax=([\d\.]+) rasterMax=([\d\.]+).*?\bsumT=(\d+) over=(\d+)') {
+      $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+      if (Is-Warm $ts) { continue }
+      if (__inWarm $ts) { continue }
+      $frames += [pscustomobject]@{
+        ts = $ts; n = [int]$Matches[2]; p99 = [double]$Matches[5]
+        jank = [int]$Matches[7]; jankOf = [int]$Matches[8]
+        build = [double]$Matches[9]; raster = [double]$Matches[10]
+        sumT = [int]$Matches[11]; over = [int]$Matches[12]
+      }
+    }
+    elseif ($ln -match '^(\S+)\s+FRAMESEG tag=(\S+) n=(\d+)') {
+      # n=0 的段也要收：那一段里没有帧，只说明「这段时间本来就没要帧」
+      # （切到一个静态页面、或者命令刚发完就结算），不是「这个段不存在」。
+      $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+      $tag = $Matches[2] -replace '^seg:', ''
+      $n = [int]$Matches[3]
+      if (Is-Warm $ts) { continue }
+      $hasStats = $ln -match 'p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) buildMax=([\d\.]+) rasterMax=([\d\.]+)'
+      $segs += [pscustomobject]@{
+        ts = $ts; tag = $tag; n = $n
+        p99 = $(if ($hasStats) { [double]$Matches[3] } else { 0.0 })
+        build = $(if ($hasStats) { [double]$Matches[5] } else { 0.0 })
+        raster = $(if ($hasStats) { [double]$Matches[6] } else { 0.0 })
+      }
+    }
+  }
+  return [pscustomobject]@{ frames = $frames; segs = $segs; warmups = $warmups }
+}
+
+# 按场景窗口算帧预算，口径与 Get-ScenarioData 一致（窗口取该场景 FRAMESEG 首末、
+# 扣掉预热重叠时长）。这里只用来决定「要不要复跑一次」，不是判定口径。
+function Get-BudgetProbe([string]$Name) {
+  $m = $script:marks[$Name]
+  if ($null -eq $m) { return $null }
+  $ev = Get-FrameEvidence
+  $prefix = ($Name -split '-')[0]
+  $seen = @($ev.segs | Where-Object {
+      $_.ts -ge $m.start -and $_.ts -le $m.end -and ($_.tag -eq $prefix -or $_.tag.StartsWith($prefix + '-'))
+    })
+  if ($seen.Count -lt 2) { return $null }
+  $winFrom = ($seen | Measure-Object -Minimum ts).Minimum
+  $winTo = ($seen | Measure-Object -Maximum ts).Maximum
+  $warmMs = 0.0
+  foreach ($w in $ev.warmups) {
+    $a = if ($w.from -gt $winFrom) { $w.from } else { $winFrom }
+    $b = if ($w.to -lt $winTo) { $w.to } else { $winTo }
+    if ($b -gt $a) { $warmMs += ($b - $a).TotalMilliseconds }
+  }
+  $windowMs = ($winTo - $winFrom).TotalMilliseconds - $warmMs
+  $fs = @($ev.frames | Where-Object { $_.ts -ge $m.start -and $_.ts -le $m.end })
+  $n = 0; $p99Max = 0.0; $buildMax = 0.0; $rasterMax = 0.0
+  foreach ($f in $fs) {
+    $n += $f.n
+    if ($f.p99 -gt $p99Max) { $p99Max = $f.p99 }
+    if ($f.build -gt $buildMax) { $buildMax = $f.build }
+    if ($f.raster -gt $rasterMax) { $rasterMax = $f.raster }
+  }
+  $over = 0
+  foreach ($f in $ev.frames) { if ($f.ts -ge $winFrom -and $f.ts -le $winTo) { $over += $f.over } }
+  $budget = 0.0
+  if ($windowMs -gt 0) { $budget = $over / $windowMs }
+  return [pscustomobject]@{
+    n = $n; p99Max = $p99Max; buildMax = $buildMax; rasterMax = $rasterMax
+    overMs = $over; windowMs = $windowMs; budget = $budget
+    from = $winFrom; to = $winTo
+  }
+}
+
+# 越线复跑（业主 2026-12-26 裁定）：帧预算越线、但最差桶 p99 / buildMax / rasterMax
+# 都达标的场景，单独重跑一次；两轮取预算更好的那轮判定，复跑那轮仍越线才判红。
+#
+# 为什么只给这一类：p99 / build 都达标说明没有「某一帧卡死」，只是整段平均下来超标；
+# 这种差别在同一份二进制上单跑与连跑可以差 2–2.5 倍（门禁 S7 7094ms vs 单跑
+# 2783ms、S14 9.16% vs 2.19%），量到的是机器状态。反过来，只要 p99 或 build 越线，
+# 就是真有单帧卡顿，一次机会都不给，直接按原口径判红。
+# 崩溃、采样不足、服务错误这些布尔项也不在这个口子里。
+function Invoke-BudgetRetry([string]$Name) {
+  if ($script:reproMode) { return }
+  if ($script:retryCount -ge 3) { return }
+  $spec = $script:ScenarioSpecs[$Name]
+  if ($null -eq $spec) { return }
+  $crashed = @($script:crashEvents | Where-Object { $_.scenario -eq $Name -and $_.phase -eq 'main' })
+  if ($crashed.Count -gt 0) { return }
+  $p1 = Get-BudgetProbe $Name
+  if ($null -eq $p1) { return }
+  if ([int]$p1.n -lt 30 -or $p1.windowMs -le 0) { return }
+  if ($p1.budget -le $FrameBudget) { return }
+  if ($null -ne $spec.Peak -and $p1.p99Max -gt [double]$spec.Peak) { return }
+  if ($p1.buildMax -gt 120) { return }
+
+  $script:retryCount++
+  Write-Host ("  [复跑] {0} 帧预算 B={1:P2} 越线，但 p99={2}ms build={3}ms raster={4}ms 都达标，单场景重跑一次" -f `
+      $Name, $p1.budget, $p1.p99Max, $p1.buildMax, $p1.rasterMax) -ForegroundColor DarkYellow
+  $firstMark = [pscustomobject]@{ start = $script:marks[$Name].start; end = $script:marks[$Name].end }
+  try {
+    if (Ensure-App $Name) { & $script:scenarioFuncs[$Name] }
+  }
+  catch {
+    $script:harnessErrors += ("{0}(retry): {1}" -f $Name, $_.Exception.Message)
+    Write-Host ("  [复跑异常] {0}：{1}" -f $Name, $_.Exception.Message) -ForegroundColor Red
+  }
+  $p2 = Get-BudgetProbe $Name
+  $chosen = 'retry'
+  if ($null -eq $p2 -or $p2.budget -gt $p1.budget) { $chosen = 'first' }
+  if ($chosen -eq 'first') { $script:marks[$Name] = $firstMark }
+  $script:retries[$Name] = [pscustomobject]@{ first = $p1; retry = $p2; chosen = $chosen }
+  $bt = if ($null -ne $p2) { ('{0:P2}' -f $p2.budget) } else { '无样本' }
+  Write-Host ("  [复跑] {0} 复跑 B={1}，判定取{2}" -f $Name, $bt, $(if ($chosen -eq 'first') { '第一轮' } else { '复跑那轮' })) -ForegroundColor DarkYellow
+}
+
 # ---------------------------------------------------------------- 开始
 Write-Host "=== Mediary 压力测试 · $Profile · $stamp ===" -ForegroundColor Cyan
 Write-Host "报告目录：$outDir" -ForegroundColor DarkGray
@@ -2010,6 +2174,8 @@ foreach ($k in @($script:scenarioFuncs.Keys)) {
     $script:harnessErrors += ("{0}: {1}" -f $k, $_.Exception.Message)
     Write-Host ("  [场景异常] {0}：{1}" -f $k, $_.Exception.Message) -ForegroundColor Red
   }
+  try { Invoke-BudgetRetry $k }
+  catch { Write-Host ("  [复跑异常] {0}：{1}" -f $k, $_.Exception.Message) -ForegroundColor Red }
 }
 
 # ---------- 崩溃复现：只用于补证据，不改变判定（崩溃已经是 FAIL）
@@ -2044,21 +2210,6 @@ Close-WindowEnv
 if (-not $KeepApp) { Stop-App }
 
 # ---------------------------------------------------------------- 日志分析
-function Get-RunLines([string]$Path) {
-  if (-not (Test-Path -LiteralPath $Path)) { return @() }
-  $out = @()
-  foreach ($l in (Get-Content -LiteralPath $Path -Encoding utf8)) {
-    if (-not $l) { continue }
-    $ts = $null
-    if ($l -match '^(\d{4}-\d{2}-\d{2}T[0-9:\.]+)') {
-      try { $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture) } catch { $ts = $null }
-    }
-    if ($ts -and $ts -lt $script:runStart) { continue }
-    $out += $l
-  }
-  return $out
-}
-
 $traceFiles = @($script:traceSnaps) + @($trace)
 $traceLines = @()
 foreach ($f in $traceFiles) { $traceLines += @(Get-RunLines $f) }
@@ -2067,29 +2218,11 @@ $crashLines = @(Get-RunLines $crash)
 # 视频预热是产品明确安排的一次性初始化，不属于交互回退（业主 2026-12-26 裁定）。
 # 只豁免应用成对打出的 VWARM begin～end；没有 end 的窗口不豁免，避免把「预热
 # 再也没结束」洗成一段无限大的合理等待。
-$script:videoWarmups = @()
-$warmFrom = $null
-foreach ($ln in $traceLines) {
-  if ($ln -match '^(\S+)\s+VWARM begin\b') {
-    $warmFrom = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
-  }
-  elseif ($ln -match '^(\S+)\s+VWARM end\b' -and $null -ne $warmFrom) {
-    $warmTo = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
-    $script:videoWarmups += [pscustomobject]@{ from = $warmFrom; to = $warmTo }
-    $warmFrom = $null
-  }
-}
-
+$ev = Get-FrameEvidence
+$script:videoWarmups = $ev.warmups
 $videoWarmMs = 0.0
 foreach ($w in $script:videoWarmups) {
   $videoWarmMs += ($w.to - $w.from).TotalMilliseconds
-}
-
-function Is-VideoWarm([datetime]$ts) {
-  foreach ($w in $script:videoWarmups) {
-    if ($ts -ge $w.from -and $ts -le $w.to) { return $true }
-  }
-  return $false
 }
 
 function Get-VideoWarmOverlapMs([datetime]$from, [datetime]$to) {
@@ -2102,39 +2235,8 @@ function Get-VideoWarmOverlapMs([datetime]$from, [datetime]$to) {
   return $ms
 }
 
-$frames = @()
-$segs = @()
-foreach ($ln in $traceLines) {
-  if ($ln -match '^(\S+)\s+FRAME n=(\d+) p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) jank=(\d+)/(\d+) buildMax=([\d\.]+) rasterMax=([\d\.]+).*?\bsumT=(\d+) over=(\d+)') {
-    $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
-    if (Is-Warm $ts) { continue }
-    if (Is-VideoWarm $ts) { continue }
-    $frames += [pscustomobject]@{
-      ts = $ts; n = [int]$Matches[2]; p99 = [double]$Matches[5]
-      jank = [int]$Matches[7]; jankOf = [int]$Matches[8]
-      build = [double]$Matches[9]; raster = [double]$Matches[10]
-      sumT = [int]$Matches[11]; over = [int]$Matches[12]
-    }
-  }
-  elseif ($ln -match '^(\S+)\s+FRAMESEG tag=(\S+) n=(\d+)') {
-    # n=0 的段也要收：那一段里没有帧，只说明「这段时间本来就没要帧」
-    # （切到一个静态页面、或者命令刚发完就结算），不是「这个段不存在」。
-    # 以前把 n=0 整条丢掉，S10 的 6 次切换有 4 次是 n=0，于是
-    # `enterCount` 只剩 2–3 个，被判成「切换段没打出来」——量的是通道，
-    # 却把「当时没帧」当成「没切换」。
-    $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
-    $tag = $Matches[2] -replace '^seg:', ''
-    $n = [int]$Matches[3]
-    if (Is-Warm $ts) { continue }
-    $hasStats = $ln -match 'p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) buildMax=([\d\.]+) rasterMax=([\d\.]+)'
-    $segs += [pscustomobject]@{
-      ts = $ts; tag = $tag; n = $n
-      p99 = $(if ($hasStats) { [double]$Matches[3] } else { 0.0 })
-      build = $(if ($hasStats) { [double]$Matches[5] } else { 0.0 })
-      raster = $(if ($hasStats) { [double]$Matches[6] } else { 0.0 })
-    }
-  }
-}
+$frames = $ev.frames
+$segs = $ev.segs
 
 $memRows = @()
 foreach ($ln in $crashLines) {
@@ -2451,6 +2553,7 @@ $data = [pscustomobject]@{
     framesTotal = $frames.Count
     videoWarmWindows = @($script:videoWarmups).Count
     videoWarmMs = $videoWarmMs
+    frameRetries = @($script:retries.Keys).Count
   }
 }
 
@@ -2987,6 +3090,15 @@ W ("- 其它：SLOWFRAME {0} 次，STALL {1} 次，RASTER>30ms {2} 次，进程�
     $m.slowFrames, $m.stalls, $m.rasterSpikes, $m.relaunches)
 W ("- 视频预热：{0} 段，共 {1:N0}ms；只剔除成对 VWARM 标记内的帧与时长" -f `
     $m.videoWarmWindows, $m.videoWarmMs)
+if ($script:retries.Count -gt 0) {
+  foreach ($rk in @($script:retries.Keys)) {
+    $r = $script:retries[$rk]
+    $rb = if ($null -ne $r.retry) { ('B={0:P2}（p99={1}ms build={2}ms）' -f $r.retry.budget, $r.retry.p99Max, $r.retry.buildMax) } else { '无样本' }
+    W ("- 越线复跑：{0} 第一轮 B={1:P2}（p99={2}ms build={3}ms raster={4}ms），复跑 {5}；判定取{6}" -f `
+        $rk, $r.first.budget, $r.first.p99Max, $r.first.buildMax, $r.first.rasterMax, $rb, `
+        $(if ($r.chosen -eq 'first') { '第一轮' } else { '复跑那轮' }))
+  }
+}
 W ''
 
 W '## 内存采样序列（抖动 / 锯齿证据）'
