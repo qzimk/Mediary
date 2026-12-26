@@ -80,7 +80,7 @@ if ($dartFiles.Count -gt 0 -and $env:MEDIARY_LIGHT_SKIP_FORMAT -ne '1') {
   $cmd = Get-Command dart -ErrorAction SilentlyContinue
   if ($cmd) { $dart = $cmd.Source }
   if (-not $dart) {
-    $guess = '%USERPROFILE%\flutter\flutter\bin\cache\dart-sdk\bin\dart.exe'
+    $guess = ($env:USERPROFILE + '\flutter\flutter\bin\cache\dart-sdk\bin\dart.exe')
     if (Test-Path -LiteralPath $guess) { $dart = $guess }
   }
   if (-not $dart) {
@@ -134,7 +134,7 @@ else {
   $fc = Get-Command flutter -ErrorAction SilentlyContinue
   if ($fc) { $flutter = $fc.Source }
   if (-not $flutter) {
-    $guess = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+    $guess = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
     if (Test-Path -LiteralPath $guess) { $flutter = $guess }
   }
   if (-not $flutter) {

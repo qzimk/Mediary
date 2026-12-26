@@ -2106,7 +2106,7 @@ class Library extends ChangeNotifier {
   /* ---------------- queries ---------------- */
   String get pageTitle {
     if (page == devicePage) return '这台电脑';
-    // 文件夹页：标题就是路径本身（`%USERPROFILE%`）。顶栏没有第二处
+    // 文件夹页：标题就是路径本身（`C: / Users / <用户名>`）。顶栏没有第二处
     // 能表达「我在哪」，面包屑只能由这一行兼任。
     if (page.startsWith('path:')) {
       final p = page.substring(5);

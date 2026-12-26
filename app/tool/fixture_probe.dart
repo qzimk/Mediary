@@ -4,7 +4,8 @@ import 'dart:io';
 import '../lib/src/imps/mesh.dart';
 
 void main() {
-  const dir = r'%USERPROFILE%\Desktop\Mediary\test-assets';
+  final home = Platform.environment['USERPROFILE'] ?? '';
+  final dir = '$home\\Desktop\\Mediary\\test-assets';
   for (final name in ['fixture-cube.obj', 'fixture-cube.stl']) {
     final bytes = File('$dir\\$name').readAsBytesSync();
     final ext = name.split('.').last;

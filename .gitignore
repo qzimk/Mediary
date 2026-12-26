@@ -92,6 +92,10 @@ _crash_forensics/
 !.trae/rules/**
 Thumbs.db
 desktop.ini
+# 公开前收敛（2026-12-26）：带本机用户名路径与私人文件名的界面截图不入库。
+# 本地留档：桌面\Mediary-开源留档-20261226\screenshots\exclude-codes\all-files-filtered.png
+/screenshots/exclude-codes/all-files-filtered.png
+
 # 单飞锁（test\runlock.ps1 的运行时文件，不入库）
 .run.lock
 .run.lock.info

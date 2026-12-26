@@ -13,12 +13,16 @@ File _logFile(String name) {
       return File('${dir.path}${Platform.pathSeparator}$name');
     }
   }
-  const root = r'%USERPROFILE%\Desktop\Mediary';
-  try {
-    if (Directory(root).existsSync()) {
-      return File('$root\\$name');
-    }
-  } catch (_) {}
+  // 兜底猜测：仓库放在桌面时就用仓库根。不写死用户名，换机器也不用改。
+  final home = Platform.environment['USERPROFILE'];
+  if (home != null && home.isNotEmpty) {
+    final root = '$home\\Desktop\\Mediary';
+    try {
+      if (Directory(root).existsSync()) {
+        return File('$root\\$name');
+      }
+    } catch (_) {}
+  }
   return File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
 }
 

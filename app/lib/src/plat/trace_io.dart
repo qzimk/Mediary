@@ -58,12 +58,18 @@ String get _tracePath {
     _cachedPath = '$override${Platform.pathSeparator}_trace.log';
     return _cachedPath!;
   }
-  const fixed = r'%USERPROFILE%\Desktop\Mediary\_trace.log';
+  // 兜底猜测：仓库放在桌面时日志就落仓库根。不写死用户名。
+  final home = Platform.environment['USERPROFILE'];
+  final fixed = (home == null || home.isEmpty)
+      ? ''
+      : '$home\\Desktop\\Mediary\\_trace.log';
   var p =
       '${Directory.systemTemp.path}${Platform.pathSeparator}mediary_trace.log';
-  try {
-    if (Directory(File(fixed).parent.path).existsSync()) p = fixed;
-  } catch (_) {}
+  if (fixed.isNotEmpty) {
+    try {
+      if (Directory(File(fixed).parent.path).existsSync()) p = fixed;
+    } catch (_) {}
+  }
   _cachedPath = p;
   return p;
 }

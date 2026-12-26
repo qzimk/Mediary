@@ -34,11 +34,11 @@ if ([string]::IsNullOrWhiteSpace($root)) {
   $cmdPath = $MyInvocation.MyCommand.Path
   if (-not [string]::IsNullOrWhiteSpace($cmdPath)) { $root = Split-Path -Parent $cmdPath }
 }
-if ([string]::IsNullOrWhiteSpace($root)) { $root = '%USERPROFILE%\Desktop\Mediary' }
+if ([string]::IsNullOrWhiteSpace($root)) { $root = ($env:USERPROFILE + '\Desktop\Mediary') }
 
 $appDir = Join-Path $root 'app'
 $serviceScript = Join-Path $root 'service\run_service.ps1'
-$flutter = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
 if (-not (Test-Path $flutter)) { $flutter = 'flutter' }
 
 Write-Host ''

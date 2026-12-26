@@ -86,7 +86,7 @@ void main() {
     // 标题右移 32（箭头 24 + 间隙 8）。
     lib.setPage('drive:C');
     await tester.pump(const Duration(milliseconds: 50));
-    lib.setPage('path:%USERPROFILE%');
+    lib.setPage('path:C:/Users/demo');
     await tester.pump(const Duration(milliseconds: 50));
     expect(lib.canGoBack, isTrue);
     // 往下钻一层时回退键才出现；它和标题共用同一段布局（见 toolbar.dart 里

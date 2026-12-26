@@ -117,10 +117,13 @@ class _ShotServerState extends State<ShotServer> {
       final dir = Directory(override);
       if (dir.existsSync()) return dir;
     }
-    const fixed = r'%USERPROFILE%\Desktop\Mediary';
-    try {
-      if (Directory(fixed).existsSync()) return Directory(fixed);
-    } catch (_) {}
+    final home = Platform.environment['USERPROFILE'];
+    if (home != null && home.isNotEmpty) {
+      final fixed = '$home\\Desktop\\Mediary';
+      try {
+        if (Directory(fixed).existsSync()) return Directory(fixed);
+      } catch (_) {}
+    }
     return Directory.current;
   }
 
