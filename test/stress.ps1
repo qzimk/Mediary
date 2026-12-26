@@ -290,6 +290,8 @@ $script:extras = @{}
 # 越线复跑：场景名 → 两轮预算与判定取哪轮（见 Invoke-BudgetRetry）。
 $script:retries = @{}
 $script:retryCount = 0
+# 当前正在采样的轮次：main = 正式那一轮，retry = 越线复跑那一轮。
+$script:roundTag = 'main'
 $script:traceText = ''
 
 # 窗口环境事件（只有最小化 / 不可见）：见 Get-WindowEnv 上面的说明。
@@ -1274,6 +1276,7 @@ function Invoke-S1Scrub {
         if ($ln -match 'SCRUBDRAG n=(\d+) moves=(\d+) maxLag=(\d+) worst=(-?\d+) missed=(\d+) moved=(-?\d+) decode=(\d+)\.\.(\d+) ms=(\d+)') {
           if (-not $script:reproMode) {
             $script:scrubRows += [pscustomobject]@{
+              scen = ($name -split '-')[0]; round = $script:roundTag
               n = [int]$Matches[1]; moves = [int]$Matches[2]; maxLag = [int]$Matches[3]
               worst = [int]$Matches[4]; missed = [int]$Matches[5]; moved = [double]$Matches[6]
               decode0 = [int]$Matches[7]; decode1 = [int]$Matches[8]; ms = [int]$Matches[9]
@@ -1335,6 +1338,7 @@ function Invoke-S2Wheel {
         if ($ln -match 'WHEELFLICK n=(\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+) lag=(\d+)ms') {
           if (-not $script:reproMode) {
             $script:flickRows += [pscustomobject]@{
+              scen = ($name -split '-')[0]; round = $script:roundTag
               n = [int]$Matches[1]; moved = [double]$Matches[2]; want = [double]$Matches[3]
               ratio = [double]$Matches[4]; lag = [int]$Matches[5]
             }
@@ -1368,6 +1372,7 @@ function Invoke-S2Wheel {
         if ($ln -match 'WHEELFLICK n=(-?\d+) moved=(-?\d+) want=(\d+) ratio=([\d\.]+) lag=(\d+)ms') {
           if (-not $script:reproMode) {
             $script:flickRows += [pscustomobject]@{
+              scen = ($name -split '-')[0]; round = $script:roundTag
               n = [int]$Matches[1]; moved = [double]$Matches[2]; want = [double]$Matches[3]
               ratio = [double]$Matches[4]; lag = [int]$Matches[5]
             }
@@ -1403,6 +1408,7 @@ function Invoke-S2Wheel {
         if ($ln -match 'WHEELBENCH n=(\d+) maxLag=(\d+) worst=(-?\d+) total=(-?\d+) missed=(\d+) batches=(\d+) ms=(\d+)') {
           if (-not $script:reproMode) {
             $script:pumpRows += [pscustomobject]@{
+              scen = ($name -split '-')[0]; round = $script:roundTag
               n = [int]$Matches[1]; maxLag = [int]$Matches[2]; worst = [int]$Matches[3]
               total = [double]$Matches[4]; missed = [int]$Matches[5]
               batches = [int]$Matches[6]; ms = [int]$Matches[7]
@@ -2115,6 +2121,14 @@ function Invoke-BudgetRetry([string]$Name) {
   Write-Host ("  [复跑] {0} 帧预算 B={1:P2} 越线，但 p99={2}ms build={3}ms raster={4}ms 都达标，单场景重跑一次" -f `
       $Name, $p1.budget, $p1.p99Max, $p1.buildMax, $p1.rasterMax) -ForegroundColor DarkYellow
   $firstMark = [pscustomobject]@{ start = $script:marks[$Name].start; end = $script:marks[$Name].end }
+  # 拖拽 / 甩轮 / 滚轮泵是逐条累加的采样表（不像帧那样按窗口切），复跑会把两轮
+  # 混在一起：第一轮丢步多、第二轮干净，合起来仍判红，复跑就白跑了。所以每条
+  # 样本都带上「哪一轮」（round），聚合时只算判定取的那一轮（见 Test-RowRound）。
+  $snapExtra = @{}
+  if ($script:extras.ContainsKey($Name)) {
+    foreach ($ek in $script:extras[$Name].Keys) { $snapExtra[$ek] = $script:extras[$Name][$ek] }
+  }
+  $script:roundTag = 'retry'
   try {
     if (Ensure-App $Name) { & $script:scenarioFuncs[$Name] }
   }
@@ -2122,13 +2136,28 @@ function Invoke-BudgetRetry([string]$Name) {
     $script:harnessErrors += ("{0}(retry): {1}" -f $Name, $_.Exception.Message)
     Write-Host ("  [复跑异常] {0}：{1}" -f $Name, $_.Exception.Message) -ForegroundColor Red
   }
+  finally { $script:roundTag = 'main' }
   $p2 = Get-BudgetProbe $Name
   $chosen = 'retry'
   if ($null -eq $p2 -or $p2.budget -gt $p1.budget) { $chosen = 'first' }
-  if ($chosen -eq 'first') { $script:marks[$Name] = $firstMark }
+  if ($chosen -eq 'first') {
+    $script:marks[$Name] = $firstMark
+    if ($snapExtra.Count -gt 0 -or $script:extras.ContainsKey($Name)) {
+      $script:extras[$Name] = @{}
+      foreach ($ek in $snapExtra.Keys) { $script:extras[$Name][$ek] = $snapExtra[$ek] }
+    }
+  }
   $script:retries[$Name] = [pscustomobject]@{ first = $p1; retry = $p2; chosen = $chosen }
   $bt = if ($null -ne $p2) { ('{0:P2}' -f $p2.budget) } else { '无样本' }
   Write-Host ("  [复跑] {0} 复跑 B={1}，判定取{2}" -f $Name, $bt, $(if ($chosen -eq 'first') { '第一轮' } else { '复跑那轮' })) -ForegroundColor DarkYellow
+}
+
+# 逐条样本要不要计入：该场景复跑过就只认判定取的那一轮，没复跑过的全认。
+function Test-RowRound([object]$Row) {
+  $r = $script:retries[$Row.scen]
+  if ($null -eq $r) { return $true }
+  if ($r.chosen -eq 'retry') { return ($Row.round -eq 'retry') }
+  return ($Row.round -eq 'main')
 }
 
 # ---------------------------------------------------------------- 开始
@@ -2332,8 +2361,10 @@ $svcIndexP50 = 0
 if ($svcIndex.Count -gt 0) { $svcIndexP50 = (@($svcIndex | ForEach-Object { $_.ms } | Sort-Object))[[math]::Floor($svcIndex.Count / 2)] }
 
 # 拖拽 / 甩轮 / 滚轮泵
+# 复跑过的场景只算判定取的那一轮（Test-RowRound），否则两轮样本会混在一起：
+# 第一轮丢步多、复跑那轮干净，合起来仍判红，复跑等于白跑。
 $scrubMoves = 0; $scrubMissed = 0; $scrubMaxLag = 0; $scrubMoved = 0.0
-foreach ($r in $script:scrubRows) {
+foreach ($r in @($script:scrubRows | Where-Object { Test-RowRound $_ })) {
   $scrubMoves += $r.moves; $scrubMissed += $r.missed; $scrubMoved += [math]::Abs($r.moved)
   if ($r.maxLag -gt $scrubMaxLag) { $scrubMaxLag = $r.maxLag }
 }
@@ -2341,12 +2372,12 @@ $scrubMissRatio = 0
 if ($scrubMoves -gt 0) { $scrubMissRatio = $scrubMissed / $scrubMoves }
 
 $flickRatioMin = 1.0; $flickLagMax = 0
-foreach ($r in $script:flickRows) {
+foreach ($r in @($script:flickRows | Where-Object { Test-RowRound $_ })) {
   if ($r.ratio -lt $flickRatioMin) { $flickRatioMin = $r.ratio }
   if ($r.lag -gt $flickLagMax) { $flickLagMax = $r.lag }
 }
 $pumpMaxLag = 0; $pumpMissed = 0; $pumpMoves = 0
-foreach ($r in $script:pumpRows) {
+foreach ($r in @($script:pumpRows | Where-Object { Test-RowRound $_ })) {
   if ($r.maxLag -gt $pumpMaxLag) { $pumpMaxLag = $r.maxLag }
   $pumpMissed += $r.missed; $pumpMoves += $r.n
 }
