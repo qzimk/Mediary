@@ -170,11 +170,47 @@ class _ShellState extends State<Shell> {
   /// 状态，所以滚动位置、卡片状态都不受影响）。
   bool _galleryCovered = false;
 
-  /// 启动热身要打开的那条视频（null = 不热身 / 已经热身完）。
-  String? _videoWarmupPath;
+  /// 视频输出纹理的预热只付一次；预热块本身只在非视频灯箱里短暂挂载。
+  bool _videoWarmed = false;
+  String? _warmVideoPath;
+  Timer? _warmTimer;
+
+  void _cancelVideoWarmup() {
+    _warmTimer?.cancel();
+    _warmTimer = null;
+    if (_warmVideoPath != null && mounted) {
+      setState(() => _warmVideoPath = null);
+    }
+  }
+
+  void _scheduleVideoWarmup() {
+    if (_videoWarmed || _warmVideoPath != null) return;
+    _warmTimer?.cancel();
+    // 等灯箱打开稳定后再做：既不在启动时和首屏抢资源，也不撞外部截图的
+    // 快门。runner 另外会等 VWARM end，双重错开而不是靠运气。
+    _warmTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted || _videoWarmed || _warmVideoPath != null) return;
+      final session = _preview.value;
+      if (session == null || session.item.kind == MediaKind.video) return;
+      for (final item in widget.lib.items) {
+        final path = item.absPath;
+        if (item.kind == MediaKind.video && path != null && path.isNotEmpty) {
+          setState(() => _warmVideoPath = path);
+          return;
+        }
+      }
+    });
+  }
 
   void _onPreviewToggle() {
-    final open = _preview.value != null;
+    final session = _preview.value;
+    if (session == null || session.item.kind == MediaKind.video) {
+      // 用户要看视频了，解码器立即还给真正的预览；预热没做完就下次再做。
+      _cancelVideoWarmup();
+    } else {
+      _scheduleVideoWarmup();
+    }
+    final open = session != null;
     if (!open) {
       if (_galleryCovered) setState(() => _galleryCovered = false);
       return;
@@ -324,27 +360,6 @@ class _ShellState extends State<Shell> {
     widget.lib.addListener(_onLibraryChanged);
     _preview.addListener(_onPreviewToggle);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
-    // 视频热身（见 preview.dart 的 `VideoWarmup`）：第一次打开视频那一帧要在
-    // 光栅线程上建一份输出纹理，实测 264–330ms，谁先打开谁付。启动后 4 秒、
-    // 用户还在看骨架的时候先付掉，第一次点开视频就只剩解码。
-    Timer(const Duration(seconds: 4), _warmVideoOnce);
-  }
-
-  /// 挑一条能播的视频，交给 [_videoWarmupPath] 那一小块热身画面。
-  ///
-  /// 只挑索引里第一条有本地路径的视频；一条都没有（纯图片/文档的库）就什么
-  /// 都不做——热身的收益是「以后更快」，不该为了它去勉强打开别的文件。
-  void _warmVideoOnce() {
-    if (!mounted || _videoWarmupPath != null) return;
-    // 用户已经自己打开东西了：这时解码器可能正被那一份用着，不去抢。
-    if (_preview.value != null) return;
-    for (final item in widget.lib.items) {
-      final path = item.absPath;
-      if (item.kind == MediaKind.video && path != null && path.isNotEmpty) {
-        setState(() => _videoWarmupPath = path);
-        return;
-      }
-    }
   }
 
   @override
@@ -356,6 +371,7 @@ class _ShellState extends State<Shell> {
     _rootFocus.dispose();
     _toastTimer?.cancel();
     _offerTimer?.cancel();
+    _warmTimer?.cancel();
     _preview.removeListener(_onPreviewToggle);
     _preview.dispose();
     _inspectorGhost.dispose();
@@ -1027,18 +1043,18 @@ class _ShellState extends State<Shell> {
                             },
                           ),
                         ),
-                        // 视频热身那一小块（2×2、接近全透明）：只为了让「第一次
-                        // 建视频输出纹理」这条一次性成本落在启动空窗里。
-                        if (_videoWarmupPath != null)
+                        if (_warmVideoPath != null)
                           Positioned(
                             right: 0,
                             bottom: 0,
                             child: VideoWarmup(
-                              path: _videoWarmupPath!,
+                              path: _warmVideoPath!,
                               onDone: () {
-                                if (mounted) {
-                                  setState(() => _videoWarmupPath = null);
-                                }
+                                if (!mounted) return;
+                                setState(() {
+                                  _videoWarmed = true;
+                                  _warmVideoPath = null;
+                                });
                               },
                             ),
                           ),

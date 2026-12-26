@@ -57,6 +57,7 @@ $script:flaky = [System.Collections.Generic.List[object]]::new()
 $script:appPid = 0
 $script:appProc = $null
 $script:shotSeq = 0
+$script:videoWarmWaits = 0
 $script:relaunches = 0
 $script:traceSnaps = [System.Collections.Generic.List[object]]::new()
 # 这台机器的 GPU 驱动除了偶发崩进程（R1），还会偶发「渲染停摆」：进程活着、命令还在处理，
@@ -281,9 +282,32 @@ function Send-Cmd {
   Start-Sleep -Milliseconds 1400
 }
 
+# 视频预热有明确的 VWARM begin/end。截图在按快门前等它结束，而不是等截图
+# 超时后再把失败豁免掉：后者会掩盖真正的出图故障，前者只是不在初始化时拍照。
+function Wait-VideoWarmup {
+  $waited = $false
+  for ($i = 0; $i -lt 32; $i++) {
+    if (-not (App-Alive)) { return }
+    $txt = if (Test-Path -LiteralPath $trace) {
+      Get-Content -LiteralPath $trace -Raw -Encoding utf8
+    } else { '' }
+    $begins = [regex]::Matches($txt, '(?m)^\S+\s+VWARM begin\b').Count
+    $ends = [regex]::Matches($txt, '(?m)^\S+\s+VWARM end\b').Count
+    if ($begins -le $ends) {
+      if ($waited) { $script:videoWarmWaits++ }
+      return
+    }
+    $waited = $true
+    Start-Sleep -Milliseconds 250
+  }
+  # 等不到 end 不在这里放行：继续走原来的截图与超时判定。
+  if ($waited) { $script:videoWarmWaits++ }
+}
+
 # 退回项目根的一张图，成功返回路径，失败返回 $null
 function Request-Shot {
   param([int]$TimeoutSec = 10)
+  Wait-VideoWarmup
   $name = "_reg_{0}.png" -f (++$script:shotSeq)
   $path = Join-Path $project $name
   Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
@@ -1190,6 +1214,7 @@ else {
 }
 [void]$md.AppendLine('')
 [void]$md.AppendLine('判定口径：PASS / FAIL 两态，外加单列的「偶发」段；进程消失、原生崩溃、画面冻结、截图丢失、指标超线全部 FAIL；偶发只在「单测/回归断言首次失败、重试后通过」时成立，性能预算与压测场景不套；-RequireAll 下 SKIP 也 FAIL。')
+[void]$md.AppendLine(("视频预热：截图前等待 VWARM end 共 {0} 次；只错开按快门的时机，不豁免超时、崩溃或冻结。" -f $script:videoWarmWaits))
 [void]$md.AppendLine('')
 [void]$md.AppendLine('| 场景 | 结果 | 说明 | 重试 |')
 [void]$md.AppendLine('| --- | --- | --- | --- |')

@@ -2027,12 +2027,51 @@ $traceLines = @()
 foreach ($f in $traceFiles) { $traceLines += @(Get-RunLines $f) }
 $crashLines = @(Get-RunLines $crash)
 
+# 视频预热是产品明确安排的一次性初始化，不属于交互回退（业主 2026-12-26 裁定）。
+# 只豁免应用成对打出的 VWARM begin～end；没有 end 的窗口不豁免，避免把「预热
+# 再也没结束」洗成一段无限大的合理等待。
+$script:videoWarmups = @()
+$warmFrom = $null
+foreach ($ln in $traceLines) {
+  if ($ln -match '^(\S+)\s+VWARM begin\b') {
+    $warmFrom = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+  }
+  elseif ($ln -match '^(\S+)\s+VWARM end\b' -and $null -ne $warmFrom) {
+    $warmTo = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+    $script:videoWarmups += [pscustomobject]@{ from = $warmFrom; to = $warmTo }
+    $warmFrom = $null
+  }
+}
+
+$videoWarmMs = 0.0
+foreach ($w in $script:videoWarmups) {
+  $videoWarmMs += ($w.to - $w.from).TotalMilliseconds
+}
+
+function Is-VideoWarm([datetime]$ts) {
+  foreach ($w in $script:videoWarmups) {
+    if ($ts -ge $w.from -and $ts -le $w.to) { return $true }
+  }
+  return $false
+}
+
+function Get-VideoWarmOverlapMs([datetime]$from, [datetime]$to) {
+  $ms = 0.0
+  foreach ($w in $script:videoWarmups) {
+    $a = if ($w.from -gt $from) { $w.from } else { $from }
+    $b = if ($w.to -lt $to) { $w.to } else { $to }
+    if ($b -gt $a) { $ms += ($b - $a).TotalMilliseconds }
+  }
+  return $ms
+}
+
 $frames = @()
 $segs = @()
 foreach ($ln in $traceLines) {
   if ($ln -match '^(\S+)\s+FRAME n=(\d+) p50=([\d\.]+) p90=([\d\.]+) p99=([\d\.]+) max=([\d\.]+) jank=(\d+)/(\d+) buildMax=([\d\.]+) rasterMax=([\d\.]+).*?\bsumT=(\d+) over=(\d+)') {
     $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
     if (Is-Warm $ts) { continue }
+    if (Is-VideoWarm $ts) { continue }
     $frames += [pscustomobject]@{
       ts = $ts; n = [int]$Matches[2]; p99 = [double]$Matches[5]
       jank = [int]$Matches[7]; jankOf = [int]$Matches[8]
@@ -2274,7 +2313,10 @@ function Get-ScenarioData([string]$Name) {
     $winTo = ($seen | Measure-Object -Maximum ts).Maximum
     $windowSrc = 'seg'
   }
-  $windowMs = ($winTo - $winFrom).TotalMilliseconds
+  $warmMs = Get-VideoWarmOverlapMs $winFrom $winTo
+  # 分子已经删掉预热窗口里的桶，分母也要扣同一段时间；只删分子会把分母
+  # 留着，等于用「预热让界面没卡」去冲低其他操作的预算。
+  $windowMs = ($winTo - $winFrom).TotalMilliseconds - $warmMs
   $overMs = 0
   $jankWin = 0
   foreach ($f in $frames) {
@@ -2370,6 +2412,8 @@ $data = [pscustomobject]@{
     relaunches = $script:relaunches
     flickCount = @($script:flickRows).Count
     framesTotal = $frames.Count
+    videoWarmWindows = @($script:videoWarmups).Count
+    videoWarmMs = $videoWarmMs
   }
 }
 
@@ -2880,7 +2924,7 @@ foreach ($k in $script:ScenarioSpecs.Keys) {
   W ("| {0} | {1} | {2} | {3} ms | {4:P0} |" -f $k, $e, $su, $sp.Peak, $sp.Jank)
 }
 W ''
-W ("帧预算 B = Σ max(0, frame.total − 16.7ms) ÷ 场景跨度，所有场景统一 ≤ {0:P0}；场景跨度取该场景 FRAMESEG 首末时间（中间空档计入分母）。" -f $FrameBudget)
+W ("帧预算 B = Σ max(0, frame.total − 16.7ms) ÷ 场景跨度，所有场景统一 ≤ {0:P0}；场景跨度取该场景 FRAMESEG 首末时间（中间空档计入分母）。成对的 VWARM begin/end 窗口从分子分母同时剔除，未闭合窗口不豁免。" -f $FrameBudget)
 W ''
 
 W '## 逐项判定'
@@ -2900,6 +2944,8 @@ W ("- 服务：index p50 {0}ms / p99 {1}ms，health p99 {2}ms，patch p99 {3}ms�
     $svc.indexP50, $svc.indexP99, $svc.healthP99, $svc.patchP99, $svc.errors)
 W ("- 其它：SLOWFRAME {0} 次，STALL {1} 次，RASTER>30ms {2} 次，进程重启 {3} 次" -f `
     $m.slowFrames, $m.stalls, $m.rasterSpikes, $m.relaunches)
+W ("- 视频预热：{0} 段，共 {1:N0}ms；只剔除成对 VWARM 标记内的帧与时长" -f `
+    $m.videoWarmWindows, $m.videoWarmMs)
 W ''
 
 W '## 内存采样序列（抖动 / 锯齿证据）'
