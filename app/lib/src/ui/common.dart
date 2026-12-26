@@ -79,7 +79,7 @@ class RasterFence {
     if (timings.isEmpty) return;
     _rasters += timings.length;
     while (_queued.isNotEmpty && _queued.first.due <= _rasters) {
-      _queued.removeAt(0).release();
+      _release(_queued.removeAt(0));
     }
     if (_queued.isEmpty && _watchdog != null) {
       _watchdog!.cancel();
@@ -89,12 +89,28 @@ class RasterFence {
 
   static void _drain(int count) {
     for (var i = 0; i < count && _queued.isNotEmpty; i++) {
-      _queued.removeAt(0).release();
+      _release(_queued.removeAt(0));
     }
     if (_queued.isEmpty && _watchdog != null) {
       _watchdog!.cancel();
       _watchdog = null;
     }
+  }
+
+  /// 释放一张位图，慢的单独记一行（`FENCE release`）。
+  ///
+  /// 这条读数回答的是「`dispose()` 到底花不花钱」：引擎放一张 10MB 位图时
+  /// 要不要等 GPU 把纹理交出来，只有量过才知道。它跑在 `FrameTiming` 回调里，
+  /// 若真慢，会算进紧接着那一帧的 `build`，却不出现在任何建树/布局/绘制账上。
+  static void _release(_Retire r) {
+    if (!traceEnabled) {
+      r.release();
+      return;
+    }
+    final sw = Stopwatch()..start();
+    r.release();
+    final ms = sw.elapsedMilliseconds;
+    if (ms >= 8) traceLog('FENCE release ms=$ms left=${_queued.length}');
   }
 }
 

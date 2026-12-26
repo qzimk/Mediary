@@ -1766,6 +1766,144 @@ class _SvgStageState extends State<_SvgStage> {
 }
 
 /* ---------------- video ---------------- */
+/// 应用级视频内核：一个 [Player] + 一个 [VideoController]，整个进程只建一次。
+///
+/// 为什么不再「每次打开视频新建一个」：打开视频那一帧的光栅线程开销
+/// （264–330ms）是「建一份输出纹理」的成本，实测**每开一次视频就付一次**
+/// ——同一轮压测里 S3 连开三次视频，三帧光栅分别是 285 / 321 / 240ms，而播放
+/// 本身每帧只有 6.8ms；S12 打开视频那一帧是 264–330ms，正好把帧预算顶红。
+/// 这不是像素量的账：把输出纹理从 1920×1080 压到 460×818 再测，那一帧反而
+/// 涨到 378ms（换尺寸等于重建纹理）。复用同一个实例就没有第二次。
+///
+/// 代价是进程常驻一份播放器（和音频内核 `prewarmAudioEngine` 同一个思路），
+/// 关掉灯箱时只 `stop()` 掉当前文件，不 dispose。第一次那笔由 [VideoWarmup]
+/// 在启动空窗里付掉。
+Player? _sharedPlayer;
+VideoController? _sharedController;
+bool _sharedPlayerTuned = false;
+
+/// 这个内核当前打开的是哪个文件。
+///
+/// 灯箱左右翻页时新旧两屏会短暂共存：新的先 `open`、旧的随后 `dispose`。
+/// 没有这一行，旧的那次 `stop()` 会把新的那次打开一起停掉（画面重新变黑）。
+String? _activeVideoPath;
+
+/// 启动热身：把一个视频的第一帧**真的合成到画面上**。
+///
+/// 打开视频那一帧的光栅代价（264–330ms）跟着「输出纹理」走，不是跟着像素量
+/// 走。实测（2026-12-26）：
+///   · 每次新建 Player + VideoController：S3 连开三次视频，三帧光栅分别是
+///     285 / 321 / 240ms，而播放本身每帧只有 6.8ms；
+///   · 改成全进程复用一个 Player 之后：只有第一次开还付 315ms，后面都 5–10ms
+///     ——因为纹理已经在那儿了；
+///   · 中途 `VideoController.setSize` 换尺寸会**再建一次**纹理（把输出压到
+///     460×818 反而涨到 378ms），所以窗口尺寸不参与这件事，见
+///     [_VideoStageState] 里那句「不要按面板尺寸改输出」。
+/// 剩下的一次性成本只能在启动后的空窗里付：2×2 一块、静音、暂停，把那一帧
+/// 画出去。之后用户第一次点开视频，光栅线程上就只剩解码本身。
+class VideoWarmup extends StatefulWidget {
+  const VideoWarmup({super.key, required this.path, required this.onDone});
+
+  final String path;
+  final VoidCallback onDone;
+
+  @override
+  State<VideoWarmup> createState() => _VideoWarmupState();
+}
+
+class _VideoWarmupState extends State<VideoWarmup> {
+  Player? _player;
+  StreamSubscription<VideoParams>? _sub;
+  Timer? _guard;
+  bool _finishing = false;
+  final Stopwatch _watch = Stopwatch()..start();
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
+    try {
+      final player = _videoPlayer();
+      _player = player;
+      _sub = player.stream.videoParams.listen((v) {
+        if ((v.dw ?? 0) > 0 && (v.dh ?? 0) > 0) {
+          traceLog('VWARM frame ${v.dw}x${v.dh} ms=${_watch.elapsedMilliseconds}');
+          _finish();
+        }
+      });
+      _activeVideoPath = widget.path;
+      traceLog('VWARM open ${widget.path}');
+      await player.setVolume(0);
+      await player.open(Media(widget.path), play: false);
+      _guard ??= Timer(const Duration(milliseconds: 2500), () {
+        traceLog('VWARM guard ms=${_watch.elapsedMilliseconds}');
+        _finish();
+      });
+    } catch (e) {
+      traceLog('VWARM fail $e');
+      _finish();
+    }
+  }
+
+  void _finish() {
+    if (_finishing) return;
+    _finishing = true;
+    _guard?.cancel();
+    // 尺寸报出来和这一帧真的上屏之间差一帧：等它画出去再撤。
+    Future<void>.delayed(const Duration(milliseconds: 600), () {
+      if (!mounted) return;
+      // 这半秒里用户自己点开了视频，就别去停他那一份。
+      if (_activeVideoPath == widget.path) {
+        _activeVideoPath = null;
+        unawaited(_player?.stop().catchError((_) {}));
+      }
+      traceLog('VWARM done ms=${_watch.elapsedMilliseconds}');
+      widget.onDone();
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _guard?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _videoController(_videoPlayer());
+    // 必须真的画：完全不画（Opacity 0 / Offstage）就不会去合成纹理，
+    // 那条一次性管线成本也就没被付掉。0.004 在屏幕上等于看不见。
+    return IgnorePointer(
+      child: Opacity(
+        opacity: 0.004,
+        child: SizedBox(
+          width: 2,
+          height: 2,
+          child: Video(
+            controller: controller,
+            fit: BoxFit.contain,
+            fill: Colors.black,
+            filterQuality: FilterQuality.low,
+            controls: NoVideoControls,
+            wakelock: false,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Player _videoPlayer() =>
+    _sharedPlayer ??= Player(
+        configuration: const PlayerConfiguration(title: 'Mediary'));
+
+VideoController _videoController(Player p) =>
+    _sharedController ??= VideoController(p);
+
 /// 原生视频播放：media_kit（底层 libmpv）+ 自绘控制条。
 ///
 /// 之前这里走的是 `hostVideo`，它在桌面端返回 null，于是视频永远落到
@@ -1823,16 +1961,16 @@ class _VideoStageState extends State<_VideoStage> {
       return;
     }
     try {
-      final player = traceCalc(
-          'video-open',
-          () => Player(
-              configuration: const PlayerConfiguration(title: 'Mediary')));
+      final player = traceCalc('video-open', _videoPlayer);
       _errSub = player.stream.error.listen((e) {
         if (mounted) setState(() => _error = e);
       });
-      final controller = VideoController(player);
+      final controller = _videoController(player);
       final platform = player.platform;
-      if (platform is NativePlayer) {
+      // 缩放质量这些属性是「这台播放器一次设定、之后一直有效」的，重复设
+      // 只是多几次 IPC（每次 5–10ms），没必要每次开视频都走一遍。
+      if (!_sharedPlayerTuned && platform is NativePlayer) {
+        _sharedPlayerTuned = true;
         // media_kit 已负责硬解与回退；这里只提高 mpv 的色彩缩放和最终缩放质量。
         // 精确跳转对本地文件很有用：不再只落在附近关键帧上。
         const properties = <String, String>{
@@ -1848,10 +1986,7 @@ class _VideoStageState extends State<_VideoStage> {
           await platform.setProperty(entry.key, entry.value);
         }
       }
-      if (!mounted) {
-        await player.dispose();
-        return;
-      }
+      if (!mounted) return;
       _player = player;
       _controller = controller;
       // 时长是异步到的：不重建的话底部时间码会一直停在 00:00 / 00:00。
@@ -1867,6 +2002,7 @@ class _VideoStageState extends State<_VideoStage> {
         if ((dw ?? 0) > 0 && (dh ?? 0) > 0) setState(() => _hasFrame = true);
       });
       // 不自动播：进预览先给一帧画面，和看图一样「先看住」，再决定播不播。
+      _activeVideoPath = path;
       await player.open(Media(path), play: false);
       if (!mounted) return;
       // 打开就带着尺寸的情况（mpv 已经解出首帧）直接就位。
@@ -1902,7 +2038,14 @@ class _VideoStageState extends State<_VideoStage> {
     _durSub?.cancel();
     _frameSub?.cancel();
     _frameGuard?.cancel();
-    _player?.dispose();
+    // 播放器是应用级的，这里只把它停住：关掉灯箱、视频不该接着在后台解码，
+    // 但渲染上下文和输出纹理要留着给下一次打开用（那一步的代价在光栅线程上
+    // 叫「每开一次付一次」，见 [_videoPlayer] 的注释）。
+    // 只在「当前打开的还是我这条」时停：翻页时新的已经接管了这个内核。
+    if (_activeVideoPath == widget.item.absPath) {
+      _activeVideoPath = null;
+      unawaited(_player?.stop().catchError((_) {}));
+    }
     super.dispose();
   }
 
@@ -1958,6 +2101,9 @@ class _VideoStageState extends State<_VideoStage> {
       child: Column(
         mainAxisSize: MainAxisSize.max,
         children: [
+          // 不要按面板尺寸去改播放器输出（`VideoController.setSize`）：
+          // 换一次尺寸就等于重建一份输出纹理，实测那一帧从 293ms 涨到 378ms，
+          // 而视频看的是原始分辨率，改小并不会更好看。
           Expanded(
             child: Center(
               child: AspectRatio(

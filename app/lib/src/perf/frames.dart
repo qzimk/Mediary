@@ -60,10 +60,35 @@ class FrameSampler {
     if (_on || !traceEnabled) return;
     _on = true;
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    // 帧内 Dart 侧耗时的拆分（`DFRAME`）。
+    //
+    // 起因：S3 出现 `SLOWFRAME build=525ms` 配 `BLDFRAME total=0`、
+    // `lLay=18.8 lPaint=1.8`——组件建树、布局、绘制三本账全是空的，但时间不会
+    // 凭空消失。没有这一行，只能猜「引擎侧 / GC / 未打点的同步块」。
+    //
+    // 分段：`t` = 建帧第一跳到「布局绘制做完」（transient 回调 + 建树 + 布局 +
+    // 绘制），`b` = 之后到帧末回调跑完（帧末回调里的同步活），`p` = 两者之和。
+    // 判读：`p` 接近 `build`，说明时间在 Dart 侧看得见的阶段里（GC 或没打点的
+    // 同步块）；`p` 远小于 `build`、甚至一行都不出现，说明时间在引擎自己的收尾
+    // （场景提交 / 纹理释放），产品代码里再优化也动不到。
+    var frameA = DateTime.now();
+    void tick(Duration _) {
+      frameA = DateTime.now();
+      SchedulerBinding.instance.scheduleFrameCallback(tick);
+    }
+
+    SchedulerBinding.instance.scheduleFrameCallback(tick);
     // 时间轴刻度：每开建一帧记一笔。没有它，一段空档只能说"多少毫秒没帧"，
     // 看不出空档两端是什么。
     SchedulerBinding.instance.addPersistentFrameCallback((_) {
+      final b = DateTime.now();
       SchedulerBinding.instance.addPostFrameCallback((_) {
+        final c = DateTime.now();
+        final p = c.difference(frameA).inMilliseconds;
+        if (p >= 60) {
+          traceLog('DFRAME t=${b.difference(frameA).inMilliseconds}'
+              ' b=${c.difference(b).inMilliseconds} p=$p');
+        }
         IsolateLedger.frame(SchedulerBinding.instance.hasScheduledFrame,
             SchedulerBinding.instance.transientCallbackCount);
         FramePhaseProbe.harvest();
