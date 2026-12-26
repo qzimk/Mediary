@@ -112,6 +112,7 @@ $Thresholds = [ordered]@{
   '单帧峰值（FRAME 2s 桶最差 p99）' = '≤ 400 ms（S0 首屏另计 ≤ 8000 ms）'
   '单帧 build 峰值' = '≤ 120 ms'
   '帧预算 B（Σ 超标时长 ÷ 场景跨度）' = '≤ 5 %'
+  '卡线容差（p99 / B / RSS 峰值这类连续量）' = '阈值 ~ +5% 记 WARN；> +10% 或连续两轮越过 +5% 才判红（布尔项不套）'
   '慢帧占比（>16.7ms 的帧，旧口径）' = '≤ 10 %，仅参考不判定'
   '慢帧/秒（慢帧数 ÷ 场景跨度）' = '仅参考不判定'
   '崩溃 / 进程消失' = '= 0（原生崩溃不豁免；无证据退出也算失败）'
@@ -130,6 +131,60 @@ $Thresholds = [ordered]@{
 # 场景跨度取该场景 FRAMESEG 的首末时间（中间空档计入分母：空闲本来就是"没在卡"的好时间）。
 # 没有分段标记的场景（S13 soak）退回场景墙钟窗口，口径写在每条的说明里。
 $FrameBudget = 0.05
+
+# ---------------------------------------------------------------- 卡线容差（2026-12-26 业主批准）
+#
+# 依据：S2 的持续段 p99 连跑三轮是 39.6 / 41.4 / 40.9ms——极差 4.4%，这就是同一份
+# 二进制在这台机器上的噪声地板（见 `test/门禁阈值对标参考.md` 第七点五节）。
+# 阈值贴着地板时，单轮判红测到的是抖动，不是回退。
+#
+# 规则（只作用于连续量：p99 / B / RSS 峰值）：
+#   · ≤ 阈值                  → PASS
+#   · 阈值 ~ 阈值×1.05         → WARN（噪声带内，不判红）
+#   · 阈值×1.05 ~ 阈值×1.10    → 单轮 WARN；上一轮也越过 1.05 带 → FAIL
+#   · > 阈值×1.10              → FAIL（真回退，不靠连轮）
+# 崩溃 / 进程消失 / 服务 5xx / 采样不足这些布尔项不套容差：1 次就是 1 次。
+$BandPct = 0.05
+$HardPct = 0.10
+$script:bandPrev = @{}
+$script:bandNow = @{}
+$script:bandFile = Join-Path $PSScriptRoot 'reports\band-streak.json'
+$script:historyFile = Join-Path $PSScriptRoot 'reports\frame-history.csv'
+
+function Initialize-Band {
+  $script:bandPrev = @{}
+  $script:bandNow = @{}
+  if (Test-Path -LiteralPath $script:bandFile) {
+    try {
+      $j = Get-Content -LiteralPath $script:bandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      foreach ($p in $j.PSObject.Properties) { $script:bandPrev[$p.Name] = [bool]$p.Value }
+    } catch { $script:bandPrev = @{} }
+  }
+}
+
+function Save-Band {
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:bandFile) | Out-Null
+    ($script:bandNow | ConvertTo-Json -Compress) | Set-Content -LiteralPath $script:bandFile -Encoding UTF8
+  } catch {}
+}
+
+# 连续量判定：PASS / WARN / FAIL。$Key 要稳定（场景 + 指标名）。
+function Get-BandVerdict {
+  param([string]$Key, [double]$Value, [double]$Limit)
+  if ($Limit -le 0) { return 'PASS' }
+  if ($Value -le $Limit) { return 'PASS' }
+  if ($Value -gt $Limit * (1 + $HardPct)) {
+    $script:bandNow[$Key] = $true
+    return 'FAIL'
+  }
+  if ($Value -gt $Limit * (1 + $BandPct)) {
+    $script:bandNow[$Key] = $true
+    if ([bool]$script:bandPrev[$Key]) { return 'FAIL' }
+    return 'WARN'
+  }
+  return 'WARN'
+}
 
 # ---------------------------------------------------------------- 每场景阈值
 # Enter      = 一次性操作段 p99 上限（ms）
@@ -2326,6 +2381,7 @@ $data.scenarios = $scenarios
 
 # ---------------------------------------------------------------- 判定
 function Invoke-Evaluate([object]$Data) {
+  Initialize-Band
   $checks = New-Object System.Collections.ArrayList
   $add = {
     param([string]$Scope, [string]$Name, [string]$Status, [string]$Detail)
@@ -2392,6 +2448,7 @@ function Invoke-Evaluate([object]$Data) {
       continue
     }
     $bad = @()
+    $warn = @()
     $winTxt = if ($s.frames.windowSrc -eq 'seg') { '分段跨度' } else { '场景墙钟（无分段标记）' }
     $ref = "参考：慢帧占比 {0:P1}（旧口径 ≤{1:P0}，不判定）、慢帧 {2:N1}/秒" -f `
       $s.frames.jankRatio, $spec.Jank, $s.frames.slowPerSec
@@ -2399,18 +2456,24 @@ function Invoke-Evaluate([object]$Data) {
       $s.frames.budget, $s.frames.overMs, $winTxt, ([double]$s.frames.windowMs / 1000.0),
       $s.frames.n, $s.frames.p99Max, $s.frames.buildMax, $s.frames.rasterMax, $ref
     if ([int]$s.frames.n -lt 30) { $bad += ("帧采样只有 {0} 帧（要求 ≥30）" -f $s.frames.n) }
-    if ([double]$s.frames.p99Max -gt [double]$spec.Peak) { $bad += ("最差桶 p99={0}ms > {1}ms" -f $s.frames.p99Max, $spec.Peak) }
+    $pv = Get-BandVerdict ($s.name + '|帧峰值') ([double]$s.frames.p99Max) ([double]$spec.Peak)
+    if ($pv -eq 'FAIL') { $bad += ("最差桶 p99={0}ms > {1}ms" -f $s.frames.p99Max, $spec.Peak) }
+    elseif ($pv -eq 'WARN') { $warn += ("最差桶 p99={0}ms 在容差带内（阈值 {1}ms）" -f $s.frames.p99Max, $spec.Peak) }
     if ([double]$s.frames.buildMax -gt 120) { $bad += ("buildMax={0}ms > 120ms" -f $s.frames.buildMax) }
     if ([double]$s.frames.windowMs -le 0) { $bad += '场景跨度为 0，无法计算帧预算' }
-    elseif ([double]$s.frames.budget -gt $FrameBudget) {
-      $bad += ("B={0:P2} > {1:P0}" -f $s.frames.budget, $FrameBudget)
+    else {
+      $bv = Get-BandVerdict ($s.name + '|帧预算B') ([double]$s.frames.budget) $FrameBudget
+      if ($bv -eq 'FAIL') { $bad += ("B={0:P2} > {1:P0}" -f $s.frames.budget, $FrameBudget) }
+      elseif ($bv -eq 'WARN') { $warn += ("B={0:P2} 在容差带内（阈值 {1:P0}）" -f $s.frames.budget, $FrameBudget) }
     }
     if ($bad.Count -gt 0) { & $add $s.name '帧预算' 'FAIL' (($bad -join '；') + "（$detail）") }
+    elseif ($warn.Count -gt 0) { & $add $s.name '帧预算' 'WARN' (($warn -join '；') + "（$detail）") }
     else { & $add $s.name '帧预算' 'PASS' $detail }
 
     # 3) 分段预算：一次性操作（*-enter）与持续交互段各自必须有采样、各自守阈值。
     if ($spec.ExpectEnter -or $spec.ExpectSustained) {
       $sbad = @()
+      $swarn = @()
       $bits = @()
       if ($spec.ExpectEnter) {
         if ($null -eq $s.enter) {
@@ -2421,17 +2484,22 @@ function Invoke-Evaluate([object]$Data) {
         }
         else {
           $bits += ("一次性最差 {0} p99={1}ms build={2}ms（上限 {3}ms）" -f $s.enter.tag, $s.enter.p99, $s.enter.build, $spec.Enter)
-          if ([double]$s.enter.p99 -gt [double]$spec.Enter) { $sbad += ("一次性 p99={0}ms 超上限 {1}ms" -f $s.enter.p99, $spec.Enter) }
+          $ev = Get-BandVerdict ($s.name + '|一次性p99') ([double]$s.enter.p99) ([double]$spec.Enter)
+          if ($ev -eq 'FAIL') { $sbad += ("一次性 p99={0}ms 超上限 {1}ms" -f $s.enter.p99, $spec.Enter) }
+          elseif ($ev -eq 'WARN') { $swarn += ("一次性 p99={0}ms 在容差带内（上限 {1}ms）" -f $s.enter.p99, $spec.Enter) }
         }
       }
       if ($spec.ExpectSustained) {
         if ($null -eq $s.sustained) { $sbad += '没有收到持续交互分段（标记或命令通道失效）' }
         else {
           $bits += ("持续最差 {0} p99={1}ms build={2}ms raster={3}ms（上限 {4}ms）" -f $s.sustained.tag, $s.sustained.p99, $s.sustained.build, $s.sustained.raster, $spec.Sustained)
-          if ([double]$s.sustained.p99 -gt [double]$spec.Sustained) { $sbad += ("持续段 p99={0}ms 超上限 {1}ms" -f $s.sustained.p99, $spec.Sustained) }
+          $cv = Get-BandVerdict ($s.name + '|持续段p99') ([double]$s.sustained.p99) ([double]$spec.Sustained)
+          if ($cv -eq 'FAIL') { $sbad += ("持续段 p99={0}ms 超上限 {1}ms" -f $s.sustained.p99, $spec.Sustained) }
+          elseif ($cv -eq 'WARN') { $swarn += ("持续段 p99={0}ms 在容差带内（上限 {1}ms）" -f $s.sustained.p99, $spec.Sustained) }
         }
       }
       if ($sbad.Count -gt 0) { & $add $s.name '分段预算' 'FAIL' (($sbad -join '；') + '；' + ($bits -join '；')) }
+      elseif ($swarn.Count -gt 0) { & $add $s.name '分段预算' 'WARN' (($swarn -join '；') + '；' + ($bits -join '；')) }
       else { & $add $s.name '分段预算' 'PASS' ($bits -join '；') }
     }
 
@@ -2555,6 +2623,7 @@ function Invoke-Evaluate([object]$Data) {
 
   # 全局：内存 / 纹理 / 服务错误
   $gbad = @()
+  $gwarn = @()
   $rssCap = if ($m.rssPeakCapMB) { [double]$m.rssPeakCapMB } else { 420 }
   $rssEndTxt = if ($null -ne $m.rssEndMB) { [math]::Round([double]$m.rssEndMB, 1) } else { '-' }
   # 判决只看峰值（业主 2026-12-23 授权，§10.7）；漂移比例仍打印，用于看抖动/锯齿。
@@ -2565,8 +2634,11 @@ function Invoke-Evaluate([object]$Data) {
     else { & $add '全局' '内存' 'FAIL' '没有内存采样' }
   }
   else {
-    if ([double]$m.rssPeakMB -gt $rssCap) { $gbad += ("RSS 峰值 {0}MB > {1}MB" -f $m.rssPeakMB, $rssCap) }
+    $rv = Get-BandVerdict '全局|RSS峰值' ([double]$m.rssPeakMB) $rssCap
+    if ($rv -eq 'FAIL') { $gbad += ("RSS 峰值 {0}MB > {1}MB" -f $m.rssPeakMB, $rssCap) }
+    elseif ($rv -eq 'WARN') { $gwarn += ("RSS 峰值 {0}MB 在容差带内（上限 {1}MB）" -f $m.rssPeakMB, $rssCap) }
     if ($gbad.Count -gt 0) { & $add '全局' '内存' 'FAIL' (($gbad -join '；') + "（$gbits）") }
+    elseif ($gwarn.Count -gt 0) { & $add '全局' '内存' 'WARN' (($gwarn -join '；') + "（$gbits）") }
     else { & $add '全局' '内存' 'PASS' $gbits }
   }
 
@@ -2597,15 +2669,43 @@ function Invoke-Evaluate([object]$Data) {
   if ($fail.Count -gt 0) { $verdict = 'FAIL' }
   elseif ($skip.Count -gt 0 -and $Data.requireAll) { $verdict = 'FAIL' }
 
+  # 连轮状态落盘：下一轮据此判断「连续两轮越过 +5% 带」。
+  Save-Band
+  # 每轮把关键连续量追加进历史 CSV：一个月后用真实标准差重算容差带
+  # （对标文档 7.5.3 的「先用 2× 地板、再用数据校准」）。
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:historyFile) | Out-Null
+    $commit = ''
+    try { $commit = (& git -C (Join-Path $PSScriptRoot '..') rev-parse --short HEAD 2>$null) } catch {}
+    if (-not (Test-Path -LiteralPath $script:historyFile)) {
+      'timestamp,commit,scenario,budgetPct,p99MaxMs,buildMaxMs,enterP99Ms,sustainedP99Ms,rssPeakMB' |
+        Set-Content -LiteralPath $script:historyFile -Encoding UTF8
+    }
+    $rows = @()
+    foreach ($s in $Data.scenarios) {
+      if (-not $s.ran) { continue }
+      $ep = ''; $sp = ''
+      if ($s.enter) { $ep = [math]::Round([double]$s.enter.p99, 1) }
+      if ($s.sustained) { $sp = [math]::Round([double]$s.sustained.p99, 1) }
+      $rows += ('{0},{1},{2},{3},{4},{5},{6},{7},{8}' -f $stamp, $commit, $s.name,
+        [math]::Round([double]$s.frames.budget * 100, 2), [math]::Round([double]$s.frames.p99Max, 1),
+        [math]::Round([double]$s.frames.buildMax, 1), $ep, $sp, '')
+    }
+    if ($rows.Count -gt 0) { $rows | Add-Content -LiteralPath $script:historyFile -Encoding UTF8 }
+  } catch {}
+
   $scenarioVerdict = @{}
   foreach ($c in $checks) {
     if ($c.status -eq 'FAIL') { $scenarioVerdict[$c.scope] = 'FAIL' }
+    elseif ($c.status -eq 'WARN' -and $scenarioVerdict[$c.scope] -ne 'FAIL') { $scenarioVerdict[$c.scope] = 'WARN' }
     elseif (-not $scenarioVerdict.ContainsKey($c.scope)) { $scenarioVerdict[$c.scope] = $c.status }
   }
 
   return [pscustomobject]@{
     checks = $checks; verdict = $verdict
-    fail = $fail; skip = $skip; scenarioVerdict = $scenarioVerdict
+    fail = $fail; skip = $skip
+    warn = @($checks | Where-Object { $_.status -eq 'WARN' })
+    scenarioVerdict = $scenarioVerdict
   }
 }
 
@@ -2629,6 +2729,7 @@ if ($script:fgVerdict.total -lt 10) {
 }
 $checks = @($eval.checks) + @($fgCheck)
 $evalFail = @($eval.fail)
+$evalWarn = @($eval.warn)
 $verdict = $eval.verdict
 if ($fgCheck.status -ne 'PASS') {
   $verdict = 'FAIL'
@@ -2663,6 +2764,7 @@ function W([string]$s) { [void]$md.AppendLine($s) }
 
 $passCount = @($checks | Where-Object { $_.status -eq 'PASS' }).Count
 $failCount = @($checks | Where-Object { $_.status -eq 'FAIL' }).Count
+$warnCount = @($checks | Where-Object { $_.status -eq 'WARN' }).Count
 $skipCount = @($checks | Where-Object { $_.status -eq 'SKIP' }).Count
 $tolChecks = @($checks | Where-Object { $_.status -eq 'TOLERATED' })
 $tolCount = $tolChecks.Count
@@ -2670,7 +2772,7 @@ $tolEvents = @($script:crashEvents | Where-Object { $_.tolerated })
 
 W "# Mediary 压力测试报告 $stamp"
 W ''
-W ("结论：**{0}**（PASS {1} / FAIL {2} / SKIP {3}）" -f $verdict, $passCount, $failCount, $skipCount)
+W ("结论：**{0}**（PASS {1} / FAIL {2} / WARN {3} / SKIP {4}）" -f $verdict, $passCount, $failCount, $warnCount, $skipCount)
 W ''
 foreach ($l in (Get-RunHeaderLines -End $endTime)) { W $l }
 W ''
@@ -2681,7 +2783,7 @@ W ("- 档位：**{0}**（冷启动 {1} 轮，拖拽 {2} 段×{3} 次，甩轮 {4
     $Profile, $cfg.StartupRounds, $cfg.ScrubRounds, $cfg.ScrubSegments, $cfg.WheelRounds, $cfg.PreviewCycles, $cfg.SoakSec, $cfg.MemPressureGB)
 W ("- 索引：{0} 条" -f $(if ($data.indexTotal) { $data.indexTotal } else { '不可用' }))
 W ("- 运行：{0} → {1}" -f $script:runStart.ToString('HH:mm:ss'), $endTime.ToString('HH:mm:ss'))
-W '- 判定口径：超阈值即 FAIL；进程消失/原生崩溃不豁免；没有采样也算 FAIL。'
+W '- 判定口径：连续量（p99 / B / RSS 峰值）落在「阈值 ~ +5%」记 WARN，不判红；>+10% 或连续两轮越过 +5% 带才 FAIL。进程消失 / 原生崩溃 / 服务 5xx / 采样不足不套容差，1 次即 FAIL。'
 W ''
 
 # 前台采样：用户裁定「整轮 mediary 一次都不许出现在前台」。
@@ -2716,6 +2818,15 @@ if ($failCount -gt 0) {
   W '## 红项（必须修完才能提交）'
   W ''
   foreach ($c in $evalFail) { W ("- **{0} · {1}**：{2}" -f $c.scope, $c.name, ($c.detail -replace '\|', '/')) }
+  W ''
+}
+
+if ($warnCount -gt 0) {
+  W '## 黄项（容差带内，不判红，但要盯着）'
+  W ''
+  W '连续量超过阈值但在 +5% 噪声带内，或第一次越过 +5% 带。连续两轮越带、或单轮超 +10% 会转红（`reports/band-streak.json` 记连轮）。'
+  W ''
+  foreach ($c in $evalWarn) { W ("- {0} · {1}：{2}" -f $c.scope, $c.name, ($c.detail -replace '\|', '/')) }
   W ''
 }
 
@@ -2920,6 +3031,10 @@ Write-Host "`n=== 结果：$verdict ===" -ForegroundColor $(if ($verdict -eq 'FA
 if ($evalFail.Count -gt 0) {
   Write-Host "红项：" -ForegroundColor Red
   foreach ($c in $evalFail) { Write-Host ("  - {0} · {1}：{2}" -f $c.scope, $c.name, $c.detail) -ForegroundColor Red }
+}
+if ($evalWarn.Count -gt 0) {
+  Write-Host "黄项（容差带内，不判红）：" -ForegroundColor Yellow
+  foreach ($c in $evalWarn) { Write-Host ("  - {0} · {1}：{2}" -f $c.scope, $c.name, $c.detail) -ForegroundColor Yellow }
 }
 Write-Host "报告：$outDir\report.md" -ForegroundColor Cyan
 Exit-RunLock
