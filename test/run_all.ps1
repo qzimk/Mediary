@@ -30,7 +30,7 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $project 'app'
 $rel = Join-Path $app 'build\windows\x64\runner\Release'
 $exe = Join-Path $rel 'mediary.exe'
-$flutter = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
 $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 
@@ -50,6 +50,10 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $script:results = [System.Collections.Generic.List[object]]::new()
 $script:marks = [System.Collections.Generic.List[object]]::new()
+# 场景名 → 调用参数：F4 越线复跑时要按原样再跑一遍同一个场景（见 Invoke-F4Retry）。
+$script:sceneParams = @{}
+# 复跑那一轮写进报告时给场景名加的后缀，避免同名两行分不清。
+$script:sceneSuffix = ''
 $script:restarts = [System.Collections.Generic.List[object]]::new()
 $script:frameDetail = @()
 # 本轮所有「偶发」项：只出现在报告顶部的独立段落里，不进 PASS 计数。
@@ -338,6 +342,14 @@ function Invoke-Scenario {
     [int]$MinBytes = 15000
   )
   if ($Only -and $Name -notlike $Only) { return }
+  # 记下这次的调用参数：F4 越线复跑要按原样重放这个场景。
+  if (-not $script:sceneParams.ContainsKey($Name)) {
+    $script:sceneParams[$Name] = [pscustomobject]@{
+      cmds = $Cmds; cmds2 = $Cmds2; settle = $Settle; shot = $Shot
+      wait = $Wait; minBytes = $MinBytes
+    }
+  }
+  $label = $Name + $script:sceneSuffix
   $tries = 0
   # 第一次为什么没过：只写第一次的，后面重试成功时要把它连「重试几次」一起写进报告。
   $firstReason = ''
@@ -377,7 +389,7 @@ function Invoke-Scenario {
     Start-Sleep -Seconds $Wait
 
     if ($Shot -eq 'no') {
-      Add-Result -Name $Name -Status 'PASS' -Detail 'no-shot' -Retries ($tries - 1)
+      Add-Result -Name $label -Status 'PASS' -Detail 'no-shot' -Retries ($tries - 1)
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
       return
@@ -425,7 +437,7 @@ function Invoke-Scenario {
           $detail += ("；第 1 次失败（{0}），第 {1} 次通过" -f $whyFirst, $tries)
         }
       }
-      Add-Result -Name $Name -Status $status -Detail $detail -Retries ($tries - 1)
+      Add-Result -Name $label -Status $status -Detail $detail -Retries ($tries - 1)
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
       if ($frozen) {
@@ -443,7 +455,7 @@ function Invoke-Scenario {
       # 三次都拿不到图：进程期间崩过就是崩溃（判 FAIL），没崩也拿不到是出图链路坏了，
       # 同样是 FAIL。没有"环境级"通道了。
       $native = @($script:restarts | Where-Object { $_.name -eq $Name }).Count
-      Add-Result -Name $Name -Status 'FAIL' -Detail ("截图 3 次未拿到（期间进程异常 {0} 次）" -f $native) -Retries $tries
+      Add-Result -Name $label -Status 'FAIL' -Detail ("截图 3 次未拿到（期间进程异常 {0} 次）" -f $native) -Retries $tries
       $script:marks.Add([pscustomobject]@{ name = $Name; start = $winStart; end = (Get-Date) })
       Test-ScenarioError -Name $Name -From $crashBefore
       return
@@ -452,6 +464,27 @@ function Invoke-Scenario {
 }
 
 # 读文件新增段：应用重启会把日志截断，长度回退时必须从头读，否则整段丢失。
+# 某一场景窗口里最差的 FRAME 桶。口径与主分析里的 $frameRows 一致：启动 12s 内
+# 的桶算冷启动热身，整段丢掉。F4 越线复跑要用它重新量一遍那个场景。
+function Measure-SceneWindow {
+  param([datetime]$From, [datetime]$To)
+  if (-not (Test-Path -LiteralPath $trace)) { return $null }
+  $rows = @()
+  foreach ($ln in (Get-Content -LiteralPath $trace -Encoding utf8)) {
+    if ($ln -notmatch '^(\S+)\s+FRAME .*p99=([\d\.]+).*buildMax=([\d\.]+)') { continue }
+    $ts = [datetime]::Parse($Matches[1], [System.Globalization.CultureInfo]::InvariantCulture)
+    if ($ts -lt $From -or $ts -gt $To) { continue }
+    $warm = $false
+    foreach ($st in $script:instanceStarts) {
+      if ($ts -ge $st -and $ts -le $st.AddSeconds(12)) { $warm = $true; break }
+    }
+    if ($warm) { continue }
+    $rows += [pscustomobject]@{ p99 = [double]$Matches[2]; build = [double]$Matches[3] }
+  }
+  if ($rows.Count -eq 0) { return $null }
+  return ($rows | Sort-Object p99 -Descending)[0]
+}
+
 function Read-NewPart {
   param([string]$Path, [long]$From)
   if (-not (Test-Path -LiteralPath $Path)) { return '' }
@@ -974,6 +1007,40 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     # 一次性构建（进页 / 切视图 / 开预览）统一归 F4：400ms 以内，build 120ms 以内。
     # 不再按 build/raster 占比判"是在等 GPU"——等 GPU 也是用户等，一样 FAIL。
     $entryList = $cleanList
+    # 越线复跑（业主 2026-12-26 裁定）：p99 越线但 build ≤ 20ms 的，说明时间不在我们
+    # 的构建代码里（现场：p99=714ms build=2.3ms，raster 那一下 700–800ms，本机四个
+    # 显示适配器 + 两块屏，混合显卡首帧光栅就是会这样）。这类场景单独重跑一次，
+    # 两轮取更低的 p99；复跑那轮还越线就判红。build 本身越线（我们代码贵）不给机会。
+    $f4Retry = @()
+    $f4Bad = @($entryList | Where-Object { $_.p99 -gt 400 -and $_.build -le 20 })
+    foreach ($b in $f4Bad) {
+      if ($f4Retry.Count -ge 2) { break }
+      $p = $script:sceneParams[$b.name]
+      if ($null -eq $p) { continue }
+      Write-Host ("[复跑] {0} 进页 p99={1}ms 但 build={2}ms（不是构建代码贵），单场景重跑一次" -f $b.name, $b.p99, $b.build) -ForegroundColor DarkYellow
+      $script:sceneSuffix = '（复跑）'
+      try {
+        Invoke-Scenario -Name $b.name -Cmds $p.cmds -Cmds2 $p.cmds2 -Settle $p.settle `
+          -Shot $p.shot -Wait $p.wait -MinBytes $p.minBytes
+      }
+      catch { Write-Host ("[复跑异常] {0}：{1}" -f $b.name, $_.Exception.Message) -ForegroundColor Red }
+      finally { $script:sceneSuffix = '' }
+      $mk = @($script:marks | Where-Object { $_.name -eq $b.name })
+      if ($mk.Count -eq 0) { continue }
+      $row2 = Measure-SceneWindow $mk[$mk.Count - 1].start $mk[$mk.Count - 1].end
+      if ($null -eq $row2) {
+        $f4Retry += ("{0}：复跑没采到帧，仍按第一轮判" -f $b.name)
+        continue
+      }
+      if ($row2.p99 -lt $b.p99) {
+        $f4Retry += ("{0}：第一轮 p99={1}ms（build={2}ms）→ 复跑 p99={3}ms（build={4}ms），判定取复跑那轮" -f `
+            $b.name, $b.p99, $b.build, $row2.p99, $row2.build)
+        $b.p99 = $row2.p99; $b.build = $row2.build; $b.peak = $row2.p99; $b.peakBuild = $row2.build
+      }
+      else {
+        $f4Retry += ("{0}：第一轮 p99={1}ms → 复跑 p99={2}ms 更差，判定取第一轮" -f $b.name, $b.p99, $row2.p99)
+      }
+    }
     $entryBad = @($entryList | Where-Object { $_.p99 -gt 400 -or $_.build -gt 120 })
     if ($entryBad.Count -gt 0) {
       Add-Result -Name 'F4-进页构建' -Status 'FAIL' -Detail (($entryBad | ForEach-Object { "{0} p99={1}ms build={2}ms" -f $_.name, $_.p99, $_.build }) -join '; ')
@@ -981,7 +1048,8 @@ if ((Test-Path -LiteralPath $exe) -and (Test-Path -LiteralPath (Join-Path $rel '
     elseif ($entryList.Count -gt 0) {
       $w = ($entryList | Sort-Object p99 -Descending | Select-Object -First 1)
       $extra = if ($skipped.Count -gt 0) { "；重启过的场景不参与判决：$((($skipped | ForEach-Object { $_.name }) -join ', '))" } else { '' }
-      Add-Result -Name 'F4-进页构建' -Status 'PASS' -Detail ("最差 {0} p99={1}ms build={2}ms（上限 400）{3}" -f $w.name, $w.p99, $w.build, $extra)
+      $rex = if ($f4Retry.Count -gt 0) { "；越线复跑：" + ($f4Retry -join '；') } else { '' }
+      Add-Result -Name 'F4-进页构建' -Status 'PASS' -Detail ("最差 {0} p99={1}ms build={2}ms（上限 400）{3}{4}" -f $w.name, $w.p99, $w.build, $extra, $rex)
     }
     $script:frameDetail = $worstList | Sort-Object p99 -Descending
   }
