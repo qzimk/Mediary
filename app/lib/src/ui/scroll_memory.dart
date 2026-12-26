@@ -399,7 +399,26 @@ class _ScrollMemoryState extends State<ScrollMemory> {
   /// 每段 = 一次按下 + 6 次移动 + 一次松手，段间停 80ms 再抓下一段。
   /// 判据：每次移动都要把视口推动（`missed` 不做假），且「移动发出 →
   /// 这一帧画完」的最长延迟（`maxLag`）不能因为后台任务而抬起来。
+  ///
+  /// 同一时刻只允许跑一份：两路同时拖同一根滚动条时，A 的 `before` 会被 B 的
+  /// 跳转抹平，位移记成 0，丢步率凭空变高（现场日志里 seg=0 与 seg=3 的动作在
+  /// 同一毫秒交错、off 停在中间不动，既不是贴端点也不是界面卡）。
+  static bool _scrubBusy = false;
+
   Future<void> _scrubDrag(int segments) async {
+    if (_scrubBusy) {
+      traceLog('SCRUBDRAG 未就绪：上一次还在跑');
+      return;
+    }
+    _scrubBusy = true;
+    try {
+      await _scrubDragBody(segments);
+    } finally {
+      _scrubBusy = false;
+    }
+  }
+
+  Future<void> _scrubDragBody(int segments) async {
     if (!_controller.hasClients) {
       traceLog('SCRUBDRAG 未就绪：没有滚动客户端');
       return;
@@ -464,6 +483,16 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           traceLog('SCRUBDRAG seg=$seg i=$i lag=$lag drew=$drew'
               ' moved=${moved.round()}'
               ' hand=${TaskScheduler.instance.interacting ? 1 : 0}');
+          // 位移为 0 的那一步单独留证：位置是不是已经贴在端点（夹停），还是
+          // 发了目标却没落地。丢步率要怎么算，得看这两个数才说得清。
+          if (moved.abs() < 1) {
+            final p = _controller.position;
+            traceLog('SCRUBMISS seg=$seg i=$i'
+                ' off=${p.pixels.round()}'
+                ' max=${p.maxScrollExtent.round()}'
+                ' min=${p.minScrollExtent.round()}'
+                ' hand=${TaskScheduler.instance.interacting ? 1 : 0}');
+          }
         }
         if (i < 6) {
           await Future<void>.delayed(const Duration(milliseconds: 16));

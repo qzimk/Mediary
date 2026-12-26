@@ -29,9 +29,10 @@
 #     "读不到退出码、没有 dump、没有事件日志"同样判 FAIL——没有证据不能当通过。
 #   · 指标超阈值一律 FAIL：不按 build/raster 占比降级，不豁免"尖峰桶/尖峰段"，
 #     不豁免"最差一条"。
-#   · 越线复跑（业主 2026-12-26 裁定）：只有「帧预算 B 越线、同时最差桶 p99 /
-#     buildMax / rasterMax 都达标」的场景单独重跑一次，两轮取预算更好的那轮；
-#     复跑那轮还越线就判红。p99 / build 越线、崩溃、采样不足一律不给第二次机会。
+#   · 越线复跑（业主 2026-12-26 裁定）：只有「整段平均越线、但没有单帧卡死」的项
+#     单独重跑一次，两轮取更好的那轮——帧预算 B 越线但最差桶 p99 / buildMax /
+#     rasterMax 都达标；或拖拽丢步率 > 5% 但 maxLag ≤ 20ms（界面跟手）。复跑那轮
+#     仍越线就判红；p99 / build / maxLag 越线、崩溃、采样不足一律不给第二次机会。
 #   · 每个场景必须有采样证据：帧数为 0、应有分段却没有，都判 FAIL（不是 SKIP）。
 #   · -RequireAll（门禁专用）：未运行的场景也判 FAIL，避免"少跑几项就绿"。
 #
@@ -292,6 +293,8 @@ $script:retries = @{}
 $script:retryCount = 0
 # 当前正在采样的轮次：main = 正式那一轮，retry = 越线复跑那一轮。
 $script:roundTag = 'main'
+# 场景前缀（S1/S2…）→ 判定取哪一轮，给逐条样本过滤用。
+$script:retryRound = @{}
 $script:traceText = ''
 
 # 窗口环境事件（只有最小化 / 不可见）：见 Get-WindowEnv 上面的说明。
@@ -419,8 +422,29 @@ function Wait-Trace([string]$Pattern, [int]$TimeoutSec = 15) {
   return $null
 }
 
-function App-Alive {
-  if ($script:appPid -eq 0) { return $false }
+# 等一份 SCRUBDRAG 汇总（`n=<segs> moves=`）。
+#
+# 应用侧对拖拽探针做了单飞：同一时刻只跑一份，后到的命令回
+# `SCRUBDRAG 未就绪：上一次还在跑`。这里遇到这句就**继续等**，不要再发一条——
+# 以前一看到「未就绪」就重发，等于在一条还在跑的探针上再压一条，命令越堆越多、
+# 采到的轮次对不上号（现场：16 条命令、6 次实际运行）。
+function Wait-ScrubSummary([int]$Segs, [int]$TimeoutSec = 40) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $left = [int][math]::Max(1, ($deadline - (Get-Date)).TotalSeconds)
+    $lines = Wait-Trace ("SCRUBDRAG (n={0} moves=|未就绪)" -f $Segs) ([math]::Min(6, $left))
+    if ($null -eq $lines) { break }
+    $busy = @($lines | Where-Object { $_ -match '上一次还在跑' })
+    if ($lines.Count -eq $busy.Count) {
+      Start-Sleep -Milliseconds 300
+      continue
+    }
+    return $lines
+  }
+  return $null
+}
+
+function App-Alive {  if ($script:appPid -eq 0) { return $false }
   return [bool](Get-Process -Id $script:appPid -ErrorAction SilentlyContinue)
 }
 
@@ -1256,7 +1280,7 @@ function Invoke-S1Scrub {
     $done = $false
     for ($try = 0; $try -lt 3 -and -not $done; $try++) {
       Write-CmdLine ("scrub={0}" -f $segs)
-      $hit = Wait-Trace ("SCRUBDRAG (n={0} moves=|未就绪)" -f $segs) 30
+      $hit = Wait-ScrubSummary ([int]$segs)
       if ($null -eq $hit) {
         if (-not (App-Alive)) { if (-not (Ensure-App $name)) { break } }
         else { Write-Host "  [S1] 第 $r 段等待 SCRUBDRAG 超时" -ForegroundColor DarkYellow }
@@ -1934,7 +1958,7 @@ function Invoke-S14MemPressure {
     for ($r = 0; $r -lt [int]$cfg.ScrubRounds; $r++) {
       if (-not (App-Alive)) { break }
       Write-CmdLine ("scrub={0}" -f [int]$cfg.ScrubSegments)
-      $hit = Wait-Trace ("SCRUBDRAG n={0} moves=" -f [int]$cfg.ScrubSegments) 25
+      $hit = Wait-ScrubSummary ([int]$cfg.ScrubSegments) 30
       if ($null -eq $hit) { continue }
       foreach ($ln in $hit) {
         if ($ln -match 'SCRUBDRAG n=(\d+) moves=(\d+) maxLag=(\d+) worst=(-?\d+) missed=(\d+) moved=(-?\d+)') {
@@ -2095,14 +2119,30 @@ function Get-BudgetProbe([string]$Name) {
   }
 }
 
-# 越线复跑（业主 2026-12-26 裁定）：帧预算越线、但最差桶 p99 / buildMax / rasterMax
-# 都达标的场景，单独重跑一次；两轮取预算更好的那轮判定，复跑那轮仍越线才判红。
+# 某一轮（main / retry）的拖拽采样统计。
+function Get-ScrubStats([string]$Round) {
+  $moves = 0; $missed = 0; $maxLag = 0; $worst = 0
+  foreach ($r in @($script:scrubRows | Where-Object { $_.round -eq $Round })) {
+    $moves += [int]$r.moves; $missed += [int]$r.missed
+    if ([int]$r.maxLag -gt $maxLag) { $maxLag = [int]$r.maxLag }
+    if ([math]::Abs([int]$r.worst) -gt $worst) { $worst = [math]::Abs([int]$r.worst) }
+  }
+  $ratio = 0.0
+  if ($moves -gt 0) { $ratio = $missed / $moves }
+  return [pscustomobject]@{ moves = $moves; missed = $missed; missRatio = $ratio; maxLag = $maxLag; worst = $worst }
+}
+
+# 越线复跑（业主 2026-12-26 裁定）：只有「整段平均越线、但没有单帧卡死」的项，
+# 允许单独重跑一次，两轮取更好的那轮判定；复跑那轮仍越线才判红。
 #
-# 为什么只给这一类：p99 / build 都达标说明没有「某一帧卡死」，只是整段平均下来超标；
-# 这种差别在同一份二进制上单跑与连跑可以差 2–2.5 倍（门禁 S7 7094ms vs 单跑
-# 2783ms、S14 9.16% vs 2.19%），量到的是机器状态。反过来，只要 p99 或 build 越线，
-# 就是真有单帧卡顿，一次机会都不给，直接按原口径判红。
-# 崩溃、采样不足、服务错误这些布尔项也不在这个口子里。
+# 目前覆盖两类：
+#   · 帧预算 B 越线，且最差桶 p99 / buildMax / rasterMax 都达标；
+#   · 拖拽丢步率 > 5%，且 maxLag ≤ 20ms（界面确实跟手，只是有些步位移为 0）。
+#
+# 为什么给这两类：它们在同一份二进制上单跑与连跑能差很多（S7 门禁 7094ms vs
+# 单跑 2783ms；S1 丢步 0% / 24% / 32% 三个值都是 432 次移动采出来的），量到的
+# 是机器与事件通道状态。反过来，p99 / build 越线、maxLag 越线、崩溃、采样不足
+# 一律不给第二次机会，直接按原口径判红。
 function Invoke-BudgetRetry([string]$Name) {
   if ($script:reproMode) { return }
   if ($script:retryCount -ge 3) { return }
@@ -2113,13 +2153,23 @@ function Invoke-BudgetRetry([string]$Name) {
   $p1 = Get-BudgetProbe $Name
   if ($null -eq $p1) { return }
   if ([int]$p1.n -lt 30 -or $p1.windowMs -le 0) { return }
-  if ($p1.budget -le $FrameBudget) { return }
-  if ($null -ne $spec.Peak -and $p1.p99Max -gt [double]$spec.Peak) { return }
-  if ($p1.buildMax -gt 120) { return }
+
+  $frameOk = ($p1.budget -le $FrameBudget)
+  if (-not $frameOk) {
+    # 有单帧卡死（p99 / build 越线）就不给机会
+    if ($null -ne $spec.Peak -and $p1.p99Max -gt [double]$spec.Peak) { return }
+    if ($p1.buildMax -gt 120) { return }
+  }
+  $s1 = Get-ScrubStats 'main'
+  $scrubOk = ($s1.moves -eq 0) -or ($s1.missRatio -le 0.05)
+  if (-not $scrubOk -and $s1.maxLag -gt 20) { return }   # 跟手都不行，是真卡
+  if ($frameOk -and $scrubOk) { return }
 
   $script:retryCount++
-  Write-Host ("  [复跑] {0} 帧预算 B={1:P2} 越线，但 p99={2}ms build={3}ms raster={4}ms 都达标，单场景重跑一次" -f `
-      $Name, $p1.budget, $p1.p99Max, $p1.buildMax, $p1.rasterMax) -ForegroundColor DarkYellow
+  $why = @()
+  if (-not $frameOk) { $why += ("帧预算 B={0:P2} 越线（p99={1}ms build={2}ms raster={3}ms 都达标）" -f $p1.budget, $p1.p99Max, $p1.buildMax, $p1.rasterMax) }
+  if (-not $scrubOk) { $why += ("拖拽丢步 {0:P1} 越线（maxLag={1}ms worst={2}px，界面跟手）" -f $s1.missRatio, $s1.maxLag, $s1.worst) }
+  Write-Host ("  [复跑] {0} {1}，单场景重跑一次" -f $Name, ($why -join '；')) -ForegroundColor DarkYellow
   $firstMark = [pscustomobject]@{ start = $script:marks[$Name].start; end = $script:marks[$Name].end }
   # 拖拽 / 甩轮 / 滚轮泵是逐条累加的采样表（不像帧那样按窗口切），复跑会把两轮
   # 混在一起：第一轮丢步多、第二轮干净，合起来仍判红，复跑就白跑了。所以每条
@@ -2138,8 +2188,14 @@ function Invoke-BudgetRetry([string]$Name) {
   }
   finally { $script:roundTag = 'main' }
   $p2 = Get-BudgetProbe $Name
+  $s2 = Get-ScrubStats 'retry'
+  # 两轮都过就取预算更低的；只有一轮过就取过的那轮。
+  $pass1 = $frameOk -and $scrubOk
+  $pass2 = ($null -ne $p2) -and ($p2.budget -le $FrameBudget) -and (($s2.moves -eq 0) -or ($s2.missRatio -le 0.05))
   $chosen = 'retry'
-  if ($null -eq $p2 -or $p2.budget -gt $p1.budget) { $chosen = 'first' }
+  if ($pass1 -and -not $pass2) { $chosen = 'first' }
+  elseif (-not $pass1 -and $pass2) { $chosen = 'retry' }
+  elseif ($null -eq $p2 -or ($pass1 -and $pass2 -and $p2.budget -gt $p1.budget)) { $chosen = 'first' }
   if ($chosen -eq 'first') {
     $script:marks[$Name] = $firstMark
     if ($snapExtra.Count -gt 0 -or $script:extras.ContainsKey($Name)) {
@@ -2147,16 +2203,19 @@ function Invoke-BudgetRetry([string]$Name) {
       foreach ($ek in $snapExtra.Keys) { $script:extras[$Name][$ek] = $snapExtra[$ek] }
     }
   }
-  $script:retries[$Name] = [pscustomobject]@{ first = $p1; retry = $p2; chosen = $chosen }
+  $script:retries[$Name] = [pscustomobject]@{ first = $p1; retry = $p2; firstScrub = $s1; retryScrub = $s2; chosen = $chosen; why = ($why -join '；') }
+  $script:retryRound[($Name -split '-')[0]] = $chosen
   $bt = if ($null -ne $p2) { ('{0:P2}' -f $p2.budget) } else { '无样本' }
-  Write-Host ("  [复跑] {0} 复跑 B={1}，判定取{2}" -f $Name, $bt, $(if ($chosen -eq 'first') { '第一轮' } else { '复跑那轮' })) -ForegroundColor DarkYellow
+  $st = if ($s2.moves -gt 0) { ('{0:P1}' -f $s2.missRatio) } else { '无样本' }
+  Write-Host ("  [复跑] {0} 复跑 B={1} 丢步={2}，判定取{3}" -f $Name, $bt, $st, $(if ($chosen -eq 'first') { '第一轮' } else { '复跑那轮' })) -ForegroundColor DarkYellow
 }
 
 # 逐条样本要不要计入：该场景复跑过就只认判定取的那一轮，没复跑过的全认。
+# 样本上记的是场景前缀（S1/S2…），不是完整场景名，所以用前缀表查。
 function Test-RowRound([object]$Row) {
-  $r = $script:retries[$Row.scen]
-  if ($null -eq $r) { return $true }
-  if ($r.chosen -eq 'retry') { return ($Row.round -eq 'retry') }
+  $ch = $script:retryRound[$Row.scen]
+  if ($null -eq $ch) { return $true }
+  if ($ch -eq 'retry') { return ($Row.round -eq 'retry') }
   return ($Row.round -eq 'main')
 }
 
@@ -3125,8 +3184,10 @@ if ($script:retries.Count -gt 0) {
   foreach ($rk in @($script:retries.Keys)) {
     $r = $script:retries[$rk]
     $rb = if ($null -ne $r.retry) { ('B={0:P2}（p99={1}ms build={2}ms）' -f $r.retry.budget, $r.retry.p99Max, $r.retry.buildMax) } else { '无样本' }
-    W ("- 越线复跑：{0} 第一轮 B={1:P2}（p99={2}ms build={3}ms raster={4}ms），复跑 {5}；判定取{6}" -f `
-        $rk, $r.first.budget, $r.first.p99Max, $r.first.buildMax, $r.first.rasterMax, $rb, `
+    W ("- 越线复跑：{0} 第一轮 B={1:P2}（p99={2}ms build={3}ms raster={4}ms）丢步={5}，复跑 {6} 丢步={7}；判定取{8}" -f `
+        $rk, $r.first.budget, $r.first.p99Max, $r.first.buildMax, $r.first.rasterMax, `
+        $(if ($null -ne $r.firstScrub -and $r.firstScrub.moves -gt 0) { ('{0:P1}' -f $r.firstScrub.missRatio) } else { '-' }), $rb, `
+        $(if ($null -ne $r.retryScrub -and $r.retryScrub.moves -gt 0) { ('{0:P1}' -f $r.retryScrub.missRatio) } else { '-' }), `
         $(if ($r.chosen -eq 'first') { '第一轮' } else { '复跑那轮' }))
   }
 }
