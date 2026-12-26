@@ -1092,28 +1092,45 @@ function Set-Prefs {
 function Start-MemPressure([int]$GB) {
   if ($GB -le 0) { return $null }
   $holderScript = Join-Path $env:TEMP 'mediary_mem_holder.ps1'
+  $doneFile = Join-Path $env:TEMP 'mediary_mem_holder.done'
+  Remove-Item -LiteralPath $doneFile -Force -ErrorAction SilentlyContinue
+  # 灌满（或灌到分配不上为止）之后写一个「到位」标记，再长睡保持水位。
+  #
+  # 为什么要等这个标记：以前只等到 70% 就开量，压力进程还在后台往里灌。机器空
+  # 的时候灌 6GB 只要 5.7 秒，看不出来；门禁里前面跑完 S0–S13 再来灌，可用内存
+  # 不够，灌了 18 秒还没装满，整个测量窗口都在「系统疯狂换页」的状态里——那一段
+  # ffprobe 探一个视频头都要 1.74 秒，UI 线程被抽走 1.5 秒。这时量到的是灌内存，
+  # 不是界面滚动。现在先等灌完、再让系统把灌的抖动排掉，然后才开窗口。
+  #
+  # 分配失败不往外抛：压力进程一崩，整块内存一次性还给系统，后面就变成无压滚动，
+  # 比少压一点更失真。它把实际水位写进标记文件，由 runner 记账。
   $body = @'
-param([int]$GB)
+param([int]$GB, [string]$DoneFile)
 $chunks = New-Object System.Collections.ArrayList
 $made = 0
-while ($made -lt $GB) {
-  $a = [byte[]]::new(536870912)
-  for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }
-  [void]$chunks.Add($a)
-  $made += 0.5
+try {
+  while ($made -lt $GB) {
+    $a = [byte[]]::new(536870912)
+    for ($i = 0; $i -lt $a.Length; $i += 4096) { $a[$i] = 1 }
+    [void]$chunks.Add($a)
+    $made += 0.5
+  }
+} catch {
+  # allocation failed: keep the current level (do not die, dying frees it all)
 }
+[System.IO.File]::WriteAllText($DoneFile, "$made")
 Start-Sleep -Seconds 900
 '@
   $utf8 = New-Object System.Text.UTF8Encoding($false)
   [System.IO.File]::WriteAllText($holderScript, $body, $utf8)
-  $p = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderScript, $GB) `
+  $p = Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $holderScript, $GB, $doneFile) `
     -WindowStyle Hidden -PassThru
-  $deadline = (Get-Date).AddSeconds(75)
+  $deadline = (Get-Date).AddSeconds(90)
   while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 700
+    if (Test-Path -LiteralPath $doneFile) { break }
     $proc = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
     if (-not $proc) { break }
-    if (($proc.WorkingSet64 / 1GB) -ge ($GB * 0.7)) { break }
+    Start-Sleep -Milliseconds 400
   }
   return $p
 }
@@ -1881,13 +1898,25 @@ function Invoke-S14MemPressure {
   $wsGB = 0
   $pushed = 0
   try {
+    $fillSw = [Diagnostics.Stopwatch]::StartNew()
     $holder = Start-MemPressure ([int]$cfg.MemPressureGB)
+    $fillSw.Stop()
+    $madeGB = 0.0
+    $doneFile = Join-Path $env:TEMP 'mediary_mem_holder.done'
+    if (Test-Path -LiteralPath $doneFile) {
+      $madeGB = [double]([string](Get-Content -LiteralPath $doneFile -Raw)).Trim()
+    }
     if ($holder) {
       $hp = Get-Process -Id $holder.Id -ErrorAction SilentlyContinue
       if ($hp) { $wsGB = [math]::Round($hp.WorkingSet64 / 1GB, 2) }
     }
     Set-Extra $name 'pressureTargetGB' ([int]$cfg.MemPressureGB)
     Set-Extra $name 'pressureWSGB' $wsGB
+    Set-Extra $name 'pressureFillSec' ([math]::Round($fillSw.Elapsed.TotalSeconds, 1))
+    if ($madeGB -gt 0) { Set-Extra $name 'pressureMadeGB' $madeGB }
+    # 灌内存本身会让整机换页抖动一阵，等它排掉再开窗口：这段抖动属于「压力建立」，
+    # 不属于「压力下滚动」，混进来量到的就是系统在换页，不是界面在卡。
+    Start-Sleep -Milliseconds 1500
 
     Mark-Segment 'S14-pre'
     for ($r = 0; $r -lt [int]$cfg.ScrubRounds; $r++) {
@@ -2658,11 +2687,15 @@ function Invoke-Evaluate([object]$Data) {
       }
       'S14-内存压力下滚动' {
         $ws = 0; $targetGB = 0; $applied = $false; $scrubs = 0
+        $fillSec = 0.0; $madeGB = 0.0
         if ($null -ne $s.extra.PSObject.Properties['pressureWSGB']) { $ws = [double]$s.extra.pressureWSGB }
         if ($null -ne $s.extra.PSObject.Properties['pressureTargetGB']) { $targetGB = [int]$s.extra.pressureTargetGB }
         if ($null -ne $s.extra.PSObject.Properties['pressureApplied']) { $applied = [bool]$s.extra.pressureApplied }
         if ($null -ne $s.extra.PSObject.Properties['scrubRounds']) { $scrubs = [int]$s.extra.scrubRounds }
-        $xbits += ("压力进程 {0}GB（目标 {1}GB），拖拽 {2} 轮" -f $ws, $targetGB, $scrubs)
+        if ($null -ne $s.extra.PSObject.Properties['pressureFillSec']) { $fillSec = [double]$s.extra.pressureFillSec }
+        if ($null -ne $s.extra.PSObject.Properties['pressureMadeGB']) { $madeGB = [double]$s.extra.pressureMadeGB }
+        $xbits += ("压力进程 {0}GB（目标 {1}GB，灌满 {2}s{3}），拖拽 {4} 轮" -f `
+            $ws, $targetGB, $fillSec, $(if ($madeGB -gt 0) { "，分配到位 $madeGB GB" } else { '' }), $scrubs)
         if (-not $applied) { $xbad += ("内存压力没建立（{0}GB < 目标 {1}GB 的 60%）" -f $ws, $targetGB) }
         if ($scrubs -lt 1) { $xbad += '压力下没有拖拽采样' }
       }
