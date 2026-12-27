@@ -24,8 +24,25 @@ import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 
 /// 探针认识的音频扩展名。和扫描器的 `_mediaExts` 对齐，避免「能扫到但不理解」。
 const Set<String> kAudioExts = {
-  'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif', 'ape',
+  'mp3',
+  'm4a',
+  'aac',
+  'flac',
+  'wav',
+  'ogg',
+  'oga',
+  'opus',
+  'wma',
+  'aiff',
+  'aif',
+  'ape',
 };
+
+/// 带音轨视频的容器扩展名（2026-12-27）：听觉中心收带音频的视频，
+/// 解析不出音频的不进。探针必须认这些扩展名——此前只在调用处放行、
+/// probeAudio 内部仍按 kAudioExts 拦截，视频恒返回 null，听觉永远为空；
+/// 且 kVideoAudioExts 当时根本没定义，服务编不过。
+const Set<String> kVideoAudioExts = {'mp4', 'mov', 'm4v', 'webm', 'mkv'};
 
 /// 超过这个大小不解析标签：库里有整轨 FLAC，`readMetadata` 会把文件读进内存。
 const int kAudioMaxBytes = 160 * 1024 * 1024;
@@ -42,6 +59,7 @@ class AudioMeta {
     this.year,
     this.loudness,
     this.wave,
+    this.hasTrack = false,
   });
 
   /// 只有容器信息、没有标签时的最小结果。
@@ -54,7 +72,8 @@ class AudioMeta {
         album = null,
         year = null,
         loudness = null,
-        wave = null;
+        wave = null,
+        hasTrack = false;
 
   final int? durationMs;
   final int? sampleRate;
@@ -71,6 +90,10 @@ class AudioMeta {
   /// 32 段峰值包络，每段一个十六进制字符（0–f）。目前只有 WAV 有。
   final String? wave;
 
+  /// 容器里确有音轨（视频用）。时长是容器时长、无音轨也有，不能当证据；
+  /// 采样率读不到时靠这个标记判定，见 hasAudibleAudio。
+  final bool hasTrack;
+
   bool get hasWave => wave != null;
 
   Map<String, Object?> toJson() => {
@@ -84,6 +107,7 @@ class AudioMeta {
         if (year != null) 'yr': year,
         if (loudness != null) 'lo': loudness,
         if (wave != null) 'wv': wave,
+        if (hasTrack) 'at': 1,
       };
 
   static AudioMeta fromJson(Map<String, Object?> m) => AudioMeta(
@@ -97,12 +121,15 @@ class AudioMeta {
         year: (m['yr'] as num?)?.toInt(),
         loudness: (m['lo'] as num?)?.toInt(),
         wave: m['wv'] as String?,
+        hasTrack: m['at'] == 1,
       );
 }
 
 /// 探测一个音频文件。失败一律返回 null——扫描不该因为一个坏文件停下。
 Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (kVideoAudioExts.contains(ext))
+    return _probeVideoAudio(path, ext, size: size);
   if (!kAudioExts.contains(ext)) return null;
   if (size != null && size > kAudioMaxBytes) return null;
 
@@ -113,7 +140,9 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
       durationMs: m.duration?.inMilliseconds,
       sampleRate: m.sampleRate,
       // 包里给的是 bps（PCM 直接报 705600），索引里统一存 kbps。
-      bitrateKbps: m.bitrate == null ? null : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
+      bitrateKbps: m.bitrate == null
+          ? null
+          : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
       title: _clean(m.title),
       artist: _clean(m.artist),
       album: _clean(m.album),
@@ -175,6 +204,114 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   return meta;
 }
 
+/// 视频音轨探测（2026-12-27 实测）：audio_metadata_reader 对 mp4/mkv/webm
+/// 能解析，sampleRate 有值即有音轨（无音轨 mp4 时长仍有、sampleRate 为空，
+/// 所以时长不能当音轨证据）。小文件走它；超过上限的大文件不能整读进内存，
+/// 改扫容器头：MP4 家族找 moov 里的 soun/mp4a，MKV/WebM 找音频 CodecID。
+Future<AudioMeta?> _probeVideoAudio(String path, String ext,
+    {int? size}) async {
+  final bytes = size ?? await File(path).length().catchError((_) => 0);
+  if (bytes <= kAudioMaxBytes) {
+    try {
+      final m = readMetadata(File(path), getImage: false);
+      if (m.sampleRate == null) return null; // 解析不出音频：不进听觉
+      return AudioMeta(
+        durationMs: m.duration?.inMilliseconds,
+        sampleRate: m.sampleRate,
+        bitrateKbps: m.bitrate == null
+            ? null
+            : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
+        hasTrack: true,
+      );
+    } catch (_) {
+      // 落到容器头扫描
+    }
+  }
+  try {
+    return await _scanVideoHeader(path, ext);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<AudioMeta?> _scanVideoHeader(String path, String ext) async {
+  final raf = await File(path).open();
+  try {
+    final len = await raf.length();
+    if (ext == 'mkv' || ext == 'webm') {
+      // Tracks 元素在文件头附近；音频 CodecID 是 ASCII，扫前 16MB 足够。
+      final n = math.min(len, 16 * 1024 * 1024);
+      await raf.setPosition(0);
+      final head = await raf.read(n);
+      const codecs = [
+        'A_AAC',
+        'A_OPUS',
+        'A_VORBIS',
+        'A_MPEG/L3',
+        'A_AC3',
+        'A_EAC3',
+        'A_FLAC',
+        'A_PCM',
+        'A_DTS',
+        'A_TRUEHD'
+      ];
+      final text = String.fromCharCodes(head);
+      for (final c in codecs) {
+        if (text.contains(c)) return const AudioMeta(hasTrack: true);
+      }
+      return null;
+    }
+    // MP4/MOV/M4V：逐顶层 box 找 moov（可能在文件尾），只读 moov 本身。
+    var pos = 0;
+    while (pos + 8 <= len) {
+      await raf.setPosition(pos);
+      final hdr = await raf.read(16);
+      if (hdr.length < 8) break;
+      var boxSize = ByteData.sublistView(hdr).getUint32(0);
+      final type = String.fromCharCodes(hdr.sublist(4, 8));
+      var headerLen = 8;
+      if (boxSize == 1 && hdr.length >= 16) {
+        boxSize = ByteData.sublistView(hdr).getUint64(8);
+        headerLen = 16;
+      } else if (boxSize == 0) {
+        boxSize = len - pos;
+      }
+      if (boxSize < headerLen) break;
+      if (type == 'moov') {
+        final n = math.min(boxSize, 64 * 1024 * 1024);
+        await raf.setPosition(pos);
+        final moov = await raf.read(n);
+        final text = String.fromCharCodes(moov);
+        if (!text.contains('soun') && !text.contains('mp4a')) return null;
+        int? sampleRate;
+        final i = text.indexOf('mp4a');
+        if (i >= 0 && i + 36 <= moov.length) {
+          // mp4a sample entry：采样率在 mp4a 标识后 28 字节处（实测）（16.16 定点）。
+          final rate = ByteData.sublistView(moov).getUint32(i + 28) >> 16;
+          if (rate >= 8000 && rate <= 192000) sampleRate = rate;
+        }
+        int? durationMs;
+        final j = text.indexOf('mvhd');
+        if (j >= 0 && j + 32 <= moov.length) {
+          final bd = ByteData.sublistView(moov);
+          final version = moov[j + 4];
+          final timescale =
+              version == 1 ? bd.getUint32(j + 24) : bd.getUint32(j + 16);
+          final duration =
+              version == 1 ? bd.getUint64(j + 28) : bd.getUint32(j + 20);
+          if (timescale > 0) durationMs = (duration * 1000 / timescale).round();
+        }
+        return AudioMeta(
+            durationMs: durationMs, sampleRate: sampleRate, hasTrack: true);
+      }
+      pos += boxSize;
+    }
+    return null;
+  } finally {
+    await raf.close();
+  }
+}
+
 /// 一首歌的内嵌封面。
 ///
 /// 单独一个类型、而不是塞进 [AudioMeta]：封面是几十 KB 到几 MB 的二进制，
@@ -206,7 +343,9 @@ AudioCover? probeCoverSync(String path, {int? size}) {
     }
     front ??= m.pictures.first;
     if (front.bytes.isEmpty) return null;
-    final mime = front.mimetype.trim().isEmpty ? 'image/jpeg' : front.mimetype.trim().toLowerCase();
+    final mime = front.mimetype.trim().isEmpty
+        ? 'image/jpeg'
+        : front.mimetype.trim().toLowerCase();
     return AudioCover(front.bytes, mime);
   } catch (_) {
     return null;
@@ -218,11 +357,18 @@ String? _clean(String? s) {
   final t = s.trim();
   if (t.isEmpty) return null;
   // 标签里的换行会把索引 JSON 撑成多行日志，也会污染搜索高亮。
-  return t.replaceAll(RegExp(r'\s+'), ' ').substring(0, math.min(120, t.replaceAll(RegExp(r'\s+'), ' ').length));
+  return t
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .substring(0, math.min(120, t.replaceAll(RegExp(r'\s+'), ' ').length));
 }
 
 class _WavInfo {
-  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave});
+  const _WavInfo(
+      {this.durationMs,
+      this.sampleRate,
+      this.channels,
+      this.loudness,
+      this.wave});
   final int? durationMs;
   final int? sampleRate;
   final int? channels;
@@ -268,7 +414,11 @@ Future<_WavInfo?> _probeWavPcm(String path) async {
       }
       at += 8 + size + (size.isOdd ? 1 : 0);
     }
-    if (fmtTag == null || channels == null || sampleRate == null || dataOffset == null || dataLength == null) {
+    if (fmtTag == null ||
+        channels == null ||
+        sampleRate == null ||
+        dataOffset == null ||
+        dataLength == null) {
       return null;
     }
     // 提成不可空的局部量：Dart 的流程分析不认 `== null` 之后的跨语句提升，
@@ -280,9 +430,12 @@ Future<_WavInfo?> _probeWavPcm(String path) async {
     final dataLen = dataLength;
     final bitDepth = bits ?? 0;
     // 只认 PCM（1）与 IEEE float（3）；其他（ADPCM 等）跳过响度计算。
-    final pcmOk = (fmt == 1 || fmt == 3) && (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32);
+    final pcmOk = (fmt == 1 || fmt == 3) &&
+        (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32);
     final bytesPerSample = bitDepth ~/ 8;
-    final frameBytes = (blockAlign != null && blockAlign > 0) ? blockAlign : bytesPerSample * ch;
+    final frameBytes = (blockAlign != null && blockAlign > 0)
+        ? blockAlign
+        : bytesPerSample * ch;
     final frames = frameBytes > 0 ? dataLen ~/ frameBytes : 0;
     final durationMs = sr > 0 ? (frames * 1000 / sr).round() : null;
     if (!pcmOk || frames == 0) {

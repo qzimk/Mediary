@@ -25,6 +25,7 @@ import 'package:mediary_service/image_probe.dart';
 import 'package:mediary_service/query.dart';
 
 const String kTag = 'mediary-local-scan';
+
 /// v3：条目多了 `t`（EXIF 拍摄时间）与 `c`（相机）。
 /// v4：条目多了 `W/H`（解码后的真实尺寸）、`x`（64 位 dHash，十六进制串）、
 ///     `g`（平均色）、`lu`（明度）。版本一升旧缓存自动作废，客户端不需要迁移逻辑。
@@ -36,7 +37,12 @@ const String kTag = 'mediary-local-scan';
 const int kIndexVersion = 9;
 const int kDefaultPort = 8790;
 const int kPortSpan = 10;
-const int kMaxEntries = 200000;
+
+/// 索引条目上限。原先 20 万，实测本机索引已到 203068 条——上限先于
+/// 盘扫完就把后面的目录截断了。抬到 100 万：缓存文件与内存随条数线性涨
+/// （20 万时缓存约 6 MB），真正的约束是界面侧的视图计算与门禁的内存口径，
+/// 不是这个数本身；再往上抬之前先看门禁读数。
+const int kMaxEntries = 1000000;
 
 /* ------------------------------------------------------------------ */
 /* 配置                                                                */
@@ -46,12 +52,16 @@ class ServiceConfig {
   ServiceConfig({
     required this.roots,
     required this.extraExcludes,
+    required this.autoExcludes,
     required this.includeBinary,
     required this.includeArchive,
   });
 
   final List<String> roots;
   final Set<String> extraExcludes;
+
+  /// 自动排除的目录全路径（小写）：单目录文件数超 5 万时加入，可在设置取消。
+  final Set<String> autoExcludes;
   final bool includeBinary;
   final bool includeArchive;
 
@@ -62,8 +72,17 @@ class ServiceConfig {
         final map = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
         final roots = (map['roots'] as List?)?.cast<String>();
         return ServiceConfig(
-          roots: (roots == null || roots.isEmpty) ? defaultRoots() : roots.map(_normalizeRoot).toList(),
-          extraExcludes: ((map['exclude'] as List?) ?? const []).cast<String>().map((e) => e.toLowerCase()).toSet(),
+          roots: (roots == null || roots.isEmpty)
+              ? defaultRoots()
+              : roots.map(_normalizeRoot).toList(),
+          extraExcludes: ((map['exclude'] as List?) ?? const [])
+              .cast<String>()
+              .map((e) => e.toLowerCase())
+              .toSet(),
+          autoExcludes: ((map['autoExclude'] as List?) ?? const [])
+              .cast<String>()
+              .map((e) => e.replaceAll('\\', '/').toLowerCase())
+              .toSet(),
           includeBinary: map['includeBinary'] == true,
           includeArchive: map['includeArchive'] != false,
         );
@@ -74,6 +93,7 @@ class ServiceConfig {
     return ServiceConfig(
       roots: defaultRoots(),
       extraExcludes: const {},
+      autoExcludes: <String>{},
       includeBinary: false,
       includeArchive: true,
     );
@@ -88,7 +108,8 @@ class ServiceConfig {
         if (letter == 'A' || letter == 'B') continue; // 软驱盘符，几乎不会是数据盘
         if (_safeIsDir('$letter:/')) out.add('$letter:/');
       }
-      if (out.isEmpty) out.add('${Directory.current.path.replaceAll('\\', '/')}/');
+      if (out.isEmpty)
+        out.add('${Directory.current.path.replaceAll('\\', '/')}/');
       return out;
     }
     if (Platform.isMacOS) {
@@ -130,6 +151,20 @@ class ServiceConfig {
     final dir = File(Platform.script.toFilePath()).parent.parent.path;
     return '$dir${Platform.pathSeparator}config.json';
   }
+
+  /// 持久化自动排除名单，保留配置里其它字段。
+  void saveAutoExcludes() {
+    try {
+      final file = File(_configPath());
+      var map = <String, dynamic>{};
+      if (file.existsSync()) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map) map = decoded.cast<String, dynamic>();
+      }
+      map['autoExclude'] = autoExcludes.toList()..sort();
+      file.writeAsStringSync(jsonEncode(map));
+    } catch (_) {}
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -165,10 +200,11 @@ DateTime? _dupCacheFor;
 Set<String>? _dupPathCache;
 DateTime? _dupPathCacheFor;
 
-Set<String> _dupPathSet(IndexStore store) {
+Future<Set<String>> _dupPathSet(IndexStore store) async {
   final gen = store.generatedAt;
   if (_dupPathCache != null && _dupPathCacheFor == gen) return _dupPathCache!;
-  final payload = duplicatePayload(store);
+  // dup 检索词也不能在服务主线程同步算 O(n²)：走 isolate 异步版。
+  final payload = await duplicatePayloadAsync(store);
   final set = <String>{};
   for (final g in (payload['groups'] as List).cast<Map<String, Object?>>()) {
     for (final f in (g['files'] as List).cast<Map<String, Object?>>()) {
@@ -190,12 +226,47 @@ Set<String> _dupPathSet(IndexStore store) {
 ///
 /// 复杂度是 O(n²)，但 n 只是「解得出图的那部分」（本机约 5000 张），
 /// 且结果按索引版本缓存，只在扫描结束后算一次。真到十万张再换分桶。
-Map<String, Object?> duplicatePayload(IndexStore store) {
-  final gen = store.generatedAt;
-  if (_dupCache != null && _dupCacheFor == gen) return _dupCache!;
+/// O(n²) 聚类进 isolate 跑，不堵服务主线程（堵了所有请求都卡）。
+Future<Map<String, Object?>>? _dupInFlight;
+DateTime? _dupInFlightFor;
 
+Future<Map<String, Object?>> duplicatePayloadAsync(IndexStore store) {
+  final gen = store.generatedAt;
+  if (_dupCache != null && _dupCacheFor == gen) return Future.value(_dupCache!);
+  // stale-while-revalidate：generatedAt 每次 put/remove 都变，缓存几乎
+  // 永远失效；有旧结果先回旧的，后台重算，不让请求等 O(n²)。
+  if (_dupCache != null) {
+    if (_dupInFlight == null) {
+      final entries0 = store.entries.values.toList();
+      _dupInFlight =
+          Isolate.run(() => _duplicateCompute(entries0, gen)).then((payload) {
+        _dupCache = payload;
+        _dupCacheFor = gen;
+        _dupInFlight = null;
+        return payload;
+      });
+      _dupInFlightFor = gen;
+    }
+    return Future.value(_dupCache!);
+  }
+  // 在飞去重：并发请求共用同一次 isolate 计算，不重复算。
+  if (_dupInFlight != null && _dupInFlightFor == gen) return _dupInFlight!;
+  final entries = store.entries.values.toList();
+  final future =
+      Isolate.run(() => _duplicateCompute(entries, gen)).then((payload) {
+    _dupCache = payload;
+    _dupCacheFor = gen;
+    if (_dupInFlightFor == gen) _dupInFlight = null;
+    return payload;
+  });
+  _dupInFlight = future;
+  _dupInFlightFor = gen;
+  return future;
+}
+
+Map<String, Object?> _duplicateCompute(List<Entry> all, DateTime? gen) {
   final items = <Entry>[];
-  for (final e in store.entries.values) {
+  for (final e in all) {
     if (e.dhash != null && e.width != null && e.height != null) items.add(e);
   }
   final parent = List<int>.generate(items.length, (i) => i);
@@ -265,8 +336,6 @@ Map<String, Object?> duplicatePayload(IndexStore store) {
         }
     ],
   };
-  _dupCache = payload;
-  _dupCacheFor = gen;
   return payload;
 }
 /* ------------------------------------------------------------------ */
@@ -289,6 +358,7 @@ class Entry implements QueryEntry {
     this.rgb,
     this.luma,
     this.audio,
+    this.audioProbed = false,
   });
 
   final String path; // 绝对路径，统一使用正斜杠
@@ -326,6 +396,9 @@ class Entry implements QueryEntry {
   /// 一次性挂上来，省得给每个字段都开一个参数位。
   final AudioMeta? audio;
 
+  /// 视频音轨探过没有（探过仍无音频也要记，防每次扫描反复探）。
+  final bool audioProbed;
+
   // ---- QueryEntry 的音频部分：全部从 [audio] 转出去 ----
   @override
   int? get durationMs => audio?.durationMs;
@@ -357,6 +430,7 @@ class Entry implements QueryEntry {
         rgb: m?.rgb24 ?? rgb,
         luma: m?.luma100 ?? luma,
         audio: audio,
+        audioProbed: audioProbed,
       );
 
   /// 音频元数据补挂，返回新条目（与 [withPixel] 同理：先记账、后补算）。
@@ -377,6 +451,7 @@ class Entry implements QueryEntry {
           rgb: rgb,
           luma: luma,
           audio: m,
+          audioProbed: audioProbed,
         );
 
   Map<String, Object?> toJson() => {
@@ -394,6 +469,7 @@ class Entry implements QueryEntry {
         if (rgb != null) 'g': rgb,
         if (luma != null) 'lu': luma,
         if (audio != null) 'au': audio!.toJson(),
+        if (audioProbed) 'ap': 1,
       };
 
   static Entry? fromJson(Map<String, dynamic> m) {
@@ -413,7 +489,10 @@ class Entry implements QueryEntry {
       dhash2: m['x2'] as String?,
       rgb: (m['g'] as num?)?.toInt(),
       luma: (m['lu'] as num?)?.toInt(),
-      audio: (m['au'] is Map) ? AudioMeta.fromJson((m['au'] as Map).cast<String, Object?>()) : null,
+      audio: (m['au'] is Map)
+          ? AudioMeta.fromJson((m['au'] as Map).cast<String, Object?>())
+          : null,
+      audioProbed: m['ap'] == 1,
     );
   }
 }
@@ -476,7 +555,10 @@ Future<ExifInfo?> readExif(String path) async {
         }
       }
     }
-    final cameraText = [make, model].where((s) => s != null && s.trim().isNotEmpty).join(' ').trim();
+    final cameraText = [make, model]
+        .where((s) => s != null && s.trim().isNotEmpty)
+        .join(' ')
+        .trim();
     if (dateTimeMs == null && cameraText.isEmpty) return null;
     return ExifInfo(dateTimeMs, cameraText.isEmpty ? null : cameraText);
   } catch (_) {
@@ -508,7 +590,9 @@ int _findTiffStart(List<int> b) {
     return -1;
   }
   if (_isPng(b)) return _pngExifStart(b);
-  if (b.length > 8 && ((b[0] == 0x49 && b[1] == 0x49) || (b[0] == 0x4D && b[1] == 0x4D))) return 0;
+  if (b.length > 8 &&
+      ((b[0] == 0x49 && b[1] == 0x49) || (b[0] == 0x4D && b[1] == 0x4D)))
+    return 0;
   return -1;
 }
 
@@ -538,7 +622,10 @@ int _pngExifStart(List<int> b) {
         b[i + 6] == 0x49 && // I
         b[i + 7] == 0x66; // f
     if (isExif) return len >= 8 ? i + 8 : -1;
-    if (b[i + 4] == 0x49 && b[i + 5] == 0x44 && b[i + 6] == 0x41 && b[i + 7] == 0x54) {
+    if (b[i + 4] == 0x49 &&
+        b[i + 5] == 0x44 &&
+        b[i + 6] == 0x41 &&
+        b[i + 7] == 0x54) {
       return -1; // IDAT 之后不会再有 eXIf
     }
     i += 8 + len + 4; // 数据 + CRC
@@ -629,7 +716,12 @@ int? _parseExifDate(String? s) {
   final h = int.tryParse(s.substring(11, 13));
   final mi = int.tryParse(s.substring(14, 16));
   final se = int.tryParse(s.substring(17, 19));
-  if (y == null || mo == null || d == null || h == null || mi == null || se == null) return null;
+  if (y == null ||
+      mo == null ||
+      d == null ||
+      h == null ||
+      mi == null ||
+      se == null) return null;
   if (y < 1900 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   return DateTime(y, mo, d, h, mi, se).millisecondsSinceEpoch;
 }
@@ -781,8 +873,7 @@ class IndexStore {
         'roots': roots,
         'stats': {'total': total},
         'drives': {
-          for (final e in driveScanAt.entries)
-            e.key: e.value.toIso8601String(),
+          for (final e in driveScanAt.entries) e.key: e.value.toIso8601String(),
         },
         'files': entries.values.map((e) => e.toJson()).toList(growable: false),
       };
@@ -887,11 +978,24 @@ String volumeLabelOf(String letter) {
     final kernel = _kernel32 ??= DynamicLibrary.open('kernel32.dll');
     final crt = _msvcrt ??= DynamicLibrary.open('msvcrt.dll');
     final getInfo = kernel.lookupFunction<
-        Int32 Function(Pointer<Uint16>, Pointer<Uint16>, Uint32, Pointer<Uint32>,
-            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, Uint32),
-        int Function(Pointer<Uint16>, Pointer<Uint16>, int, Pointer<Uint32>,
-            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, int)>(
-        'GetVolumeInformationW');
+        Int32 Function(
+            Pointer<Uint16>,
+            Pointer<Uint16>,
+            Uint32,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint16>,
+            Uint32),
+        int Function(
+            Pointer<Uint16>,
+            Pointer<Uint16>,
+            int,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint16>,
+            int)>('GetVolumeInformationW');
     final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
         Pointer<Uint8> Function(int)>('malloc');
     final free = crt.lookupFunction<Void Function(Pointer<Uint8>),
@@ -905,8 +1009,8 @@ String volumeLabelOf(String letter) {
     const labelChars = 256;
     final label = malloc(labelChars * 2).cast<Uint16>();
     final fsName = malloc(64 * 2).cast<Uint16>();
-    final ok = getInfo(root, label, labelChars, nullptr, nullptr, nullptr,
-        fsName, 64);
+    final ok =
+        getInfo(root, label, labelChars, nullptr, nullptr, nullptr, fsName, 64);
     var out = '';
     if (ok != 0) {
       final buf = StringBuffer();
@@ -938,7 +1042,8 @@ final Set<String> kStaleDrives = <String>{};
 /// 源码、配置、结构化/表格数据、归档、字体、程序文件一律不收。
 const Set<String> _mediaExts = {
   // images
-  'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'ico', 'svg',
+  'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif',
+  'heic', 'ico', 'svg',
   // video
   'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv',
   // audio
@@ -954,7 +1059,8 @@ const Set<String> _mediaExts = {
   // 工程源文件（v3.10 起收纳）。只收「打开的工程」，不收编译/导入中间产物
   // —— `.asset` `.meta` `.pak` `.manifest` `.dat` `.pdb` 这些仍一律不收。
   // 3D：建模 / 场景 / 雕刻 / CAD 实体
-  'skp', 'blend', 'blend1', 'max', 'c4d', 'ma', 'mb', '3dm', '3ds', 'dae', 'ply',
+  'skp', 'blend', 'blend1', 'max', 'c4d', 'ma', 'mb', '3dm', '3ds', 'dae',
+  'ply',
   'lwo', 'lws', 'x3d', 'wrl', 'usd', 'usda', 'usdc', 'usdz', 'abc', 'vrm',
   'ztl', 'zpr', 'hip', 'hipnc', 'f3d', 'sldprt', 'sldasm', 'prt', 'stp', 'step',
   'iges', 'igs',
@@ -971,7 +1077,17 @@ const Set<String> _mediaExts = {
 };
 
 const Set<String> _archiveExts = {'zip', 'rar', '7z', 'tar', 'gz'};
-const Set<String> _binaryExts = {'exe', 'dll', 'so', 'bin', 'dmg', 'iso', 'msi', 'sys', 'pak'};
+const Set<String> _binaryExts = {
+  'exe',
+  'dll',
+  'so',
+  'bin',
+  'dmg',
+  'iso',
+  'msi',
+  'sys',
+  'pak'
+};
 
 /// 值得读 EXIF 的格式。HEIC 的 EXIF 在 ISO-BMFF 的 box 里，不走 APP1，
 /// 需要另一套解析；先不给它开，等真有 HEIC 图库再补。
@@ -997,8 +1113,10 @@ const Set<String> _skipFileNames = {
 
 const Set<String> _skipDirNames = {
   // 系统
-  'windows', 'program files', 'program files (x86)', 'programdata', 'windowsapps',
-  r'$recycle.bin', 'system volume information', 'recovery', r'$windows.~bt', r'$windows.~ws',
+  'windows', 'program files', 'program files (x86)', 'programdata',
+  'windowsapps',
+  r'$recycle.bin', 'system volume information', 'recovery', r'$windows.~bt',
+  r'$windows.~ws',
   'perflogs', 'config.msi', 'msocache',
   // 用户缓存 / 应用数据
   'appdata', 'application data', 'local settings',
@@ -1008,7 +1126,8 @@ const Set<String> _skipDirNames = {
   'target', 'build', 'dist', 'obj', '.next', '.nuxt', '.terraform',
   '.venv', 'venv', '.idea', '.vscode',
   // macOS
-  'library', 'deriveddata', '.trash', '.trashes', '.spotlight-v100', '.fseventsd',
+  'library', 'deriveddata', '.trash', '.trashes', '.spotlight-v100',
+  '.fseventsd',
   // 其它
   'temp', 'tmp',
 };
@@ -1027,7 +1146,8 @@ const Set<String> _skipDirNames = {
 class _ProbePool {
   static int defaultWorkers() => (Platform.numberOfProcessors ~/ 2).clamp(2, 6);
 
-  _ProbePool({int? workers}) : workers = (workers ?? defaultWorkers()).clamp(1, 32);
+  _ProbePool({int? workers})
+      : workers = (workers ?? defaultWorkers()).clamp(1, 32);
 
   final int workers;
 
@@ -1158,7 +1278,8 @@ class Scanner {
       exif = await readExif(norm);
     }
     AudioMeta? audio;
-    if (kAudioExts.contains(ext) && size > 512) {
+    if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) &&
+        size > 512) {
       audio = await probeAudio(norm, size: size);
     }
     final base = reusePixel ? store.entries[norm] : null;
@@ -1239,7 +1360,8 @@ class Scanner {
       ..paused = paused
       ..startedAt = started
       ..doneDrives.clear();
-    _log('scan start · roots=${roots.join(', ')} · kind=$_kind · workers=${_pool.workers}');
+    _log(
+        'scan start · roots=${roots.join(', ')} · kind=$_kind · workers=${_pool.workers}');
 
     // 只重扫指定盘时，其它盘的条目必须原样留下——否则「索引 C 盘」会把
     // D 盘的内容一起抹掉，用户看到的就是「点了一下，别的盘空了」。
@@ -1288,7 +1410,8 @@ class Scanner {
       store.replaceAll(found);
       await _saveCache();
       final ms = DateTime.now().difference(started).inMilliseconds;
-      _log('scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s'
+      _log(
+          'scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s'
           '${_cancelRequested ? ' · cancelled' : ''}');
     } catch (e) {
       // 已经走完的目录是有价值的结果，不能因为最后一步抛异常就全丢：
@@ -1369,6 +1492,15 @@ class Scanner {
         continue;
       }
       store.state.dirs++;
+      final normDir = dirPath.replaceAll('\\', '/');
+      if (children.length > 50000 &&
+          normDir.split('/').where((s) => s.isNotEmpty).length > 1) {
+        if (config.autoExcludes.add(normDir.toLowerCase())) {
+          config.saveAutoExcludes();
+        }
+        store.state.skippedDirs++;
+        continue;
+      }
       for (final child in children) {
         final path = child.path.replaceAll('\\', '/');
         final name = path.split('/').last;
@@ -1384,7 +1516,9 @@ class Scanner {
         if (child is! File) continue;
         final lowerName = name.toLowerCase();
         if (_skipFileNames.contains(lowerName)) continue;
-        if (lowerName.startsWith(r'~$') || lowerName.endsWith('.tmp') || lowerName.endsWith('.crdownload')) continue;
+        if (lowerName.startsWith(r'~$') ||
+            lowerName.endsWith('.tmp') ||
+            lowerName.endsWith('.crdownload')) continue;
         final ext = _extOf(name);
         if (!_keepExt(ext)) continue;
         int size;
@@ -1402,7 +1536,16 @@ class Scanner {
         // 不读 EXIF、不解码、不算 dHash。以前是全盘重解一遍——18 万个文件要
         // 跑十几分钟，7 个核占满，机器上别的东西全跟着卡。现在只走目录 + stat。
         final prev = store.entries[path];
-        if (prev != null && prev.size == size && prev.modifiedMs == mtime) {
+        // 视频旧条目没有音轨元数据（探针扩展前索引的）：不复用，重新探一次，
+        // 否则听觉中心永远看不到带音轨视频。探过仍无音频的用 audioProbed 标记防反复探。
+        final needAudioReprobe = kVideoAudioExts.contains(ext) &&
+            prev != null &&
+            prev.audio == null &&
+            !prev.audioProbed;
+        if (prev != null &&
+            prev.size == size &&
+            prev.modifiedMs == mtime &&
+            !needAudioReprobe) {
           found[path] = prev;
           _reused++;
           store.state.files = found.length;
@@ -1417,18 +1560,22 @@ class Scanner {
         // 几百个量级，直接在记账阶段同步做掉，不像图片那样需要排进池子。
         // WAV 会顺带解 PCM 算响度与包络，也给同一份结果。
         AudioMeta? audio;
-        if (kAudioExts.contains(ext) && size > 512) {
+        if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) &&
+            size > 512) {
           audio = await probeAudio(path, size: size);
         }
         found[path] = Entry(
           path: path,
           name: name,
-          dir: path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '',
+          dir: path.contains('/')
+              ? path.substring(0, path.lastIndexOf('/'))
+              : '',
           size: size,
           modifiedMs: mtime,
           shotMs: exif?.shotMs,
           camera: exif?.camera,
           audio: audio,
+          audioProbed: kVideoAudioExts.contains(ext),
         );
         store.state.files = found.length;
         // 像素级元数据（尺寸 / dHash / 平均色 / 明度）单独排队：解码是整条
@@ -1515,7 +1662,8 @@ class Scanner {
         if (size <= 0) continue;
         live.add(path);
         final prev = store.entries[path];
-        if (prev != null && prev.size == size && prev.modifiedMs == mtime) continue;
+        if (prev != null && prev.size == size && prev.modifiedMs == mtime)
+          continue;
         final next = await reprobe(path, reusePixel: prev != null);
         if (next != null) {
           store.put(next);
@@ -1564,7 +1712,8 @@ class Scanner {
       for (var i = 1; i < segs.length - 1; i++) {
         final name = segs[i].toLowerCase();
         if (name.isEmpty) continue;
-        if (_skipDirNames.contains(name) || config.extraExcludes.contains(name)) {
+        if (_skipDirNames.contains(name) ||
+            config.extraExcludes.contains(name)) {
           gone.add(path);
           break;
         }
@@ -1613,6 +1762,9 @@ class Scanner {
   /// 变更、并把两个盘的事件量顶到一万五——服务吃满一个核，界面的请求排队。
   bool _skipPath(String norm) {
     final lower = norm.toLowerCase();
+    for (final p in config.autoExcludes) {
+      if (lower == p || lower.startsWith('$p/')) return true;
+    }
     if (lower.startsWith('c:/') || lower.startsWith('e:/')) {
       for (final p in _selfPathPrefixes) {
         if (lower.startsWith(p)) return true;
@@ -1634,6 +1786,10 @@ class Scanner {
     final lower = name.toLowerCase();
     if (_skipDirNames.contains(lower)) return true;
     if (config.extraExcludes.contains(lower)) return true;
+    if (config.autoExcludes
+        .contains(path.replaceAll('\\', '/').toLowerCase())) {
+      return true;
+    }
     // OneDrive / Dropbox 之类的云占位目录照常扫描，但跳过回收站式的隐藏目录
     if (lower == r'$recycle.bin') return true;
     return false;
@@ -1696,7 +1852,8 @@ class Scanner {
       final file = File(cachePath);
       if (!file.existsSync()) return false;
       final bytes = await file.readAsBytes();
-      final map = jsonDecode(utf8.decode(gzip.decode(bytes))) as Map<String, dynamic>;
+      final map =
+          jsonDecode(utf8.decode(gzip.decode(bytes))) as Map<String, dynamic>;
       if (map['tag'] != kTag) return false;
       store.loadFrom(map);
       _log('cache loaded · ${store.total} files · ${map['generatedAt']}');
@@ -1763,7 +1920,8 @@ void _watchIsolateEntry(Map<String, Object?> args) {
     const filter = 0x1 | 0x2 | 0x8 | 0x10; // 文件名/目录名/大小/修改时间
     while (true) {
       got.value = 0;
-      final ok = readChanges(handle, buf, bufLen, 1, filter, got, nullptr, nullptr);
+      final ok =
+          readChanges(handle, buf, bufLen, 1, filter, got, nullptr, nullptr);
       if (ok == 0) {
         // 目录句柄失效（盘拔了 / 权限被撤）：告诉上层，然后自杀。
         send.send({'drive': drive, 'fatal': true});
@@ -1783,7 +1941,9 @@ void _watchIsolateEntry(Map<String, Object?> args) {
         final next = _u32At(bytes, off);
         final nameLen = _u32At(bytes, off + 8);
         final units = <int>[];
-        for (var i = off + 12; i + 1 < off + 12 + nameLen && i + 1 < n; i += 2) {
+        for (var i = off + 12;
+            i + 1 < off + 12 + nameLen && i + 1 < n;
+            i += 2) {
           units.add(bytes[i] | (bytes[i + 1] << 8));
         }
         final name = String.fromCharCodes(units).replaceAll('\\', '/');
@@ -1874,15 +2034,21 @@ class DirWatcher {
     final errors = ReceivePort();
     final stats = kWatchStats.putIfAbsent(drive, () => WatchStats());
     try {
-      final iso = await Isolate.spawn(_watchIsolateEntry, {
-        'root': root,
-        'send': rp.sendPort,
-      }, debugName: 'watch-$drive', onError: errors.sendPort, errorsAreFatal: false);
+      final iso = await Isolate.spawn(
+          _watchIsolateEntry,
+          {
+            'root': root,
+            'send': rp.sendPort,
+          },
+          debugName: 'watch-$drive',
+          onError: errors.sendPort,
+          errorsAreFatal: false);
       _isolates[drive] = iso;
       errors.listen((msg) {
         stats
           ..fatal = true
-          ..error = '$msg'.length > 200 ? '${'$msg'.substring(0, 200)}…' : '$msg';
+          ..error =
+              '$msg'.length > 200 ? '${'$msg'.substring(0, 200)}…' : '$msg';
         _log('watch · $drive isolate error: $msg');
       });
       rp.listen((msg) {
@@ -1976,7 +2142,8 @@ const Map<String, String> _mimeByExt = {
 /// 下载变成「看得见、打不开」，Linux 上是普通 EACCES，沙盒化的发行包（Flatpak /
 /// Snap）又是另一层。这三种在 Dart 里都表现为 `Directory.list` 抛
 /// `FileSystemException`，所以拿「列一条」当探针最准，也最便宜。
-Future<Map<String, dynamic>> _probePath(String path, String label, String role) async {
+Future<Map<String, dynamic>> _probePath(
+    String path, String label, String role) async {
   final item = <String, dynamic>{'p': path, 'label': label, 'role': role};
   try {
     // 只取第一条就够判断了，绝不为「列个目录」把几万个入口读进来。
@@ -2034,7 +2201,8 @@ Future<Map<String, dynamic>> permsPayload(ServiceConfig config) async {
     }
   } else if (Platform.isLinux && home.isNotEmpty) {
     extras.add({'p': home, 'label': '主目录'});
-    if (ServiceConfig._safeIsDir('/run/media')) extras.add({'p': '/run/media', 'label': '可移动介质'});
+    if (ServiceConfig._safeIsDir('/run/media'))
+      extras.add({'p': '/run/media', 'label': '可移动介质'});
   }
 
   for (final e in extras) {
@@ -2077,7 +2245,9 @@ class ApiServer {
     for (var i = 0; i < kPortSpan; i++) {
       final candidate = kDefaultPort + i;
       try {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, candidate, shared: false);
+        final server = await HttpServer.bind(
+            InternetAddress.loopbackIPv4, candidate,
+            shared: false);
         _server = server;
         port = candidate;
         server.listen(_handle);
@@ -2087,7 +2257,8 @@ class ApiServer {
         lastError = e;
       }
     }
-    throw StateError('无法绑定本地端口 $kDefaultPort–${kDefaultPort + kPortSpan - 1}：$lastError');
+    throw StateError(
+        '无法绑定本地端口 $kDefaultPort–${kDefaultPort + kPortSpan - 1}：$lastError');
   }
 
   Future<void> close() async {
@@ -2160,8 +2331,8 @@ class ApiServer {
             } else {
               kStaleDrives.remove(d);
             }
-            unawaited(scanner.start(
-                drives: d.isEmpty ? null : [d], kind: 'manual'));
+            unawaited(
+                scanner.start(drives: d.isEmpty ? null : [d], kind: 'manual'));
           }
           await _json(res, {
             'accepted': true,
@@ -2194,7 +2365,25 @@ class ApiServer {
           await _json(res, {'accepted': true, 'scanning': scanner.running});
           return;
         case '/api/dups':
-          await _json(res, duplicatePayload(store));
+          await _json(res, await duplicatePayloadAsync(store));
+          return;
+        case '/api/excludes':
+          await _json(res, {
+            'autoExclude': scanner.config.autoExcludes.toList()..sort(),
+          });
+          return;
+        case '/api/excludes/remove':
+          if (req.method != 'POST') {
+            res.statusCode = HttpStatus.methodNotAllowed;
+            await res.close();
+            return;
+          }
+          final p = (req.uri.queryParameters['p'] ?? '')
+              .replaceAll('\\', '/')
+              .toLowerCase();
+          final removed = scanner.config.autoExcludes.remove(p);
+          if (removed) scanner.config.saveAutoExcludes();
+          await _json(res, {'ok': removed});
           return;
         case '/api/perms':
           await _json(res, await permsPayload(scanner.config));
@@ -2279,12 +2468,14 @@ class ApiServer {
     // 查询交给 IndexQuery：自由词走 contains，`w>2560` / `竖` / `暖` / `year:2019`
     // / `dup` 这些走索引里的像素与 EXIF 字段——这才是「能搜出来」的部分。
     final query = IndexQuery.parse(req.uri.queryParameters['q'] ?? '');
-    final dupPaths = query.tokens.any((t) => t == 'dup' || t == '重复' || t == '重复图片')
-        ? _dupPathSet(store)
-        : null;
+    final dupPaths =
+        query.tokens.any((t) => t == 'dup' || t == '重复' || t == '重复图片')
+            ? await _dupPathSet(store)
+            : null;
     final Iterable<Entry> rows = query.isEmpty
         ? store.sortedByModified
-        : store.sortedByModified.where((e) => query.matches(e, dupPaths: dupPaths));
+        : store.sortedByModified
+            .where((e) => query.matches(e, dupPaths: dupPaths));
     final total = rows.length;
     final slice = limit > 0 ? rows.skip(offset).take(limit) : rows.skip(offset);
 
@@ -2327,7 +2518,8 @@ class ApiServer {
     }
 
     final stat = file.statSync();
-    final key = _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
+    final key =
+        _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
     final dir = Directory(_coverDir());
     if (!dir.existsSync()) dir.createSync(recursive: true);
     final sep = Platform.pathSeparator;
@@ -2533,7 +2725,8 @@ class ApiServer {
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
       ..set('Access-Control-Allow-Headers', 'Content-Type, Range')
-      ..set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+      ..set('Access-Control-Expose-Headers',
+          'Content-Range, Content-Length, Accept-Ranges');
   }
 
   Future<void> _json(HttpResponse res, Object? payload) async {
@@ -2564,17 +2757,20 @@ String _setBackgroundPriority() {
     if (Platform.isWindows) {
       final k32 = DynamicLibrary.open('kernel32.dll');
       final getCurrentProcess =
-          k32.lookupFunction<IntPtr Function(), int Function()>('GetCurrentProcess');
-      final setPriorityClass = k32.lookupFunction<Int32 Function(IntPtr, Uint32),
+          k32.lookupFunction<IntPtr Function(), int Function()>(
+              'GetCurrentProcess');
+      final setPriorityClass = k32.lookupFunction<
+          Int32 Function(IntPtr, Uint32),
           int Function(int, int)>('SetPriorityClass');
       const belowNormalPriorityClass = 0x00004000;
-      final ok = setPriorityClass(getCurrentProcess(), belowNormalPriorityClass);
+      final ok =
+          setPriorityClass(getCurrentProcess(), belowNormalPriorityClass);
       return ok != 0 ? 'below-normal' : 'normal';
     }
     // macOS / Linux：DynamicLibrary.process() 能解析到 libc 导出的 POSIX 符号。
-    final setpriority = DynamicLibrary.process()
-        .lookupFunction<Int32 Function(Int32, Uint32, Int32), int Function(int, int, int)>(
-            'setpriority');
+    final setpriority = DynamicLibrary.process().lookupFunction<
+        Int32 Function(Int32, Uint32, Int32),
+        int Function(int, int, int)>('setpriority');
     const prioProcess = 0; // PRIO_PROCESS
     const who = 0; // 自己
     const nice = 10; // 越低越让路，10 = nice +10
@@ -2587,7 +2783,10 @@ String _setBackgroundPriority() {
 
 Future<void> main(List<String> args) async {
   final priorityLabel = _setBackgroundPriority();
-  final cliRoots = args.where((a) => a.startsWith('--root=')).map((a) => a.substring(7).replaceAll('\\', '/')).toList();
+  final cliRoots = args
+      .where((a) => a.startsWith('--root='))
+      .map((a) => a.substring(7).replaceAll('\\', '/'))
+      .toList();
   final cliWorkers = args
       .where((a) => a.startsWith('--workers='))
       .map((a) => int.tryParse(a.substring(10)))
@@ -2599,11 +2798,13 @@ Future<void> main(List<String> args) async {
       : ServiceConfig(
           roots: cliRoots.map((r) => r.endsWith('/') ? r : '$r/').toList(),
           extraExcludes: base.extraExcludes,
+          autoExcludes: base.autoExcludes,
           includeBinary: base.includeBinary,
           includeArchive: base.includeArchive,
         );
   final store = IndexStore();
-  final scanner = Scanner(config, store, workers: cliWorkers.isEmpty ? null : cliWorkers.first);
+  final scanner = Scanner(config, store,
+      workers: cliWorkers.isEmpty ? null : cliWorkers.first);
 
   final loaded = await Scanner.loadCache(store);
   final server = ApiServer(store, scanner);
@@ -2615,7 +2816,8 @@ Future<void> main(List<String> args) async {
   stdout.writeln('  地址      http://127.0.0.1:${server.port}');
   stdout.writeln('  平台      ${Platform.operatingSystem}');
   stdout.writeln('  扫描范围  ${config.roots.join('  ')}');
-  stdout.writeln('  并发      ${scanner.poolWorkers} 个解码 worker / ${Platform.numberOfProcessors} 逻辑核 · 进程优先级 $priorityLabel');
+  stdout.writeln(
+      '  并发      ${scanner.poolWorkers} 个解码 worker / ${Platform.numberOfProcessors} 逻辑核 · 进程优先级 $priorityLabel');
   stdout.writeln('  缓存      ${loaded ? '${store.total} 个文件' : '无（首次全量扫描）'}');
   stdout.writeln('  端口      仅监听 127.0.0.1，不对外网开放');
   stdout.writeln('');
@@ -2658,7 +2860,8 @@ Future<void> main(List<String> args) async {
             return;
           }
           if (scanner.paused || scanner.running) {
-            kDirtyStats['guardSkip'] = ((kDirtyStats['guardSkip'] as int?) ?? 0) + 1;
+            kDirtyStats['guardSkip'] =
+                ((kDirtyStats['guardSkip'] as int?) ?? 0) + 1;
             retry?.cancel();
             retry = Timer(const Duration(seconds: 2), () {});
             return;
