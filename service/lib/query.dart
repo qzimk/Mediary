@@ -169,19 +169,19 @@ class IndexQuery {
     }
 
     if (t.startsWith('artist:') || t.startsWith('艺人:')) {
-      final needle = t.substring(7).toLowerCase();
+      final needle = _afterPrefix(t, 'artist:', '艺人:').toLowerCase();
       if (needle.isEmpty) return null;
       return (e, _) => (e.artist ?? '').toLowerCase().contains(needle);
     }
     if (t.startsWith('album:') || t.startsWith('专辑:')) {
-      final needle = t.substring(6).toLowerCase();
+      final needle = _afterPrefix(t, 'album:', '专辑:').toLowerCase();
       if (needle.isEmpty) return null;
       return (e, _) => (e.album ?? '').toLowerCase().contains(needle);
     }
 
     final camAt = t.startsWith('cam:') || t.startsWith('相机:');
     if (camAt) {
-      final needle = t.substring(4);
+      final needle = _afterPrefix(t, 'cam:', '相机:');
       if (needle.isEmpty) return null;
       return (e, _) => (e.camera ?? '').toLowerCase().contains(needle);
     }
@@ -264,6 +264,14 @@ class IndexQuery {
       _ => (e, _) => false,
     };
   }
+
+  /// 取「前缀之后」的关键词。
+  ///
+  /// 中文别名比英文短（`专辑:` 3 个字符、`album:` 6 个），不能一律按英文长度切：
+  /// 以前 `专辑:范特西` 走 `substring(6)`，切出来是空串，于是整条中文别名支路
+  /// 静默失效——不报错，只是搜不到。
+  static String _afterPrefix(String token, String ascii, String cjk) =>
+      token.substring(token.startsWith(ascii) ? ascii.length : cjk.length);
 
   /// 1 = 横，-1 = 竖，0 = 方，null = 没有像素信息。
   static int? _orientation(QueryEntry e) {

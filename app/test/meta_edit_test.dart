@@ -45,10 +45,14 @@ void main() {
       expect(formatOfName('a.mp3'), MetaFormat.mp3);
       expect(formatOfName('a.flac'), MetaFormat.flac);
       expect(formatOfName('a.m4a'), MetaFormat.m4a);
+      // 视频容器：只读元数据，但格式要认得出来，表格里才有列可显示。
+      expect(formatOfName('a.mp4'), MetaFormat.mp4);
+      expect(formatOfName('a.MOV'), MetaFormat.mp4);
+      expect(formatOfName('a.m4v'), MetaFormat.mp4);
     });
 
     test('不认识 / 没有扩展名', () {
-      expect(formatOfName('a.mp4'), MetaFormat.unknown);
+      expect(formatOfName('a.avi'), MetaFormat.unknown);
       expect(formatOfName('README'), MetaFormat.unknown);
       expect(formatOfName('a.'), MetaFormat.unknown);
       expect(formatOfName('.jpg'), MetaFormat.unknown);
@@ -287,6 +291,18 @@ class _NoopWriter implements MetaWriter {
   Future<Map<MetaField, Object?>?> readValues(String path, MetaFormat fmt,
           {Duration timeout = const Duration(seconds: 25)}) async =>
       null;
+
+  @override
+  Future<Map<String, Map<MetaField, Object?>?>> readValuesMany(
+          List<MapEntry<String, MetaFormat>> jobs,
+          {Duration timeout = const Duration(seconds: 40)}) async =>
+      {for (final j in jobs) j.key: null};
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  bool get lastReadFellBack => false;
 }
 
 String? _findExifTool() {

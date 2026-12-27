@@ -123,4 +123,44 @@ void main() {
         'labels=${labelWatch.elapsedMilliseconds}ms n=${labels.length}');
     lib.dispose();
   });
+
+  test('文件夹隐藏：整棵子树移出文件板块，盘根不受影响', () {
+    final lib = Library(ThumbEngine());
+    lib.hiddenFolders = <String>{};
+    MediaItem at(String rel) => MediaItem(
+          sourceId: 'local:this-machine',
+          rel: rel,
+          name: rel.split('/').last,
+          dir: rel.substring(0, rel.lastIndexOf('/')),
+          kind: MediaKind.image,
+          size: 1,
+          modified: DateTime(2026, 1, 1),
+        );
+    lib.items = [
+      at('C:/Media/a.jpg'),
+      at('C:/Media/Sub/b.jpg'),
+      at('C:/Other/c.jpg'),
+    ];
+    lib.toggleFolderHidden('C:/Media');
+    expect(lib.isFolderHidden('C:/Media'), isTrue);
+    expect(lib.isFolderHidden('C:/Media/Sub'), isTrue);
+    expect(lib.isFolderHidden('C:/Other'), isFalse);
+    expect(lib.items.map((i) => i.rel), ['C:/Other/c.jpg']);
+    // 盘根就是存储源：要它消失应该移除存储源，右键隐藏在这里不生效。
+    lib.toggleFolderHidden('C:/');
+    expect(lib.hiddenFolders.length, 1);
+    lib.dispose();
+  });
+
+  test('上级隐藏时，恢复下级不会把自己从隐藏标记里抹掉', () {
+    final lib = Library(ThumbEngine());
+    lib.hiddenFolders = <String>{};
+    lib.toggleFolderHidden('C:/Media');
+    lib.toggleFolderHidden('C:/Media/Sub');
+    expect(lib.isFolderSelfHidden('C:/Media/Sub'), isTrue);
+    // 上级仍隐藏：这一层的「恢复」只能如实失败，但隐藏标记要保留。
+    lib.toggleFolderHidden('C:/Media/Sub');
+    expect(lib.isFolderSelfHidden('C:/Media/Sub'), isTrue);
+    lib.dispose();
+  });
 }

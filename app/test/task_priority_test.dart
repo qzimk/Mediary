@@ -21,13 +21,31 @@ void main() {
     });
 
     await Future<void>.delayed(const Duration(milliseconds: 15));
-    expect(started, isEmpty,
-        reason: '手还在动的时候，卡片解码与后台重活都不该新开');
+    expect(started, isEmpty, reason: '手还在动的时候，卡片解码与后台重活都不该新开');
 
     expect(await visible, 1);
     expect(await bulk, 2);
     expect(started, containsAll(<String>['visible', 'bulk']));
     expect(scheduler.interacting, isFalse);
+  });
+
+  test('交互期视口预取仍放行，但不占在屏卡片的名额', () async {
+    final scheduler = TaskScheduler.instance;
+    scheduler.noteInteraction(grace: const Duration(milliseconds: 40));
+    expect(scheduler.interacting, isTrue);
+    expect(scheduler.limitOf(TaskTier.prefetch), greaterThan(0));
+    expect(scheduler.limitOf(TaskTier.visible), 0);
+
+    final started = <String>[];
+    final prefetch = scheduler.run(TaskTier.prefetch, () async {
+      started.add('prefetch');
+      return 3;
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    expect(started, <String>['prefetch'], reason: '预取存在的意义就是手还在滚时先把邻域解好');
+    expect(await prefetch, 3);
+    // 这两个用例共用单例，收尾等交互窗口过期，别把余温带进下一个用例。
+    await Future<void>.delayed(const Duration(milliseconds: 60));
   });
 
   testWidgets('松手冷却：连续拖拽的间隙里不立刻挂回真卡', (tester) async {

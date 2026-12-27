@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:mediary/src/library.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/thumbs.dart';
@@ -41,7 +42,14 @@ Future<void> _pumpStage(WidgetTester tester, MediaItem item) async {
         body: SizedBox(
           width: 1000,
           height: 640,
-          child: PreviewStage(item: item, thumbs: ThumbEngine(), onOpenExternal: () {}),
+          child: PreviewStage(
+            lib: Library(ThumbEngine()),
+            item: item,
+            thumbs: ThumbEngine(),
+            list: [item],
+            onIndex: (_) {},
+            onOpenExternal: () {},
+          ),
         ),
       ),
     ),

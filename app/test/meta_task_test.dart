@@ -66,6 +66,18 @@ class _GateWriter implements MetaWriter {
   Future<Map<MetaField, Object?>?> readValues(String path, MetaFormat fmt,
           {Duration timeout = const Duration(seconds: 25)}) async =>
       <MetaField, Object?>{};
+
+  @override
+  Future<Map<String, Map<MetaField, Object?>?>> readValuesMany(
+          List<MapEntry<String, MetaFormat>> jobs,
+          {Duration timeout = const Duration(seconds: 40)}) async =>
+      {for (final j in jobs) j.key: const <MetaField, Object?>{}};
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  bool get lastReadFellBack => false;
 }
 
 MetaEditController _ctl(MetaWriter writer, {String? snapshotRoot}) =>
@@ -539,6 +551,18 @@ class _TimeoutWriter implements MetaWriter {
   Future<Map<MetaField, Object?>?> readValues(String path, MetaFormat fmt,
           {Duration timeout = const Duration(seconds: 25)}) async =>
       <MetaField, Object?>{};
+
+  @override
+  Future<Map<String, Map<MetaField, Object?>?>> readValuesMany(
+          List<MapEntry<String, MetaFormat>> jobs,
+          {Duration timeout = const Duration(seconds: 40)}) async =>
+      {for (final j in jobs) j.key: const <MetaField, Object?>{}};
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  bool get lastReadFellBack => false;
 }
 
 /// 批量假引擎：命中 [failPaths] 的路径返回非超时失败，其余成功。
@@ -573,6 +597,18 @@ class _BatchWriter implements MetaWriter {
   Future<Map<MetaField, Object?>?> readValues(String path, MetaFormat fmt,
           {Duration timeout = const Duration(seconds: 25)}) async =>
       <MetaField, Object?>{};
+
+  @override
+  Future<Map<String, Map<MetaField, Object?>?>> readValuesMany(
+          List<MapEntry<String, MetaFormat>> jobs,
+          {Duration timeout = const Duration(seconds: 40)}) async =>
+      {for (final j in jobs) j.key: const <MetaField, Object?>{}};
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  bool get lastReadFellBack => false;
 }
 
 /// 一张 16×16 的干净 JPEG，没有 EXIF。

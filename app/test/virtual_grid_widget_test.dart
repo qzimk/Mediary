@@ -90,7 +90,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == basePlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     // ignore: avoid_print
@@ -147,7 +149,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == basePlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     expect(debugGalleryCompletedPlans, basePlans + 1);
@@ -185,7 +189,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == basePlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     expect(debugGalleryCompletedPlans, basePlans + 1);
@@ -199,7 +205,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == resizePlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     await tester.pump();
@@ -236,7 +244,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == basePlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     expect(debugGalleryCompletedPlans, basePlans + 1);
@@ -260,7 +270,9 @@ void main() {
     for (var i = 0; i < 100 && debugGalleryCompletedPlans == dragPlans; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump();
+      // 必须推进假时钟：`pump()` 不带时长不推进时间，而几何计划里的让路、
+      // 拖动安定计时器都是定时器——不推进就永远等不到计划完成。
+      await tester.pump(const Duration(milliseconds: 8));
     }
     await tester.pump();
     expect(debugGalleryCompletedPlans, dragPlans + 1);
