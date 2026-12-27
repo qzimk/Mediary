@@ -16,6 +16,7 @@ import 'package:mediary/src/models.dart';
 import 'package:mediary/src/perf/tasks.dart';
 import 'package:mediary/src/thumbs.dart';
 import 'package:mediary/src/ui/batch_meta.dart';
+import 'package:mediary/src/ui/thumb_pace.dart';
 
 class FakeWriter implements MetaWriter {
   FakeWriter({Map<MetaField, Object?>? values, this.failWhen})
@@ -127,7 +128,7 @@ Future<void> _pump(WidgetTester t, Library lib, MetaEditController ctl) async {
   TaskScheduler.instance.clearTasks();
   await t.binding.setSurfaceSize(const Size(1000, 900));
   await t.pumpWidget(_host(lib, ctl));
-  await t.pump();
+  await t.pump(const Duration(milliseconds: 50)); // ThumbPace 20ms 定时器走完
 }
 
 Future<void> _confirmCommit(WidgetTester t) async {
@@ -139,6 +140,7 @@ Future<void> _confirmCommit(WidgetTester t) async {
 }
 
 void main() {
+  tearDown(() => ThumbPace.reset());
   testWidgets('不可写格式与不在索引内的条目不能勾，原因就地写明', (t) async {
     final a = _item('a.jpg', absPath: r'C:\media\a.jpg');
     final b = _item('b.gif', absPath: r'C:\media\b.gif');
@@ -161,6 +163,7 @@ void main() {
 
     final box = t.widget<Checkbox>(find.byType(Checkbox));
     expect(box.value, isTrue);
+    ThumbPace.reset(); // 缩略图节流定时器不带出测试
   });
 
   testWidgets('提交只走 apply，一个文件写一次', (t) async {
@@ -375,5 +378,6 @@ void main() {
     expect(calls[b.name] ?? 0, 0, reason: '折叠行不应计算建议');
     expect(calls[c.name] ?? 0, 0, reason: '折叠行不应计算建议');
     expect(calls[a.name] ?? 0, greaterThan(0));
+    ThumbPace.reset();
   });
 }
