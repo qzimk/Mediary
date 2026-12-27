@@ -19,8 +19,11 @@ library;
 import 'dart:io';
 import 'dart:typed_data';
 
-/// 能被写入元数据的容器格式。
-enum MetaFormat { jpeg, png, mp3, flac, m4a, heic, tiff, unknown }
+/// 能被读取（部分也能写入）元数据的容器格式。
+///
+/// [mp4] 目前只读：视频容器的元数据 box 与索引偏移互相咬合，写入要先证明
+/// 「改完还能正常播放」，这一轮只把值读出来显示。
+enum MetaFormat { jpeg, png, mp3, flac, m4a, heic, tiff, mp4, unknown }
 
 extension MetaFormatLabel on MetaFormat {
   String get label => switch (this) {
@@ -31,11 +34,15 @@ extension MetaFormatLabel on MetaFormat {
         MetaFormat.m4a => 'M4A',
         MetaFormat.heic => 'HEIC',
         MetaFormat.tiff => 'TIFF',
+        MetaFormat.mp4 => 'MP4',
         MetaFormat.unknown => '未知',
       };
 
   /// 这份格式到底能不能写。理由写在 [unsupportedReason] 里，界面直接用。
-  bool get writable => this != MetaFormat.unknown && this != MetaFormat.tiff;
+  bool get writable =>
+      this != MetaFormat.unknown &&
+      this != MetaFormat.tiff &&
+      this != MetaFormat.mp4;
 }
 
 /// 按文件名猜容器格式。
@@ -55,6 +62,7 @@ MetaFormat formatOfName(String name) {
     'mp3' => MetaFormat.mp3,
     'flac' => MetaFormat.flac,
     'm4a' => MetaFormat.m4a,
+    'mp4' || 'm4v' || 'mov' => MetaFormat.mp4,
     _ => MetaFormat.unknown,
   };
 }
@@ -67,6 +75,7 @@ MetaFormat formatOfName(String name) {
 /// 只剩一条白边，都是这么来的。等有了明确的验证手段再放开。
 String? unsupportedReason(MetaFormat f) => switch (f) {
       MetaFormat.tiff => 'TIFF 的偏移结构太脆，暂不支持写入（可以先读、不能改）',
+      MetaFormat.mp4 => '视频元数据暂时只读（表格里能看，不能改）',
       MetaFormat.unknown => '不认识的格式，没有可改的元数据段',
       _ => null,
     };
@@ -176,6 +185,12 @@ MetaFormat sniffFormat(Uint8List h, [String? name]) {
     return MetaFormat.tiff;
   }
   if (at(4, const [0x66, 0x74, 0x79, 0x70])) {
+    // 扩展名先判视频：MP4/MOV 的 ftyp brand 也常是 `isom`/`mp42`，只看 brand
+    // 会把视频认成 M4A，进而拿音频的 tag 去写它。
+    final ext = name == null ? '' : name.toLowerCase();
+    if (ext.endsWith('.mp4') || ext.endsWith('.m4v') || ext.endsWith('.mov')) {
+      return MetaFormat.mp4;
+    }
     final brand = h.length >= 12
         ? String.fromCharCodes(h.sublist(8, 12))
         : '';
@@ -217,7 +232,7 @@ FormatLayout? _scan(Uint8List h, MetaFormat fmt) => switch (fmt) {
       MetaFormat.png => _scanPng(h),
       MetaFormat.mp3 => _scanMp3(h),
       MetaFormat.flac => _scanFlac(h),
-      MetaFormat.heic || MetaFormat.m4a => FormatLayout(
+      MetaFormat.heic || MetaFormat.m4a || MetaFormat.mp4 => FormatLayout(
           format: fmt,
           kind: SnapshotKind.wholeFile,
         ),

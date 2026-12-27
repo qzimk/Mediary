@@ -36,10 +36,21 @@ bool get pdfAvailable {
   _dllProbed = true;
   try {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final p = '$exeDir${Platform.pathSeparator}pdfium.dll';
-    if (File(p).existsSync()) {
-      _dllPathCache = p;
-      return true;
+    final sep = Platform.pathSeparator;
+    final names = Platform.isWindows
+        ? ['pdfium.dll']
+        : Platform.isMacOS
+            ? ['libpdfium.dylib']
+            : ['libpdfium.so'];
+    final dirs = [exeDir, '$exeDir${sep}lib', '/usr/lib', '/usr/local/lib'];
+    for (final d in dirs) {
+      for (final n in names) {
+        final p = '$d$sep$n';
+        if (File(p).existsSync()) {
+          _dllPathCache = p;
+          return true;
+        }
+      }
     }
   } catch (_) {}
   traceLog('PDFLIB dll missing near ${Platform.resolvedExecutable}');
