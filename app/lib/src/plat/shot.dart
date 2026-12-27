@@ -103,7 +103,7 @@ class _ShotServerState extends State<ShotServer> {
 
   /// 输出目录跟 `_trace.log` 一样落在项目根：那边有目录就用那边。
   Directory _outDir() {
-    const fixed = r'%USERPROFILE%\Desktop\Mediary';
+    final fixed = (Platform.environment['USERPROFILE'] ?? '') + r'\Desktop\Mediary';
     try {
       if (Directory(fixed).existsSync()) return Directory(fixed);
     } catch (_) {}

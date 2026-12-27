@@ -1,4 +1,4 @@
-﻿# Mediary · 本机索引服务启动器（Windows）
+# Mediary · 本机索引服务启动器（Windows）
 # 在后台启动扫描服务；已经运行时不会重复启动。
 # 服务只监听 127.0.0.1，且只返回索引里登记过的文件。
 
@@ -11,7 +11,7 @@ if ([string]::IsNullOrWhiteSpace($here)) {
   if (-not [string]::IsNullOrWhiteSpace($cmdPath)) { $here = Split-Path -Parent $cmdPath }
 }
 # 兜底：任何调用方式下都保证能定位到服务目录，避免 Join-Path 拿到空值。
-if ([string]::IsNullOrWhiteSpace($here)) { $here = '%USERPROFILE%\Desktop\Mediary\service' }
+if ([string]::IsNullOrWhiteSpace($here)) { $here = ($env:USERPROFILE + '\Desktop\Mediary\service') }
 
 $exe = Join-Path $here 'build\mediary_service.exe'
 # 若主程序正被运行中的实例占用而过期，取最新构建的那个可执行文件。
@@ -50,7 +50,7 @@ if ($port) {
 
 if (-not (Test-Path $exe)) {
   Write-Host '  未找到 mediary_service.exe，尝试用 dart 直接运行…' -ForegroundColor Yellow
-  $dart = '%USERPROFILE%\flutter\flutter\bin\dart.bat'
+  $dart = ($env:USERPROFILE + '\flutter\flutter\bin\dart.bat')
   if (-not (Test-Path $dart)) { $dart = 'dart' }
   Start-Process -FilePath $dart -ArgumentList @('run', (Join-Path $here 'bin\mediary_service.dart')) `
     -WorkingDirectory $here -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
