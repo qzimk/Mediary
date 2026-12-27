@@ -1587,14 +1587,21 @@ class Scanner {
   /// 「dirty rescan / cache saved」来回刷。自身产物不该被自己当成用户文件。
   static const Set<String> _selfSegmentNames = {'.cache', '.covers', '.thumbs'};
 
-  static const List<String> _selfPathPrefixes = [
-    '%USERPROFILE%/appdata/local/mediary/',
-    '%USERPROFILE%/appdata/roaming/mediary/',
-    '%USERPROFILE%/desktop/mediary/build/',
-    '%USERPROFILE%/desktop/mediary/app/build/',
-    '%USERPROFILE%/desktop/mediary/service/build/',
-    '%USERPROFILE%/desktop/mediary/test/reports/',
-    '%USERPROFILE%/desktop/mediary/test/artifacts/',
+  /// 用户目录在运行期解析：源码里不写死任何绝对路径。
+  static final String _homeLower =
+      (Platform.environment['USERPROFILE'] ?? '').replaceAll('\\', '/').toLowerCase();
+
+  static final List<String> _selfPathPrefixes = <String>[
+    for (final String tail in <String>[
+      '/appdata/local/mediary/',
+      '/appdata/roaming/mediary/',
+      '/desktop/mediary/build/',
+      '/desktop/mediary/app/build/',
+      '/desktop/mediary/service/build/',
+      '/desktop/mediary/test/reports/',
+      '/desktop/mediary/test/artifacts/',
+    ])
+      '$_homeLower$tail',
   ];
 
   /// 这个「已经被事件点名」的目录是不是整条都在排除范围里。

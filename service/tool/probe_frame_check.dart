@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'package:image/image.dart' as img;
 void main() {
-  final dir = r"%USERPROFILE%/Documents/Tencent Files/1175835683/nt_qq/nt_data/Video/2026-08/Thumb";
+  final dir = (Platform.environment['USERPROFILE'] ?? '') + r"/Documents/Tencent Files/1175835683/nt_qq/nt_data/Video/2026-08/Thumb";
   final files = Directory(dir).listSync(recursive: true).whereType<File>().take(6).toList();
   for (final f in files) {
     final bytes = f.readAsBytesSync();
