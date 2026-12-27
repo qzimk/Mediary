@@ -1,39 +1,11 @@
-/// 文件夹视图、空态与按钮
+/// 文件板块空态与按钮。
+///
+/// 原来的「文件夹视图」（按目录分段的手风琴）已经移除：左栏的存储源目录树
+/// 能逐层展开到任意深度，还能右键决定某个文件夹是否进入文件板块，再在文件
+/// 板块里重复一份目录分段，只会让人两处找同一个东西。
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
-
-/// ------------------------------------------------------------
-/// folder: group by directory
-/// ------------------------------------------------------------
-class FolderView extends StatelessWidget {
-  const FolderView({
-    super.key,
-    required this.lib,
-    required this.thumbs,
-    required this.items,
-    required this.onOpen,
-    this.controller,
-  });
-  final Library lib;
-  final ThumbEngine thumbs;
-  final List<MediaItem> items;
-  final void Function(MediaItem) onOpen;
-  final ScrollController? controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return VirtualGrid(
-      lib: lib,
-      thumbs: thumbs,
-      grouping: galleryGroupingFolder,
-      items: items,
-      onOpen: onOpen,
-      mode: GridMode.rows,
-      controller: controller,
-    );
-  }
-}
 
 /// ------------------------------------------------------------
 /// empty state
@@ -46,6 +18,9 @@ class EmptyLibrary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final noFiles = !hasLibrary;
+    // 当前这一页正好是被右键隐藏的文件夹：这不是「没有内容」，是用户的
+    // 显式选择。空态要如实说明，并给一条恢复路径。
+    final hiddenHere = lib.scopeFolderHidden;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
@@ -59,83 +34,82 @@ class EmptyLibrary extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border:
                     Border.all(color: Pal.accentLine.withValues(alpha: 0.35)),
-                gradient: const LinearGradient(
+                gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   // 冷蓝（0xFF1B2029 → 0xFF101318）改回中性两档：
                   // 空态圆盘是整页最大的面，一带蓝整屏都跟着偏色。
                   colors: [Pal.bg3, Pal.bg1],
                 ),
-                boxShadow: const [
+                boxShadow: [
                   BoxShadow(
-                      color: Color(0x66000000),
+                      color: Pal.shadow,
                       blurRadius: 40,
                       offset: Offset(0, 16))
                 ],
               ),
-              child: Icon(noFiles ? Icons.layers_outlined : Icons.search,
+              child: Icon(
+                  hiddenHere
+                      ? Icons.visibility_off_outlined
+                      : (noFiles ? Icons.layers_outlined : Icons.search),
                   size: 38, color: Pal.accent.withValues(alpha: 0.85)),
             ),
             const SizedBox(height: 22),
-            Text(noFiles ? '把任意文件夹变成你的媒体库' : '这里还没有内容', style: Tx.h1),
-            const SizedBox(height: 10),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 430),
-              child: Text(
-                noFiles
-                    ? '选一个目录，Mediary 会索引其中的图片、视频、音频、文档、代码与网页，直接以相册的方式铺开。原始文件不动、不复制，随时可以退出。'
-                    : '当前「${lib.pageTitle}」下没有可展示的文件。可以换个分类、清空筛选，或者为媒体库添加更多目录。',
-                textAlign: TextAlign.center,
-                style: Tx.dim.copyWith(height: 1.9, color: Pal.text3),
-              ),
+            // 空态只留一句状态（标题本身就是那句话）。原来下面还跟着
+            // 「当前「X」下没有可展示的文件」，和标题是同一件事说两遍；
+            // 删掉之后那 10 + 22 的间距就成了一条空带，这里收成一档 24。
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                    hiddenHere
+                        ? '此文件夹已从文件板块隐藏'
+                        : (noFiles ? '还没有接入任何存储源' : '这里还没有内容'),
+                    style: Tx.h1),
+                if (!noFiles && !hiddenHere && lib.hiddenTypes.isNotEmpty) ...[
+                  const SizedBox(width: Insets.inline),
+                  // 被隐藏的类型：直出那句和这颗 i 标说的是同一件事，只留 i 标，
+                  // 并且跟着标题走，不再单独占一行。
+                  const InfoDot(
+                      text: '已按设置隐藏这些类型，可在「设置 → 文件类型」里逐个打开'),
+                ],
+              ],
             ),
-            if (!noFiles && lib.hiddenTypes.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  '已按设置隐藏 .${lib.hiddenTypes.join(' .')} 等类型，可在「设置 → 文件类型」里逐个打开。',
-                  textAlign: TextAlign.center,
-                  style: Tx.faint.copyWith(color: Pal.text4),
-                ),
-              ),
-            const SizedBox(height: 22),
+            const SizedBox(height: Insets.x2l),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               alignment: WrapAlignment.center,
               children: [
                 _PrimaryButton(
-                  icon: Icons.folder_open,
-                  label: '添加文件夹',
-                  onTap: lib.scanning ? null : () => lib.importFolder(),
+                  icon: hiddenHere
+                      ? Icons.visibility_outlined
+                      : Icons.storage_rounded,
+                  label: hiddenHere ? '恢复显示' : '添加存储源',
+                  onTap: lib.scanning
+                      ? null
+                      : hiddenHere
+                          ? () => lib.toggleFolderHidden(lib.page.substring(5))
+                          : () => lib.requestAddStorageSource(),
                 ),
-                _GhostButton(
-                  icon: Icons.auto_awesome,
-                  label: '载入示例库',
-                  onTap: lib.scanning ? null : () => lib.loadDemo(),
-                ),
-                if (!noFiles)
+                if (!hiddenHere)
+                  _GhostButton(
+                    icon: Icons.auto_awesome,
+                    label: '载入示例库',
+                    onTap: lib.scanning ? null : () => lib.loadDemo(),
+                  ),
+                if (!noFiles && !hiddenHere)
                   _GhostButton(
                     icon: Icons.filter_alt_off,
                     label: '清空筛选',
                     onTap: lib.clearFilters,
                   ),
-                if (!noFiles && lib.hiddenTypes.isNotEmpty)
+                if (!noFiles && !hiddenHere && lib.hiddenTypes.isNotEmpty)
                   _GhostButton(
                     icon: Icons.visibility_outlined,
                     label: '显示被隐藏的类型',
                     onTap: lib.showAllTypes,
                   ),
-              ],
-            ),
-            const SizedBox(height: 30),
-            const Wrap(
-              spacing: 22,
-              children: [
-                _Hint(icon: Icons.image, text: '图片 / GIF / SVG'),
-                _Hint(icon: Icons.movie, text: '视频 / 音频'),
-                _Hint(icon: Icons.picture_as_pdf, text: 'PDF / Markdown / 代码'),
-                _Hint(icon: Icons.public, text: '网页可运行'),
               ],
             ),
           ],
@@ -159,19 +133,21 @@ class _PrimaryButton extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
           decoration: BoxDecoration(
-            color: hover ? const Color(0x2EE8B473) : const Color(0x1FE8B473),
+            // 主操作用「亮面 + 深色字」表达，这是整套中性色里唯一的重音。
+            // 原来是琥珀底，hover 再叠一层更亮的琥珀再加一圈白描边：
+            // 一个按钮同时用色相、明度、描边三种手段说「可以点」，反而最廉价。
+            color: hover ? Pal.accent2 : Pal.accent,
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: hover ? Pal.accent : Colors.transparent),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 15, color: Pal.accent2),
+              Icon(icon, size: 15, color: Pal.bg),
               const SizedBox(width: 7),
               Text(label,
-                  style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+                  style: TextStyle(fontSize: 12, color: Pal.bg)),
             ],
           ),
         ),
@@ -210,23 +186,5 @@ class _GhostButton extends StatelessWidget {
         ),
       );
     });
-  }
-}
-
-class _Hint extends StatelessWidget {
-  const _Hint({required this.icon, required this.text});
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 12, color: Pal.text4),
-        const SizedBox(width: 5),
-        Text(text, style: Tx.faint),
-      ],
-    );
   }
 }

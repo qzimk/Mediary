@@ -83,6 +83,45 @@ String? _pathOfFileUrl(String url) {
   return null;
 }
 
+/// 探测闸门：同一时刻只允许一个 ffprobe 在跑。
+///
+/// 2026-12-26（S6 卡顿）：分组/排序一切换，一次涌入多个视频文件，每个都要先
+/// `ffprobe` 探宽高、再起 `ffmpeg` 取帧；几路一起上会把 CPU 抢满，UI isolate
+/// 被饿住。现场日志 `STALL 676ms` / `UISTALL late=527ms` / `VSAMP open 682ms`
+/// 三条对在同一时刻。缩略图的排队与抢占顺序不动（滚动到哪、视口里的图先出），
+/// 这里只给「探测」和「取帧」各加一个并发上限：探测 1 路、取帧 2 路。
+Future<void> _probeGate = Future<void>.value();
+
+Future<T> _serialProbe<T>(Future<T> Function() body) async {
+  final prev = _probeGate;
+  final gate = Completer<void>();
+  _probeGate = gate.future;
+  try {
+    await prev;
+    return await body();
+  } finally {
+    gate.complete();
+  }
+}
+
+int _extractRunning = 0;
+final List<Completer<void>> _extractWaiters = <Completer<void>>[];
+
+Future<T> _withExtractSlot<T>(Future<T> Function() body) async {
+  while (_extractRunning >= 2) {
+    final waiter = Completer<void>();
+    _extractWaiters.add(waiter);
+    await waiter.future;
+  }
+  _extractRunning++;
+  try {
+    return await body();
+  } finally {
+    _extractRunning--;
+    if (_extractWaiters.isNotEmpty) _extractWaiters.removeAt(0).complete();
+  }
+}
+
 class _FfmpegSampler implements VideoSampler {
   _FfmpegSampler(this.path, this._ffmpeg, this.width, this.height, this.duration);
 
@@ -124,7 +163,10 @@ class _FfmpegSampler implements VideoSampler {
     return null;
   }
 
-  static Future<VideoSampler?> open(String path) async {
+  static Future<VideoSampler?> open(String path) =>
+      _serialProbe(() => _openNow(path));
+
+  static Future<VideoSampler?> _openNow(String path) async {
     if (!_probed) {
       _probed = true;
       _ffCache = _find('ffmpeg');
@@ -168,12 +210,20 @@ class _FfmpegSampler implements VideoSampler {
     return _FfmpegSampler(path, ff, w, h, dur);
   }
 
-  Future<Uint8List?> _run(List<String> args) async {
+  Future<Uint8List?> _run(List<String> args) =>
+      _withExtractSlot(() => _runNow(args));
+
+  Future<Uint8List?> _runNow(List<String> args) async {
     final sw = Stopwatch()..start();
     Process? p;
     try {
+      // 抽帧只是为了一张缩略图，不该按「全部核心」并行解码：ffmpeg 默认会用满
+      // 所有线程，进页时和 UI 线程抢 CPU，实测封面那一次 `THUMB video mp4 666ms`
+      // 紧跟着就是一帧 `wait=487ms`（F4 进页构建 495ms > 400ms 的唯一来源）。
+      // 限成 2 线程后单张封面略慢几十毫秒，但整机不再被抽帧顶住。
+      // `-filter_threads` 是全局选项，`-threads` 是输入选项，两者都必须在 `-i` 之前。
       // `Process.start` 的 stdout 是原始字节流（无编码参数），正好直接收 JPEG/RGBA。
-      p = await Process.start(_ffmpeg, args);
+      p = await Process.start(_ffmpeg, ['-threads', '2', '-filter_threads', '2', ...args]);
       final chunks = <int>[];
       final done = p.stdout.listen(chunks.addAll).asFuture<void>();
       await done.timeout(const Duration(seconds: 25));

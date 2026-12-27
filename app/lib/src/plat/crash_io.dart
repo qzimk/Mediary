@@ -6,12 +6,23 @@ import 'package:flutter/painting.dart';
 
 /// 崩溃日志固定的落点。项目目录里方便直接看；目录不在就退到临时目录。
 File _logFile(String name) {
-  const root = r'C:\Users\qq_25\Desktop\Mediary';
-  try {
-    if (Directory(root).existsSync()) {
-      return File('$root\\$name');
+  final override = Platform.environment['MEDIARY_PROJECT_DIR'];
+  if (override != null && override.isNotEmpty) {
+    final dir = Directory(override);
+    if (dir.existsSync()) {
+      return File('${dir.path}${Platform.pathSeparator}$name');
     }
-  } catch (_) {}
+  }
+  // 兜底猜测：仓库放在桌面时就用仓库根。不写死用户名，换机器也不用改。
+  final home = Platform.environment['USERPROFILE'];
+  if (home != null && home.isNotEmpty) {
+    final root = '$home\\Desktop\\Mediary';
+    try {
+      if (Directory(root).existsSync()) {
+        return File('$root\\$name');
+      }
+    } catch (_) {}
+  }
   return File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
 }
 
@@ -74,7 +85,8 @@ String memoryLine() {
 /// 装好异常拦截 + 内存采样。启动时调一次。
 void installCrashHandlers() {
   try {
-    _append('_crash.log', 'BOOT pid=$pid ${Platform.operatingSystem} ${Platform.resolvedExecutable}');
+    _append('_crash.log',
+        'BOOT pid=$pid ${Platform.operatingSystem} ${Platform.resolvedExecutable}');
     _append('_crash.log', memoryLine());
   } catch (_) {}
 

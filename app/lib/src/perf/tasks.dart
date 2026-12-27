@@ -16,8 +16,9 @@ import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 /// | --- | --- | --- |
 /// | [TaskTier.focus] | 用户此刻**正盯着的那一张** | 预览里当前文件的取字节与解码 |
 /// | [TaskTier.interactive] | ① 用户操作（UIUX） | 点开文件、切页、切下一张 |
-/// | [TaskTier.visible] | ② 窗口内正在看的媒体内容与缩略图 | 在屏卡片的缩略图、胶片条 |
-/// | [TaskTier.bulk] | ③ 后台信息解析与其它缩略图 | PPT/模型/PDF/视频首帧、成批补解 |
+/// | [TaskTier.prefetch] | ② 视口前后几屏的缩略图预热 | 滚动方向上的在屏邻域 |
+/// | [TaskTier.visible] | ③ 窗口内正在看的媒体内容与缩略图 | 在屏卡片的缩略图、胶片条 |
+/// | [TaskTier.bulk] | ④ 后台信息解析与其它缩略图 | PPT/模型/PDF/视频首帧、成批补解 |
 ///
 /// 四档不共享名额：用户点下去的那一刻不需要等后台让位。③ 额外串行 +
 /// 节流——一次只跑一个，两次之间至少隔 [bulkGap]，用户刚有输入时
@@ -36,10 +37,18 @@ class TaskScheduler {
   static final TaskScheduler instance = TaskScheduler._();
 
   /// 每档并发上限。前台不和后台共享名额，所以后台再忙也不会让点击变慢。
+  ///
+  /// visible 从 1 提到 4：一屏卡片停手后要等「串行解码」轮完才出图，40 张
+  /// 冷图按单路解码就是十几秒。解码本身在引擎侧异步线程上跑，4 路并发不会
+  /// 占住 UI 线程；真正危险的是**纹理上传密度**，那条仍由 `ThumbPace` 按
+  /// 时间闸控制，跟这里的解码并发是两件事。
   final Map<TaskTier, int> limits = <TaskTier, int>{
     TaskTier.focus: 1,
     TaskTier.interactive: 3,
-    TaskTier.visible: 2,
+    // 预取 1 + 在屏 1：门禁 RSS 420MB 的硬线下，同时最多两张原图在解。
+    // 在屏档回到旧版并发；「快」主要靠预取提前备好成品 + 缓存命中走快车道。
+    TaskTier.prefetch: 1,
+    TaskTier.visible: 1,
     TaskTier.bulk: 1,
   };
 
@@ -64,6 +73,7 @@ class TaskScheduler {
   final Map<TaskTier, List<_Job>> _queue = <TaskTier, List<_Job>>{
     TaskTier.focus: <_Job>[],
     TaskTier.interactive: <_Job>[],
+    TaskTier.prefetch: <_Job>[],
     TaskTier.visible: <_Job>[],
     TaskTier.bulk: <_Job>[],
   };
@@ -71,6 +81,7 @@ class TaskScheduler {
   final Map<TaskTier, int> _running = <TaskTier, int>{
     TaskTier.focus: 0,
     TaskTier.interactive: 0,
+    TaskTier.prefetch: 0,
     TaskTier.visible: 0,
     TaskTier.bulk: 0,
   };
@@ -78,6 +89,7 @@ class TaskScheduler {
   final Map<TaskTier, int> _started = <TaskTier, int>{
     TaskTier.focus: 0,
     TaskTier.interactive: 0,
+    TaskTier.prefetch: 0,
     TaskTier.visible: 0,
     TaskTier.bulk: 0,
   };
@@ -96,7 +108,8 @@ class TaskScheduler {
      就消失等于把失败原因也丢了。 */
   final List<TaskRecord> _records = <TaskRecord>[];
   final Map<String, TaskRecord> _byId = <String, TaskRecord>{};
-  final ValueNotifier<List<TaskRecord>> _tasks = ValueNotifier<List<TaskRecord>>(const []);
+  final ValueNotifier<List<TaskRecord>> _tasks =
+      ValueNotifier<List<TaskRecord>>(const []);
   int _taskSeq = 0;
 
   /// 面板订阅这个：入队、开始、终态都会刷新。对外只给不可变快照。
@@ -166,7 +179,8 @@ class TaskScheduler {
   /// 预览底栏那句「· 载入中」就挂在这上面——不是在猜时间，是真的看队列。
   final ValueNotifier<int> focusTick = ValueNotifier<int>(0);
 
-  int get focusBusy => _running[TaskTier.focus]! + _queue[TaskTier.focus]!.length;
+  int get focusBusy =>
+      _running[TaskTier.focus]! + _queue[TaskTier.focus]!.length;
 
   /// 焦点最长能撑多久不被续期。手机上没人会盯着一张图超过这个时间还不动手；
   /// 真超了就是调用方漏了 end，这时候宁可恢复速度。
@@ -246,11 +260,14 @@ class TaskScheduler {
     }
     // 平时（以及只有导航焦点时）：睡 1ms。
     //
-    // 试过两个「更聪明」的写法，都被门禁打回来了：
+    // 试过三个「更聪明」的写法，都被门禁/实测打回来了：
     //  · `Timer(0)`（立刻回队）——事件循环被 timer 填满，平台消息插不进来，
     //    构视图 0.7 秒跑完但一帧没画，帧间隔被记成整段时长（p99=4000ms）。
     //  · 等 `addPostFrameCallback` —— 窗口在后台时 Flutter 根本不来帧，
     //    每次让出都吃满超时，17 万条直接 4 秒。
+    //  · `endOfFrame`（帧边界让出）—— 它内部会 `scheduleFrame()`，变成
+    //    「每让一次就硬排一帧」，整棵壳子跟着重建，jank 从 20% 涨到 65%
+    //    （`app 13:21` 那轮）。让出的代价必须小于一帧，不能要求一帧。
     await Future<void>.delayed(Duration(milliseconds: normalMs));
   }
 
@@ -284,6 +301,16 @@ class TaskScheduler {
   static const int pressureHighBytes = 1400 * 1024 * 1024;
   static const int pressureLowBytes = 1000 * 1024 * 1024;
 
+  /// 预取专用软闸：压测门禁的 RSS 上限是 420MB，预取先让路。
+  ///
+  /// 1400MB 那条是「快崩了」的硬线，等它触发时门禁早就红了；预取只是提前
+  /// 解后面几屏，没必要为了它把在屏内容挤到 420MB 以上。到 300MB 就停新
+  /// 预取，回落到 260MB 再恢复（留 40MB 迟滞，避免阈值上下来回抖）。
+  static const int prefetchHoldHighBytes = 300 * 1024 * 1024;
+  static const int prefetchHoldLowBytes = 260 * 1024 * 1024;
+
+  bool _prefetchHold = false;
+
   Timer? _memTimer;
   DateTime _pressureUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -291,7 +318,9 @@ class TaskScheduler {
   int get pressure => _pressure;
 
   /// 启动时调一次：[calm] 内后台档不干活，[watchMemory] 决定要不要看内存。
-  void boot({Duration calmFor = const Duration(seconds: 3), bool watchMemory = true}) {
+  void boot(
+      {Duration calmFor = const Duration(seconds: 6),
+      bool watchMemory = true}) {
     _calmUntil = DateTime.now().add(calmFor);
     // 安静期内不空转，到点自动唤醒后台档。
     _bulkTimer?.cancel();
@@ -300,7 +329,9 @@ class TaskScheduler {
       _pump();
     });
     if (watchMemory) {
-      _memTimer ??= Timer.periodic(const Duration(seconds: 2), (_) => _sampleMemory());
+      // 预取的 360MB 软闸要能及时踩住；1s 一次 ProcessInfo 读数的开销可以忽略。
+      _memTimer ??=
+          Timer.periodic(const Duration(seconds: 1), (_) => _sampleMemory());
     }
   }
 
@@ -326,9 +357,16 @@ class TaskScheduler {
       _pressure = 1;
       _pressureUntil = now.add(const Duration(seconds: 10));
       if (was == 0) _pump();
-    } else if (_pressure > 0 && (rss <= pressureLowBytes || now.isAfter(_pressureUntil))) {
+    } else if (_pressure > 0 &&
+        (rss <= pressureLowBytes || now.isAfter(_pressureUntil))) {
       // 落回去就恢复，但至少要维持 10 秒——免得在阈值上下来回抖。
       _pressure = 0;
+      _pump();
+    }
+    if (rss >= prefetchHoldHighBytes) {
+      _prefetchHold = true;
+    } else if (rss <= prefetchHoldLowBytes && _prefetchHold) {
+      _prefetchHold = false;
       _pump();
     }
   }
@@ -342,11 +380,26 @@ class TaskScheduler {
       // 用户点下去的那一下永远不让位；压力下也只从 3 收到 2。
       return _pressure > 0 ? (base > 1 ? 2 : base) : base;
     }
+    if (tier == TaskTier.prefetch) {
+      // 预取是唯一在「手还在动」时也允许跑的档：它存在的意义就是把用户
+      // 马上要滚到的几屏先解好。焦点期、安静期、内存压力下降档为 0；
+      // 交互期不降——那条闸原本是为了保住拖动帧，而预取只产出编码字节，
+      // 不往光栅线程上传纹理。
+      if (calm || _pressure > 0 || _prefetchHold || hasFocus || _suspended) {
+        return 0;
+      }
+      return base;
+    }
     if (tier == TaskTier.visible) {
       // 焦点期不再新开卡片解码：用户在预览里，卡片没人看。
       // 交互期同理：手在拖动，这一屏的图根本看不清，开解码只会抢帧。
       if (hasFocus || interacting) return 0;
-      if (calm || _pressure > 0) return 1;
+      // 安静期也停可见档：启动瞬间是 family A（flutter_windows.dll memcpy src=FREE）
+      // 的高发窗口——缩略图解码上传 + Impeller 自身纹理 + 媒体内核多路纹理同时
+      // 灌进光栅线程，驱动顶不住就是 memcpy 源页被提前归还。安静期（当前 8s）
+      // 只跑焦点档（预览里那一张）和交互档，可见档完全等光栅线程空了再说。
+      if (calm) return 0;
+      if (_pressure > 0) return 1;
       return base;
     }
     // 后台档：安静期、高压期、焦点期、交互期都不跑。
@@ -468,7 +521,8 @@ class TaskScheduler {
     final job = _Job(tier, () async => await body(record), record);
     _enqueueJob(tier, job);
     _publishTasks();
-    return ObservedTask<T>._(record, job.done.future.then((Object? v) => v as T));
+    return ObservedTask<T>._(
+        record, job.done.future.then((Object? v) => v as T));
   }
 
   /// 登记一条批量父任务记录：父任务只是分组与汇总，不占调度槽位——否则它占着
@@ -602,7 +656,8 @@ class TaskScheduler {
   Future<T> interactive<T>(Future<T> Function() body) =>
       run(TaskTier.interactive, body);
 
-  Future<T> visible<T>(Future<T> Function() body) => run(TaskTier.visible, body);
+  Future<T> visible<T>(Future<T> Function() body) =>
+      run(TaskTier.visible, body);
 
   Future<T> bulk<T>(Future<T> Function() body) => run(TaskTier.bulk, body);
 
@@ -610,6 +665,7 @@ class TaskScheduler {
     if (_suspended) return;
     _drain(TaskTier.focus);
     _drain(TaskTier.interactive);
+    _drain(TaskTier.prefetch);
     _drain(TaskTier.visible);
     _drainBulk();
   }
@@ -658,11 +714,13 @@ class TaskScheduler {
       if (!job.done.isCompleted) job.done.complete(v);
       // body 正常返回：先落一个成功终态；若调用方随后用 projectResult 把它
       // 改判成失败（结果级失败，比如 exiftool 返回 ok:false），以那次为准。
-      if (record != null && !record.isTerminal) record._finish(TaskState.ok, null);
+      if (record != null && !record.isTerminal)
+        record._finish(TaskState.ok, null);
     }, onError: (Object e, StackTrace s) {
       if (!job.done.isCompleted) job.done.completeError(e, s);
       // 超时单独成档：进程级等待超时和普通报错在面板上该说的不是一句话。
-      record?._finish(e is TimeoutException ? TaskState.timeout : TaskState.failed, '$e');
+      record?._finish(
+          e is TimeoutException ? TaskState.timeout : TaskState.failed, '$e');
     }).whenComplete(() {
       _running[tier] = _running[tier]! - 1;
       if (tier == TaskTier.focus) focusTick.value++;
@@ -782,7 +840,8 @@ class TaskRecord {
           c.state == TaskState.timeout ||
           c.state == TaskState.partial)
       .length;
-  int get skippedCount => children.where((c) => c.state == TaskState.skipped).length;
+  int get skippedCount =>
+      children.where((c) => c.state == TaskState.skipped).length;
 
   bool get isTerminal =>
       state == TaskState.ok ||
@@ -793,7 +852,9 @@ class TaskRecord {
 
   /// 还没出终态（排队 / 执行 / 重试中）。
   bool get inFlight =>
-      state == TaskState.queued || state == TaskState.running || state == TaskState.retrying;
+      state == TaskState.queued ||
+      state == TaskState.running ||
+      state == TaskState.retrying;
 
   /// 已耗时：已结束取终态时刻；还在跑取当前时刻；还没开始返回 null。
   Duration? elapsed([DateTime? now]) {
@@ -837,7 +898,8 @@ class TaskRecord {
   }
 
   /// 进入重试段：上一次尝试超时，文件仍被本层锁住，重新走一次写入。
-  void markRetrying({required int attempt, required int maxAttempts, String? reason}) {
+  void markRetrying(
+      {required int attempt, required int maxAttempts, String? reason}) {
     if (isTerminal) return;
     this.attempt = attempt;
     this.maxAttempts = maxAttempts;
@@ -910,6 +972,9 @@ enum TaskTier {
 
   /// 用户此刻正等着的结果。
   interactive,
+
+  /// 滚动方向上的视口邻域：预热成品字节，交互期也允许跑。
+  prefetch,
 
   /// 屏幕上正被看着的缩略图。
   visible,

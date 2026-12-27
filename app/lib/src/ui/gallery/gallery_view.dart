@@ -3,6 +3,9 @@
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
 
+/// 上一帧的「页面 | 视图 | 条数」签名，只用来避免同一条 PAGE 日志被刷屏。
+String _pageSig = '';
+
 class GalleryView extends StatelessWidget {
   const GalleryView({
     super.key,
@@ -10,15 +13,40 @@ class GalleryView extends StatelessWidget {
     required this.thumbs,
     required this.items,
     required this.onOpen,
+    required this.selectionController,
   });
 
   final Library lib;
   final ThumbEngine thumbs;
   final List<MediaItem> items;
   final void Function(MediaItem item) onOpen;
+  final TableSelectionController selectionController;
 
   @override
   Widget build(BuildContext context) {
+    // 取证：画廊这一帧到底在渲染哪个页面、拿到多少条。排查「切了页面但画面
+    // 没变」时，先看这一行就知道是没切过去、还是切了但条数是 0。
+    if (traceEnabled) {
+      final sig = '${lib.page}|${lib.view.name}|${items.length}';
+      if (sig != _pageSig) {
+        _pageSig = sig;
+        traceLog('PAGE $sig');
+      }
+    }
+    final sw = traceEnabled ? (Stopwatch()..start()) : null;
+    final out = _build(context);
+    if (sw != null) {
+      sw.stop();
+      final micros = sw.elapsedMicroseconds;
+      BuildBeat.add('gallery', micros);
+      if (micros >= 8000) {
+        traceLog('VIEWBUILD ${lib.page}/${lib.view.name} ms=${micros ~/ 1000}');
+      }
+    }
+    return out;
+  }
+
+  Widget _build(BuildContext context) {
     switch (lib.page) {
       case 'recap':
         return _PageIn(
@@ -70,7 +98,7 @@ class GalleryView extends StatelessWidget {
     // 骨架形态跟视图走（日历给月格骨，列表给行骨），否则「整理中」和
     // 「整理完」之间会跳一下。
     final spec = specOfView(lib.view);
-    if (lib.viewLoading && items.isEmpty) {
+    if ((lib.viewLoading || lib.indexLoading) && items.isEmpty) {
       return wrap(GallerySkeleton(
         lib: lib,
         kind: spec.skeleton,
@@ -99,23 +127,30 @@ class GalleryView extends StatelessWidget {
     }
 
     // 滚动位置仍按「页面 × 视图」记忆，但滚动不再触发渐进补批。
-    Widget scrolled(Widget Function(BuildContext, ScrollController) builder) =>
-        wrap(reveal(
-            ScrollMemory(lib: lib, progressive: false, builder: builder)));
+    Widget scrolled(Widget Function(BuildContext, ScrollController) builder,
+            {bool bar = true}) =>
+        wrap(reveal(ScrollMemory(
+            lib: lib, progressive: false, bar: bar, builder: builder)));
 
     // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
     // 视口附近的内容，预览与多选也能直接使用完整的本地结果集。
     final allItems = lib.filteredForSelection();
+    if (lib.view == LibraryView.table) {
+      // 竖向滚动条由表格自己画在右缘窄槽里（见 table_view.dart 的 build），
+      // 外层这条 24px 轨道不画：它会压在表格最右那一列上。
+      return scrolled(
+          (context, c) => TableView(
+                lib: lib,
+                thumbs: thumbs,
+                items: allItems,
+                onOpen: onOpen,
+                selectionController: selectionController,
+                controller: c,
+              ),
+          bar: false);
+    }
     if (lib.view == LibraryView.list) {
       return scrolled((context, c) => _ListView(
-          lib: lib,
-          thumbs: thumbs,
-          items: allItems,
-          onOpen: onOpen,
-          controller: c));
-    }
-    if (lib.view == LibraryView.folder) {
-      return scrolled((context, c) => FolderView(
           lib: lib,
           thumbs: thumbs,
           items: allItems,
@@ -159,8 +194,14 @@ class GalleryView extends StatelessWidget {
   }
 }
 
-/// 载入骨架：点击后立刻出现，用占位块交代“正在整理”，
-/// 而不是让用户对着上一屏静止画面等几秒。
+/// 载入骨架：切 scope / 首次索引时立刻出现。
+///
+/// 两条硬要求（用户拍定）：
+/// 1. **立刻出**——它挂在 build 路径上，不等任何异步；
+/// 2. **占位尺寸与最终一致**——列宽、行高、间距全部按 `geometry_engine` 的
+///    同一套常数算，而且**不画「正在整理 x / y」那一行**：那一行存在与否会
+///    把下面的网格整体上下推一次，正是「骨架跳一下」的来源。进度改在状态栏
+///    与许可横条里说。
 class GallerySkeleton extends StatelessWidget {
   const GallerySkeleton({
     super.key,
@@ -174,104 +215,236 @@ class GallerySkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final progress = lib.viewProgress;
-    final rows = header ? 10 : 5;
     return Padding(
-      padding:
-          const EdgeInsets.fromLTRB(Insets.xl, Insets.lg, Insets.xl, Insets.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始，
+      // 右缘同样让出 ScrollGutter，否则骨架会比真网格宽 12px。
+      //
+      // 表格是一个例外：它的竖向滚动条装在自己的右缘窄槽里，不再占
+      // ScrollGutter 那条轨道，所以骨格的右缘要和 TableView 一样只留 20。
+      padding: kind == SkeletonKind.table
+          ? const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl)
+          : const EdgeInsets.fromLTRB(
+              Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x5l),
+      child: LayoutBuilder(builder: (context, c) {
+        if (kind == SkeletonKind.calendar) return _calendarBones(c.maxWidth);
+        if (kind == SkeletonKind.table) return _tableBones(c);
+        if (header) return _listBones(c.maxWidth);
+        return _gridBones(c.maxWidth);
+      }),
+    );
+  }
+
+  /// 网格骨：列数与行高取自 `gallery_engine` 的同一套算法。
+  /// - 整齐网格：列宽 = 172 × 密度，行高 = 列宽（正方形）；
+  /// - 列宽瀑布流：列宽 = 208 × 密度，高度按竖图比例拉长；
+  /// - 行式瀑布流：行高 = 260 × 密度，宽度随比例（取 4:3 作为代表值）。
+  Widget _gridBones(double maxWidth) {
+    const gap = galleryLayoutGap;
+    final density = lib.densityScale;
+    var mode = lib.view == LibraryView.grid
+        ? galleryLayoutSquare
+        : lib.view == LibraryView.waterfall
+            ? galleryLayoutCols
+            : galleryLayoutRows;
+    if (mode == galleryLayoutRows && lib.audioContext) mode = galleryLayoutCols;
+    double cardW;
+    double cardH;
+    int maxCols;
+    if (mode == galleryLayoutSquare) {
+      final target = 172 * density;
+      cardW = target;
+      cardH = target;
+      maxCols = 12;
+    } else if (mode == galleryLayoutCols) {
+      final target = 208 * density;
+      cardW = target;
+      cardH = target / 0.78; // 常见竖图比例
+      maxCols = 7;
+    } else {
+      final targetH = 260 * density;
+      cardH = targetH;
+      cardW = targetH * 1.33;
+      maxCols = 12;
+    }
+    final columns =
+        (((maxWidth + gap) / (cardW + gap)).floor()).clamp(2, maxCols);
+    final w = (maxWidth - gap * (columns - 1)) / columns;
+    final h = mode == galleryLayoutSquare ? w : cardH;
+    final rows = ((600 + h) / (h + gap)).ceil().clamp(2, 8);
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      child: Wrap(
+        spacing: gap,
+        runSpacing: gap,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Pal.accentLine, width: 1.4),
-                ),
-                alignment: Alignment.center,
-                child: Container(
-                  width: 3,
-                  height: 3,
-                  decoration: const BoxDecoration(
-                      color: Pal.accent, shape: BoxShape.circle),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '正在整理  ${lib.viewScanned} / ${lib.viewSourceTotal}',
-                style: Tx.faint.copyWith(fontSize: 12),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.chip),
-                  child: LinearProgressIndicator(
-                    value: progress <= 0 ? null : progress,
-                    minHeight: 2,
-                    backgroundColor: const Color(0x0FFFFFFF),
-                    valueColor: const AlwaysStoppedAnimation(Pal.accent),
-                  ),
-                ),
-              ),
-            ],
+          for (var i = 0; i < columns * rows; i++)
+            SizedBox(
+              width: w,
+              height: h,
+              child: _bone(double.infinity, double.infinity, radius: 10),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 列表骨：行高与真实列表一致（42 缩略图 + 12 行距）。
+  Widget _listBones(double maxWidth) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < 10; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                _bone(42, 42, radius: 6),
+                const SizedBox(width: 12),
+                Expanded(child: _bone(double.infinity, 12)),
+                const SizedBox(width: 12),
+                _bone(80, 10),
+              ],
+            ),
           ),
-          const SizedBox(height: 14),
-          Expanded(
-            child: LayoutBuilder(builder: (context, c) {
-              if (kind == SkeletonKind.calendar) {
-                return _calendarBones(c.maxWidth);
-              }
-              if (header) {
-                return ListView.builder(
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: rows,
-                  itemBuilder: (context, index) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        _bone(42, 42, radius: 6),
-                        const SizedBox(width: 12),
-                        Expanded(child: _bone(double.infinity, 12)),
-                        const SizedBox(width: 12),
-                        _bone(80, 10),
-                      ],
-                    ),
+      ],
+    );
+  }
+
+  /// 表格骨：外框 + 分组条 30 + 表头 40 + 行 44 + 底部横滚条 36。
+  ///
+  /// 尺寸和列宽直接读 `table_schema` 的常数与 `_kCols`（同一个 library 的
+  /// part），所以骨架里每根柱子的 x 坐标就是真表头、真格子将要落下的位置——
+  /// 数据到位时只是把灰块换成文字，不是整页重排。
+  Widget _tableBones(BoxConstraints c) {
+    final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
+    final rows =
+        ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
+    final metaW =
+        (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+
+    Widget bar(double w, double hh) => Container(
+          width: w,
+          height: hh,
+          decoration: BoxDecoration(
+            color: Pal.veil,
+            borderRadius: BorderRadius.circular(3),
+          ),
+        );
+
+    /// 右侧元数据列：按真列宽铺，放不下的列直接不建（骨架不需要滚）。
+    Widget metaRow(double cellH, double barH, {double inset = 10}) {
+      final cells = <Widget>[];
+      var x = 0.0;
+      for (var i = 2; i < _kCols.length; i++) {
+        final col = _kCols[i];
+        if (x + col.width > metaW) break;
+        cells.add(Container(
+          width: col.width,
+          height: cellH,
+          padding: EdgeInsets.symmetric(horizontal: inset),
+          alignment: Alignment.centerLeft,
+          child: bar(col.width * 0.42, barH),
+        ));
+        x += col.width;
+      }
+      return Expanded(child: Row(children: cells));
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _cBody,
+        borderRadius: BorderRadius.circular(Radii.panel),
+        border: Border.all(color: _cFrame),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(Radii.panel),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              height: _kGroupH,
+              color: _cGroupBar,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: [
+                  bar(30, 8),
+                  const SizedBox(width: 34),
+                  bar(38, 8),
+                  const SizedBox(width: 34),
+                  bar(24, 8),
+                ],
+              ),
+            ),
+            Container(
+              height: _kHeadH,
+              color: _cHead,
+              child: Row(
+                children: [
+                  SizedBox(width: _kRowNoW, child: Center(child: bar(10, 10))),
+                  Container(
+                    width: _kNameW,
+                    padding: const EdgeInsets.only(left: 12, right: 10),
+                    alignment: Alignment.centerLeft,
+                    child: bar(56, 10),
                   ),
-                );
-              }
-              const gap = 8.0;
-              final columns =
-                  ((c.maxWidth + gap) / (188 + gap)).floor().clamp(2, 8);
-              final w = (c.maxWidth - gap * (columns - 1)) / columns;
-              return GridView.builder(
+                  metaRow(_kHeadH, 10),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
                 physics: const NeverScrollableScrollPhysics(),
-                padding: EdgeInsets.zero,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: gap + 14,
-                  crossAxisSpacing: gap,
-                  childAspectRatio: w / (w * 0.78 + 30),
-                ),
-                itemCount: columns * rows,
-                itemBuilder: (context, index) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                itemExtent: _kRowH,
+                itemCount: rows,
+                itemBuilder: (context, i) => Row(
                   children: [
-                    Expanded(
-                        child: _bone(double.infinity, double.infinity,
-                            radius: 10)),
-                    const SizedBox(height: 7),
-                    _bone(w * 0.62, 9),
-                    const SizedBox(height: 5),
-                    _bone(w * 0.34, 8),
+                    SizedBox(width: _kRowNoW, child: Center(child: bar(9, 9))),
+                    Container(
+                      width: _kNameW,
+                      padding: const EdgeInsets.only(left: 12, right: 10),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Pal.veil,
+                              borderRadius: BorderRadius.circular(Radii.chip),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          bar(_kNameW * 0.42, 11),
+                        ],
+                      ),
+                    ),
+                    metaRow(_kRowH, 9),
                   ],
                 ),
-              );
-            }),
-          ),
-        ],
+              ),
+            ),
+            SizedBox(
+              height: _kStripH,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: Pal.veil,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: Insets.md),
+                    bar(44, 9),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -323,7 +496,7 @@ class GallerySkeleton extends StatelessWidget {
                       height: 144,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: const Color(0x08FFFFFF),
+                          color: Pal.veilSoft,
                           borderRadius: BorderRadius.circular(Radii.control),
                         ),
                       ),
@@ -340,7 +513,7 @@ class GallerySkeleton extends StatelessWidget {
         width: width,
         height: height,
         decoration: BoxDecoration(
-          color: const Color(0x0DFFFFFF),
+          color: Pal.veil,
           borderRadius: BorderRadius.circular(radius),
         ),
       );
@@ -406,15 +579,10 @@ class GroupFilterBar extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
         decoration: BoxDecoration(
-          color: selected
-              ? Pal.accent.withValues(alpha: 0.16)
-              : const Color(0x0FFFFFFF),
+          // 选中态只用填充和字色两级表达，不再描边。
+          // 之前每一颗都是「填充 + 1px 边」，一排胶囊先读成线框、再读成标签。
+          color: selected ? Pal.accent.withValues(alpha: 0.16) : Pal.veilHover,
           borderRadius: BorderRadius.circular(Radii.pill),
-          border: Border.all(
-            color: selected
-                ? Pal.accent.withValues(alpha: 0.55)
-                : const Color(0x14FFFFFF),
-          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -424,7 +592,7 @@ class GroupFilterBar extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? Pal.accent : const Color(0xB3FFFFFF),
+                color: selected ? Pal.accent : Pal.text2,
               ),
             ),
             const SizedBox(width: 5),
@@ -432,9 +600,7 @@ class GroupFilterBar extends StatelessWidget {
               '$count',
               style: TextStyle(
                 fontSize: 10,
-                color: selected
-                    ? Pal.accent.withValues(alpha: 0.8)
-                    : const Color(0x66FFFFFF),
+                color: selected ? Pal.accent.withValues(alpha: 0.8) : Pal.text4,
               ),
             ),
           ],

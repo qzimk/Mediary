@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
-import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 import 'dart:ui_web' as ui_web;
 
@@ -38,34 +37,6 @@ Future<Uint8List> readFileBytes(web.File file) {
 Future<String> readFileText(web.File file) async {
   final bytes = await readFileBytes(file);
   return utf8.decode(bytes, allowMalformed: true);
-}
-
-/// Folder picker: uses the standard webkitdirectory input.
-Future<web.FileList?> pickFolder() {
-  final input = web.document.createElement('input') as web.HTMLInputElement;
-  input.type = 'file';
-  input.multiple = true;
-  input.setAttribute('webkitdirectory', '');
-  input.setAttribute('directory', '');
-  final completer = Completer<web.FileList?>();
-  input.onchange = ((web.Event event) {
-    if (!completer.isCompleted) {
-      completer.complete(input.files);
-    }
-  }).toJS;
-  input.click();
-  return completer.future;
-}
-
-String relativePathOf(web.File file) {
-  try {
-    final value = file.getProperty('webkitRelativePath'.toJS);
-    if (value.isUndefinedOrNull) return file.name;
-    final path = (value as JSString).toDart;
-    return path.isEmpty ? file.name : path;
-  } catch (_) {
-    return file.name;
-  }
 }
 
 String objectUrlFor(Uint8List bytes, String mime) {
@@ -130,7 +101,7 @@ web.HTMLIFrameElement buildIframe(String html, {String sandbox = ''}) {
   iframe.style.width = '100%';
   iframe.style.height = '100%';
   iframe.style.border = 'none';
-  iframe.style.background = '#0d1014';
+  iframe.style.background = '#101010';
   return iframe;
 }
 

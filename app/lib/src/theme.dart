@@ -1,37 +1,120 @@
 import 'package:flutter/material.dart';
+import 'design/palette.dart';
 import 'design/tokens.dart';
 
+/// 色板门面：**只有名字，没有色值**。
+///
+/// 每一个 `Pal.xxx` 都是一个标记（[Slot]）的可读别名，真正的取值在
+/// `design/palette.dart` 的 [neutralDark] 里——那边一张表决定「这套主题
+/// 给每个标记配什么颜色」。换主题就是换那张表（再指 [activePalette]），
+/// 调用点一行都不用动。
+///
+/// 为什么这里不是 `static const`：const 拿不到运行时的主题。代价是个别
+/// 「整棵子树都是 const」的调用点要摘掉 const（编译器会逐个报出来），
+/// 换来的是真的能切主题，而不是把色值永远焊死在代码里。
 class Pal {
-  // 2026-12-07 · 数值全部对齐 Figma 参考工程的 `:root`（zinc 系）。
-  // 以前这里是「接近 zinc 的一手调色」：bg1 偏 1 个色阶、text 是 #FAFAFA
-  // 而不是 #F4F4F5、muted 是 #7A7A83 而不是 #71717A。单看一张截图看不出，
-  // 但在同一套 token 里混两种近似值，等于每个组件都在自己决定"灰到哪算灰"。
-  static const Color bg = Color(0xFF09090B); // canvas
-  static const Color bg1 = Color(0xFF111113); // surface-1
-  static const Color bg2 = Color(0xFF18181B); // surface-2
-  static const Color bg3 = Color(0xFF212124); // surface-3
-  static const Color bg4 = Color(0xFF27272A); // surface-hover
-  static const Color line = Color(0x12FFFFFF);
-  static const Color lineStrong = Color(0x22FFFFFF);
-  static const Color text = Color(0xFFF4F4F5);
-  static const Color text2 = Color(0xFFA1A1AA);
-  static const Color text3 = Color(0xFF71717A);
-  static const Color text4 = Color(0xFF52525B);
-  // 强调色也中性化：全靠明度分层，不靠色相。要表达「这是重点」就用更亮的白。
-  static const Color accent = Color(0xFFFAFAFA); // focus
-  static const Color accent2 = Color(0xFFFFFFFF);
-  static const Color accentSoft = Color(0x14FFFFFF);
-  static const Color accentLine = Color(0x38FFFFFF);
-  // 收藏是唯一允许有彩色的地方（心是粉的），因为它表达的是用户自己的态度。
-  static const Color heart = Color(0xFFF472B6); // favorite
-  static const Color green = Color(0xFF84A98C); // ready
-  static const Color danger = Color(0xFFEF4444);
+  // ---- 结构面 ----
+  /// 窗口最底（canvas）
+  static Color get bg => slot(Slot.canvas);
+  /// 侧栏 / 次级面
+  static Color get bg1 => slot(Slot.surface1);
+  /// 卡片、面板默认底
+  static Color get bg2 => slot(Slot.surface2);
+  /// 悬停面、嵌入层
+  static Color get bg3 => slot(Slot.surface3);
+  /// 输入框、选中底
+  static Color get bg4 => slot(Slot.surface4);
+
+  static Color get line => slot(Slot.line);
+  static Color get lineStrong => slot(Slot.lineStrong);
+  static Color get text => slot(Slot.text1);
+  static Color get text2 => slot(Slot.text2);
+  static Color get text3 => slot(Slot.text3);
+  static Color get text4 => slot(Slot.text4);
+
+  // 强调色中性化：全靠明度分层，不靠色相。要表达「这是重点」就用更亮的白。
+  static Color get accent => slot(Slot.accent);
+  static Color get accent2 => slot(Slot.accent2);
+  static Color get accentSoft => slot(Slot.accentSoft);
+  static Color get accentLine => slot(Slot.accentLine);
+  /// 放在强调底上的字（深色墨）
+  static Color get onAccent => slot(Slot.onAccent);
+
+  // ---- 叠层（白色 alpha）：悬停 / 按下 / 选中 ----
+  static Color get veilFaint => slot(Slot.veilFaint);
+  static Color get veilSoft => slot(Slot.veilSoft);
+  static Color get veil => slot(Slot.veil);
+  static Color get veilHover => slot(Slot.veilHover);
+  static Color get veilStrong => slot(Slot.veilStrong);
+  static Color get veilPress => slot(Slot.veilPress);
+  static Color get veilFirm => slot(Slot.veilFirm);
+  static Color get outline => slot(Slot.outline);
+  /// 键盘焦点环：鼠标点选不画（focus-visible 语义），只在键盘落点出现。
+  static Color get focusRing => slot(Slot.focusRing);
+
+  // ---- 压在画面上的墨色（字与图标） ----
+  static Color get inkFaint => slot(Slot.inkFaint);
+  static Color get inkSoft => slot(Slot.inkSoft);
+  static Color get ink => slot(Slot.ink);
+  static Color get inkStrong => slot(Slot.inkStrong);
+  static Color get inkHigh => slot(Slot.inkHigh);
+  static Color get inkMax => slot(Slot.inkMax);
+
+  // ---- 画面底 ----
+  static Color get mediaWell => slot(Slot.mediaWell);
+  static Color get mediaWellSoft => slot(Slot.mediaWellSoft);
+  static Color get mediaWellFaint => slot(Slot.mediaWellFaint);
+  static Color get mediaScrimSoft => slot(Slot.mediaScrimSoft);
+  static Color get mediaScrim => slot(Slot.mediaScrim);
+  static Color get mediaScrimStrong => slot(Slot.mediaScrimStrong);
+  static Color get mediaVeil => slot(Slot.mediaVeil);
+  static Color get shadow => slot(Slot.shadow);
+  static Color get shadowStrong => slot(Slot.shadowStrong);
+  static Color get shadowHeavy => slot(Slot.shadowHeavy);
+
+  // ---- 语义 ----
+  /// 就绪 / 在线 / 成功（原 `Pal.green`）
+  static Color get ok => slot(Slot.ok);
+  static Color get okSurface => slot(Slot.okSurface);
+  /// 危险 / 失败 / 删除
+  static Color get danger => slot(Slot.danger);
+  static Color get dangerSurface => slot(Slot.dangerSurface);
+  static Color get dangerLine => slot(Slot.dangerLine);
+  /// 提醒（可继续，但要注意）
+  static Color get warn => slot(Slot.warn);
+  /// 中性信息（「自动」「演示」这类说明性高亮）
+  static Color get info => slot(Slot.info);
+  static Color get infoSurface => slot(Slot.infoSurface);
+  /// 关注度偏低
+  static Color get attention => slot(Slot.attention);
+  /// 收藏（用户自己的态度；原 `Pal.heart`）
+  static Color get favorite => slot(Slot.favorite);
 
   /// 纸张：文档预览的底色。它是整个深色界面里唯一「亮面」，
   /// 靠这一块白纸把 A4 一类的东西跟照片区分开（Figma 的 .doc-preview）。
-  static const Color paper = Color(0xFFDEDDD8);
+  static Color get paper => slot(Slot.paper);
   /// 纸上的字迹线：不是真字，只是三根线示意「这页有字」。
-  static const Color paperInk = Color(0xFFA9A8A2);
+  static Color get paperInk => slot(Slot.paperInk);
+
+  // ---- 滚动条抓手 ----
+  //
+  // 组件（[SlimScrollbar]）只认这几个名字，不再出现任何色值；竖向、横向、
+  // 以后任何复用它的地方都读同一份。四档只改透明度、不改色相——静止时淡到
+  // 几乎看不见，拖动时满亮度。块状抓手（[scrollGrab*]）与指示线
+  // [scrollLine] 不是同一个东西：前者是滑块，后者只回答「滚到哪」。
+  static Color get scrollGrab => slot(Slot.scrollGrab);
+  /// 静止档：只剩一个影子。
+  static Color get scrollGrabIdle => slot(Slot.scrollGrabIdle);
+  /// 刚滚过一段、还没悬停：淡。
+  static Color get scrollGrabAwake => slot(Slot.scrollGrabAwake);
+  /// 悬停。
+  static Color get scrollGrabHover => slot(Slot.scrollGrabHover);
+  /// 拖动：满亮度。
+  static Color get scrollGrabDrag => slot(Slot.scrollGrabDrag);
+  /// 轨道：极淡的一条 1px 线，只在悬停 / 滚动时出现。
+  static Color get scrollTrack => slot(Slot.scrollTrack);
+  /// 滚动指示横线：纯白，三档反馈交给粗细（3 静止 / 4 悬停 / 6 拖动）。
+  static Color get scrollLine => slot(Slot.scrollLine);
 }
 
 /// 字重系统。
@@ -106,83 +189,171 @@ class Tx {
   // 以前这里是 19 / 12.5 / 11.5 / 10.5 / 11 ——半像素的字号在单张卡上看不出，
   // 但它让"标题比正文大多少"变成一堆 0.5 的碎差，层级全靠颜色在撑。现在每一档
   // 都能对上稿子里的一个 token：xs=10 sm=12 base=13 md=15 lg=18 xl=24。
-  static const h1 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
-  static const h2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
+  //
+  // 这些样式带当前主题的文字色，所以是 getter 而不是 const：色值随主题走。
+  static TextStyle get h1 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
+  static TextStyle get h2 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
   /// 首页 / 页面级大标题（Figma 的 24px 那一档）
-  static const display = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 24, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.4, height: 1.15);
+  static TextStyle get display => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 24, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.4, height: 1.15);
   /// 区块标题（Figma 的 18px 那一档）
-  static const h3 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
-  static const body = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 13, color: Pal.text, height: 1.5);
-  static const body2 = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text2, height: 1.5);
-  static const dim = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text3, height: 1.5);
-  static const faint = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10, color: Pal.text4, height: 1.4);
-  static const label = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
+  static TextStyle get h3 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
+  static TextStyle get body => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 13, color: Pal.text, height: 1.5);
+  static TextStyle get body2 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text2, height: 1.5);
+  static TextStyle get dim => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text3, height: 1.5);
+  static TextStyle get faint => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10, color: Pal.text4, height: 1.4);
+  static TextStyle get label => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
   /// 分组标签 / 目录项（Figma .section-name：12 / 500，无大写无字距）
-  static const section = TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text2, height: 1.2);
-  static const mono = TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', fontFamilyFallback: FontStack.fallback, height: 1.6);
+  static TextStyle get section => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text2, height: 1.2);
+  static TextStyle get mono => TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', fontFamilyFallback: FontStack.fallback, height: 1.6);
 
   /// 数字专用：等宽字形（tabular figures）。
   /// 体积、数量、时长会随加载进度变化，比例字形会让整行文字左右抖一下；
   /// 等宽后「3.40 KB → 12.10 KB」只是数字变宽，位置不动。
-  static const num = TextStyle(
+  static TextStyle get num => TextStyle(
     fontFamily: family,
     fontFamilyFallback: FontStack.fallback,
     fontSize: 12,
     color: Pal.text2,
     height: 1.4,
-    fontFeatures: [FontFeature.tabularFigures()],
+    fontFeatures: const [FontFeature.tabularFigures()],
   );
 }
 
 ThemeData mediaryTheme({String fontFamily = Tx.family}) {
-  final base = ThemeData.dark(useMaterial3: true);
+  // 明暗跟着当前生效的色板走：高对比档也是深/浅两套，不能靠亮度反推。
+  final light = activePalette.isLight;
+  final base = light
+      ? ThemeData.light(useMaterial3: true)
+      : ThemeData.dark(useMaterial3: true);
   final textTheme = base.textTheme.apply(
     bodyColor: Pal.text,
     displayColor: Pal.text,
     fontFamily: fontFamily,
   );
+  final scheme = light
+      ? ColorScheme.light(
+          primary: Pal.accent,
+          onPrimary: Pal.onAccent,
+          secondary: Pal.accent2,
+          surface: Pal.bg2,
+          onSurface: Pal.text,
+          error: Pal.danger,
+        )
+      : ColorScheme.dark(
+          primary: Pal.accent,
+          onPrimary: Pal.onAccent,
+          secondary: Pal.accent2,
+          surface: Pal.bg2,
+          onSurface: Pal.text,
+          error: Pal.danger,
+        );
   return base.copyWith(
     scaffoldBackgroundColor: Pal.bg,
     canvasColor: Pal.bg,
-    colorScheme: const ColorScheme.dark(
-      primary: Pal.accent,
-      onPrimary: Color(0xFF09090B),
-      secondary: Pal.accent2,
-      surface: Pal.bg2,
-      onSurface: Pal.text,
-      error: Pal.danger,
-    ),
+    colorScheme: scheme,
     splashFactory: NoSplash.splashFactory,
     highlightColor: Colors.transparent,
-    hoverColor: const Color(0x0DFFFFFF),
+    hoverColor: Pal.veilHover,
+    focusColor: Pal.focusRing,
     dividerColor: Pal.line,
     textTheme: textTheme,
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: Pal.accent,
+      selectionColor: Pal.accentSoft,
+      selectionHandleColor: Pal.accent,
+    ),
     tooltipTheme: TooltipThemeData(
-      // 浮层统一用 bg3（#212124）这一档中性面。原来这里是 0xFF20252E：
-      // 12-05 换 zinc 时漏掉的一处冷蓝，和旁边菜单的 0xFF14181E 是一个病。
-      decoration: const BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
-      textStyle: const TextStyle(fontSize: 11, color: Pal.text2),
+      // 浮层统一用 bg3 这一档中性面（原来是 0xFF20252E，换 zinc 时漏掉的
+      // 一处冷蓝；冷蓝已随去色相一并清掉）。
+      decoration: BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
+      textStyle: TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
+    ),
+    // 弹出层（菜单 / 对话框 / 下拉）与其中可点行的悬停一律圆角。
+    // Material 默认给的是方形悬停面：菜单项、对话框按钮、列表行悬停时
+    // 一块直角色块贴满整行，和浮层本身的 Radii.sheet 圆角打架。这里在
+    // 主题层一次收口，新弹窗不用逐个记得设 shape；菜单项另见
+    // common.dart 的 menuItemStyle()（MenuItemButton 没有主题入口）。
+    // 规则见 docs/设计系统.md §7。
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        elevation: const WidgetStatePropertyAll(24),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Pal.bg3,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: Pal.bg2,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dropdownMenuTheme: DropdownMenuThemeData(
+      menuStyle: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    listTileTheme: const ListTileThemeData(
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
     ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: WidgetStateProperty.all(6),
       radius: const Radius.circular(8),
-      thumbColor: WidgetStateProperty.all(const Color(0x22FFFFFF)),
+      thumbColor: WidgetStateProperty.all(Pal.lineStrong),
     ),
   );
 }
 
-Color parseHex(String? hex, {Color fallback = Pal.bg3}) {
-  if (hex == null || hex.isEmpty) return fallback;
+Color parseHex(String? hex, {Color? fallback}) {
+  final fb = fallback ?? Pal.bg3;
+  if (hex == null || hex.isEmpty) return fb;
   try {
     final clean = hex.replaceFirst('#', '');
     final value = int.parse(clean, radix: 16);
     return value > 0xFFFFFF ? Color(value) : Color(0xFF000000 | value);
   } catch (_) {
-    return fallback;
+    return fb;
   }
-}
-
-Color tintFor(double hue, {double saturation = 0.26, double lightness = 0.2, double alpha = 1}) {
-  return HSLColor.fromAHSL(alpha, hue, saturation, lightness).toColor();
 }

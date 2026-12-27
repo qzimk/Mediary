@@ -4,21 +4,23 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, compute;
 import 'package:flutter/painting.dart' show HSLColor;
 import 'package:image/image.dart' as img;
 
 import 'models.dart';
 import 'classify.dart';
-import 'design/shimmer.dart';
 import 'imps/audition.dart';
 import 'imps/cover.dart';
 import 'imps/local_service.dart';
 import 'imps/mesh.dart';
+import 'imps/mesh_texture.dart';
 import 'imps/zip.dart';
 import 'perf.dart';
+import 'perf/frames.dart';
 import 'perf/tasks.dart';
 import 'plat/files.dart';
+import 'plat/thumb_cache.dart';
 import 'plat/thumbs.dart';
 import 'plat/trace.dart';
 
@@ -33,6 +35,7 @@ class ThumbResult {
     this.failed = false,
     this.direct = false,
     this.deferred = false,
+    this.cached = false,
   });
 
   final Uint8List? bytes;
@@ -43,11 +46,31 @@ class ThumbResult {
   final int? height;
   final bool failed;
 
+  /// 这张成品来自内存/磁盘缓存，没有走冷解码。
+  ///
+  /// 卡片据此选择「快速入场」：滚动期间也允许把已经解好的图画出来（密度仍
+  /// 由 [ThumbPace] 的时间闸控制），而冷解码结果继续等手停下来再入场。
+  final bool cached;
+
   /// 小图直接复用原文件字节，没有经过解码 → 重编码，和微信的做法一致。
   final bool direct;
 
   /// 因为正在滚动而没有真正生成；滚动停止后卡片会重新请求。
   final bool deferred;
+
+  /// 复制一份并标记为「缓存命中」。缓存里的成品都带这个标记，第一次冷解码
+  /// 返回给调用方的那一份不带——两者在卡片那颗「能不能现在画」的判断里不同。
+  ThumbResult cachedCopy() => ThumbResult(
+        bytes: bytes,
+        aspect: aspect,
+        color: color,
+        duration: duration,
+        width: width,
+        height: height,
+        failed: failed,
+        direct: direct,
+        cached: true,
+      );
 }
 
 /// 缩略图管线里的重型渲染（PPT / 模型 / PDF / 视频首帧）走 [TaskTier.bulk]：
@@ -82,7 +105,16 @@ class ThumbEngine {
   final Map<String, Future<ThumbResult>> _pending = {};
   final List<String> _lru = [];
   int _bytesUsed = 0;
-  static const int _byteBudget = 96 * 1024 * 1024;
+
+  /// 内存缓存预算：64MB / 500 条。
+  ///
+  /// 曾试过 256MB / 3000 条，S5 实测 RSS 峰值 590MB；退到 96MB 仍有 421.9MB，
+  /// 都超过门禁 420MB 的硬线。最后落到 64MB，把「快」主要交给预取和入场闸门，
+  /// 而不是囤成品。
+  /// 这里存的是**编码后的成品字节**（JPEG/PNG，几十 KB 一张），不是解码后的
+  /// 纹理——纹理仍由 Flutter 的 ImageCache 管，额度没动。
+  static const int _byteBudget = 64 * 1024 * 1024;
+  static const int _entryBudget = 500;
 
   int get cachedCount => _cache.length;
   int get cachedBytes => _bytesUsed;
@@ -97,7 +129,47 @@ class ThumbEngine {
   int get failCount => _failCount;
   int get cacheHits => _hitCount;
   int get cacheMisses => _missCount;
-  double get cacheHitRate => (_hitCount + _missCount) == 0 ? 0 : _hitCount / (_hitCount + _missCount);
+  double get cacheHitRate =>
+      (_hitCount + _missCount) == 0 ? 0 : _hitCount / (_hitCount + _missCount);
+
+  /* ---------------- 视口预取 ----------------
+     滚动的时候，卡片一进带就请求缩略图，但用户真正停下来只看最后那一屏。
+     旧策略是滚动期一律不冷解码，所以停手后还要从零开始一张张解。
+
+     预取把「解码」和「显示」拆开：滚动期间在后台把视口前后几屏的成品字节
+     先解好放进内存缓存（同时落盘），不解码纹理、不碰 ImageCache。等卡片
+     真的滚进来，request 直接命中内存/磁盘，只剩一次纹理上传——屏幕上看
+     到的就是「图已经在，只是刚贴上来」。
+
+     预取不走 TaskScheduler 的四档：它在交互期也要跑（这正是它的价值），
+     所以自己限并发；命中内存/磁盘后立刻让位。 */
+
+  /// 预取并发。3 路是「跟得上慢滚、又不把 UI 饿着」的折中；重型条目
+  /// （视频抽帧/PDF 渲染/模型光栅）单独限 1 路。
+  // 门禁 RSS 420MB 是硬线：预取并发/窗口不能按「越多越快」无限放大。
+  // 1 路 + 48 条窗口：一次只有一张原图在预取，峰值可控。
+  static const int _prefetchMax = 1;
+  static const int _prefetchHeavyMax = 1;
+  static const int _prefetchWindowMax = 48;
+  // 源文件超过 4MB 的不预取：解码一张 20MB 原图会临时吃掉上百 MB，
+  // 足以把 420MB 门禁顶穿。大图等用户停手后由 visible 一次解一张。
+  static const int _prefetchMaxSourceBytes = 4 * 1024 * 1024;
+  static const Duration _prefetchMinGap = Duration(milliseconds: 32);
+
+  final List<_PrefetchJob> _prefetchQueue = <_PrefetchJob>[];
+  final Set<String> _prefetchQueued = <String>{};
+  int _prefetchRunning = 0;
+  int _prefetchHeavyRunning = 0;
+  DateTime _prefetchPumpAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 手是否还在动（滚轮 / 拖滚动条 / 交互宽限内）。卡片用它决定要不要走
+  /// 「缓存命中立即入场」的快车道。
+  bool get handBusy =>
+      scrollPaused || _scrubbing || TaskScheduler.instance.interacting;
+
+  /// 某个面是否已经由卡片报过真实宽度。没报过就按默认 480 预取，会和卡片
+  /// 实际要的 300 左右生成两把不同的缓存键，白解一遍；所以宁可不预取。
+  final Set<String> _surfaceReady = <String>{};
 
   /* ---------------- 滚动期暂停解码 ----------------
      快速滚动时一屏一屏的卡片都会请求缩略图，真正留在屏幕上的却只有最后那
@@ -111,6 +183,10 @@ class ThumbEngine {
   // 否则 jumpTo 每帧重设的 800ms 窗口会让「停下来的那一屏」一直等不到图。
   static DateTime? _pausedUntil;
 
+  /// 用户是否已经真的滚过。启动后的「安静期」里不预取，避免和首批解析抢
+  /// CPU；但用户一旦开始滚动，就说明他要看内容，预取立刻开闸。
+  static bool _sawScroll = false;
+
   bool get scrollPaused {
     if (_scrubbing) return true;
     final until = _pausedUntil;
@@ -118,9 +194,8 @@ class ThumbEngine {
   }
 
   void beginScroll() {
+    _sawScroll = true;
     _pausedUntil = DateTime.now().add(const Duration(milliseconds: 800));
-    // 整面都是占位的时候把扫光停掉：快速位移里看不清，但每帧仍在重画。
-    setShimmerQuiet(true);
     // 新的滚动打断上一次的"停手"倒计时；同时留一个看门狗，
     // 万一 ScrollEnd 漏发，900ms 后也会自己醒来（不会把解码永久锁死）。
     _wakeTimer?.cancel();
@@ -163,7 +238,6 @@ class ThumbEngine {
       return;
     }
     _pausedUntil = null;
-    setShimmerQuiet(false);
     scrollSignal.value++;
   }
 
@@ -184,11 +258,11 @@ class ThumbEngine {
     _scrubRelease = null;
     if (_scrubbing) return;
     _scrubbing = true;
+    _sawScroll = true;
     _scrubDecodeStarts = 0;
     _scrubLoadMore = 0;
     _wakeTimer?.cancel();
     _wakeTimer = null;
-    setShimmerQuiet(true);
     scrubSignal.value = true;
   }
 
@@ -237,7 +311,6 @@ class ThumbEngine {
     _pausedUntil = null;
     _wakeTimer?.cancel();
     _wakeTimer = null;
-    setShimmerQuiet(false);
     scrubSignal.value = false;
     perfMark('scrub', data: {
       'decodeStarts': _scrubDecodeStarts,
@@ -258,43 +331,45 @@ class ThumbEngine {
     _failCount = 0;
     _hitCount = 0;
     _missCount = 0;
+    stopPrefetch();
   }
 
   /// PRD 2.1 §6.3: a changed or removed file must not keep serving its old
   /// preview from cache.
   void invalidate(MediaItem item) {
-    final key = item.cacheKey;
-    final result = _cache.remove(key);
-    if (result != null) _bytesUsed -= result.bytes?.length ?? 0;
-    _lru.remove(key);
-    _pending.remove(key);
+    for (final surface in _surfaces) {
+      final key = _memKey(item, surface);
+      final result = _cache.remove(key);
+      if (result != null) _bytesUsed -= result.bytes?.length ?? 0;
+      _lru.remove(key);
+      _pending.remove(key);
+      _prefetchQueued.remove(key);
+    }
+    _prefetchQueue.removeWhere((job) => job.item.id == item.id);
   }
 
-  Future<ThumbResult> request(MediaItem item) {
-    final key = item.cacheKey;
+  /// 内存缓存的键：条目身份 + 面。
+  ///
+  /// 同一张图在网格（176）和预览（480）是两个不同成品，不能共用一条缓存，
+  /// 否则谁先算出来谁就决定了另一个面的画质。
+  String _memKey(MediaItem item, String surface) => '${item.cacheKey}|$surface';
+
+  Future<ThumbResult> request(
+    MediaItem item, {
+    String surface = thumbSurfaceGrid,
+  }) {
+    final key = _memKey(item, surface);
     final hit = _cache[key];
     if (hit != null) {
       _hitCount++;
       _touch(key);
-      return Future.value(hit);
+      return Future.value(hit.cached ? hit : hit.cachedCopy());
     }
     final pending = _pending[key];
     if (pending != null) return pending;
-    // 滚动中不做冷解码：返回占位，等在屏的卡片于滚动停止后重新请求。
-    // 交互期同理：用户手还在拖动，这一屏的图看不清，也不该开解码抢帧。
-    if (scrollPaused || TaskScheduler.instance.interacting) {
-      if (_scrubbing) _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
-      return Future.value(ThumbResult(
-        aspect: item.aspect ?? _defaultAspect(item.kind),
-        color: _hueColor(item),
-        width: item.width,
-        height: item.height,
-        deferred: true,
-      ));
-    }
-    // 焦点期（用户在预览里）同理：卡片没人看。而且这时候连队都不排——
-    // 排进去再被取消，白占一次队列和一次状态回调。焦点结束由关闭预览那边
-    // 发一次 scrollSignal 叫在屏卡片重新请求。
+    // 焦点期（用户在预览里）：卡片没人看。连队都不排——排进去再被取消，
+    // 白占一次队列和一次状态回调。焦点结束由关闭预览那边发一次 scrollSignal
+    // 叫在屏卡片重新请求。必须放在滚动分支前面：预览里手也可能在动。
     if (TaskScheduler.instance.hasFocus) {
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind),
@@ -304,32 +379,87 @@ class ThumbEngine {
         deferred: true,
       ));
     }
+    // 拖滚动条：中间那些屏用户根本不停，只查磁盘成品，不做冷解码。
+    if (_scrubbing) {
+      _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
+      return _pausedResult(item, surface);
+    }
+    // 手在滚/拖时只查磁盘成品，不做冷解码。S1 实测：交互期冷解码会把
+    // 帧预算从基线的 0.45% 顶到 8.7%（buildMax 46ms）——跟手指抢的就是
+    // 当前这一帧。真正让「停下来就有图」的是预取队列提前准备的成品，
+    // 不是滚动中临场解码。
+    final handBusy = scrollPaused || TaskScheduler.instance.interacting;
     _missCount++;
+    if (handBusy) return _pausedResult(item, surface);
 
-    final future = _build(item).then((result) {
-      _cache[key] = result;
-      _touch(key);
-      _bytesUsed += result.bytes?.length ?? 0;
-      item.thumbFailed = result.failed;
-      // The dominant colour is part of the classification inputs (PRD §8.2),
-      // so publish it back onto the item once the thumbnail exists.
-      final color = result.color;
-      if (!result.failed && color != null && color.startsWith('#') && color.length == 7) {
-        item.dominant = color;
-      }
-      if (result.failed) {
-        _failCount++;
-      } else {
-        _okCount++;
-      }
-      _trim();
+    final future = _build(item, surface).then((result) {
+      _remember(key, item, result);
       return result;
     }).whenComplete(() {
       _pending.remove(key);
+      ThumbGauge.add(-1);
     });
 
     _pending[key] = future;
+    ThumbGauge.add(1);
     return future;
+  }
+
+  /// 滚动/交互期的请求：先看一眼磁盘缓存，命中就出图，未命中才延后。
+  ///
+  /// 只读一次小文件（命中后整张缩略图几十 KB），不解码原图、不起 ffmpeg，
+  /// 所以可以放在滚动路径上。没命中的冷活仍然留给停手后的队列。
+  Future<ThumbResult> _pausedResult(MediaItem item, String surface) async {
+    final key = _diskKeyOf(item, surface);
+    if (key != null) {
+      final hit = await ThumbCache.instance.read(key);
+      if (hit != null) {
+        if (hit.width != null) item.width = hit.width;
+        if (hit.height != null) item.height = hit.height;
+        _hitCount++;
+        // 磁盘命中同样写回内存：下一次同屏重建/tab 切换不再读盘。
+        final result = ThumbResult(
+          bytes: hit.bytes,
+          aspect: hit.aspect,
+          color: hit.color,
+          width: hit.width,
+          height: hit.height,
+          cached: true,
+        );
+        _remember(_memKey(item, surface), item, result);
+        return result;
+      }
+    }
+    return ThumbResult(
+      aspect: item.aspect ?? _defaultAspect(item.kind),
+      color: _hueColor(item),
+      width: item.width,
+      height: item.height,
+      deferred: true,
+    );
+  }
+
+  /// 把一份成品放进内存缓存并刷新条目上的派生字段。请求与预取共用。
+  void _remember(String key, MediaItem item, ThumbResult result) {
+    _cache[key] = result.cached ? result : result.cachedCopy();
+    _touch(key);
+    _bytesUsed += result.bytes?.length ?? 0;
+    item.thumbFailed = result.failed;
+    // The dominant colour is part of the classification inputs (PRD §8.2),
+    // so publish it back onto the item once the thumbnail exists.
+    final color = result.color;
+    if (!result.failed &&
+        color != null &&
+        color.startsWith('#') &&
+        color.length == 7) {
+      item.dominant = color;
+    }
+    if (result.failed) {
+      _failCount++;
+    } else {
+      _okCount++;
+    }
+    _trim();
   }
 
   /// 同步取「已经有画面」的缓存字节。
@@ -337,12 +467,27 @@ class ThumbEngine {
   /// 拖动滚动条时卡片退成轻量块，不能走 [request]（会排队解码、计 miss、
   /// 抢拖动帧）。但已经解出来的图不该跟着一起消失——用户拉到一个位置，
   /// 那里本来就有图，就该立刻看见。这里只查表、不计统计、不发请求。
-  Uint8List? peekBytes(MediaItem item) {
-    final hit = _cache[item.cacheKey];
+  Uint8List? peekBytes(MediaItem item, {String surface = thumbSurfaceGrid}) {
+    final hit = _cache[_memKey(item, surface)];
     final bytes = hit?.bytes;
     if (bytes == null || bytes.isEmpty) return null;
-    _touch(item.cacheKey);
+    _touch(_memKey(item, surface));
     return bytes;
+  }
+
+  /// 预览打开那一帧用：取「已经有画面」的那张缩略图。
+  ///
+  /// 先查内存（同步命中），没有再查磁盘缓存（一跳异步读）。都不排队、不按
+  /// visible/bulk 分档、不计 miss：它只是把**已经存在的成品**先铺上去，
+  /// 让打开预览的第一帧有东西可看，真正的解码不该压在这一帧上。
+  Future<Uint8List?> peekOrCached(MediaItem item,
+      {String surface = thumbSurfaceGrid}) async {
+    final mem = peekBytes(item, surface: surface);
+    if (mem != null) return mem;
+    final key = _diskKeyOf(item, surface);
+    if (key == null) return null;
+    final hit = await ThumbCache.instance.read(key);
+    return hit?.bytes;
   }
 
   void _touch(String key) {
@@ -351,7 +496,7 @@ class ThumbEngine {
   }
 
   void _trim() {
-    while (_lru.length > 500 || _bytesUsed > _byteBudget) {
+    while (_lru.length > _entryBudget || _bytesUsed > _byteBudget) {
       if (_lru.isEmpty) break;
       final key = _lru.removeAt(0);
       final result = _cache.remove(key);
@@ -359,48 +504,290 @@ class ThumbEngine {
     }
   }
 
-  Future<ThumbResult> _build(MediaItem item) async {
+  /* ---------------- 预取：滚动期把视口前后几屏先解好 ---------------- */
+
+  /// 给一批条目预热缩略图。调用方按「离视口由近到远」传进来，队列会替换掉
+  /// 已经不在目标窗口里的旧任务（换方向/跳转时不做无用功）。
+  ///
+  /// 只生成成品字节进内存/磁盘缓存，**不碰纹理**；卡片真正滚进来时 request
+  /// 直接命中，屏幕上只剩一次 JPEG 解码 + 纹理上传。
+  void prefetch(
+    List<MediaItem> items, {
+    String surface = thumbSurfaceGrid,
+  }) {
+    if (!_surfaceReady.contains(surface)) return; // 宽度还没定，键会对不上
+    // 启动安静期只在「用户还没滚」时拦住预取：一旦滚了，他要的就是内容，
+    // 预取的收益远大于这几秒的 CPU 竞争。
+    if ((TaskScheduler.instance.calm && !_sawScroll) ||
+        TaskScheduler.instance.pressure > 0 ||
+        TaskScheduler.instance.hasFocus ||
+        TaskScheduler.instance.suspended) {
+      return;
+    }
+    final wanted = <String>{};
+    final fresh = <_PrefetchJob>[];
+    for (final item in items) {
+      if (!_prefetchable(item)) continue;
+      final key = _memKey(item, surface);
+      wanted.add(key);
+      if (_cache.containsKey(key) ||
+          _pending.containsKey(key) ||
+          _prefetchQueued.contains(key)) {
+        continue;
+      }
+      fresh.add(_PrefetchJob(item, surface, key, _isHeavy(item)));
+      if (fresh.length >= _prefetchWindowMax) break;
+    }
+    if (fresh.isEmpty && _prefetchQueue.isEmpty) {
+      _prefetchPumpAt = DateTime.now();
+      return;
+    }
+    // 目标窗口整体替换：不在窗口里的排队任务直接丢，正在跑的 3 个由它跑完。
+    _prefetchQueue.removeWhere((job) {
+      if (wanted.contains(job.key)) return false;
+      _prefetchQueued.remove(job.key);
+      return true;
+    });
+    for (final job in fresh) {
+      _prefetchQueued.add(job.key);
+    }
+    _prefetchQueue.addAll(fresh);
+    _pumpPrefetch();
+  }
+
+  /// 停掉排队中的预取（组件销毁 / 换视图 / 换目录）。在跑的那几个不杀，
+  /// 它们的结果仍然有用；只是不再继续拉新任务。
+  void stopPrefetch() {
+    for (final job in _prefetchQueue) {
+      _prefetchQueued.remove(job.key);
+    }
+    _prefetchQueue.clear();
+  }
+
+  bool _prefetchable(MediaItem item) {
+    if (item.thumbFailed || !item.hasLocalBytes) return false;
+    if (item.size > _prefetchMaxSourceBytes) return false;
+    switch (item.kind) {
+      case MediaKind.image:
+      case MediaKind.svg:
+      case MediaKind.video:
+      case MediaKind.pdf:
+      case MediaKind.model:
+        return true;
+      case MediaKind.office:
+        return kPresentationExts.contains(item.ext) || item.isTextLike;
+      default:
+        return item.isTextLike;
+    }
+  }
+
+  void _pumpPrefetch() {
+    if ((TaskScheduler.instance.calm && !_sawScroll) ||
+        TaskScheduler.instance.pressure > 0 ||
+        TaskScheduler.instance.hasFocus ||
+        TaskScheduler.instance.suspended) {
+      return;
+    }
+    while (_prefetchQueue.isNotEmpty && _prefetchRunning < _prefetchMax) {
+      // 重型条目（ffmpeg/PDF/模型）同时只跑一条；被它挡住的轻活先过。
+      var index = 0;
+      if (_prefetchQueue.first.heavy &&
+          _prefetchHeavyRunning >= _prefetchHeavyMax) {
+        index = _prefetchQueue.indexWhere((job) => !job.heavy);
+        if (index < 0) return;
+      }
+      final job = _prefetchQueue.removeAt(index);
+      _prefetchQueued.remove(job.key);
+      _startPrefetch(job);
+    }
+  }
+
+  void _startPrefetch(_PrefetchJob job) {
+    final key = job.key;
+    if (_cache.containsKey(key) || _pending.containsKey(key)) {
+      _prefetchPumpAt = DateTime.now();
+      return;
+    }
+    _prefetchRunning++;
+    if (job.heavy) _prefetchHeavyRunning++;
+    final future = _build(job.item, job.surface, prefetch: true).then((result) {
+      _remember(key, job.item, result);
+      // 预取的结果一旦入缓存，等它的卡片拿到的也应是「缓存命中」这一份：
+      // 否则卡片会以为这是自己的冷解码，滚动期又要等停手才贴图。
+      return result.cached ? result : result.cachedCopy();
+    }, onError: (Object e, StackTrace st) {
+      // 预取没有调用方等结果；把失败吞掉并记成失败，免得同一个坏文件
+      // 反复排队。真正的错误信息由 request 路径的 thumbThrow 打点。
+      _failCount++;
+      job.item.thumbFailed = true;
+      return ThumbResult(
+        aspect: job.item.aspect ?? _defaultAspect(job.item.kind),
+        color: _hueColor(job.item),
+        failed: true,
+      );
+    }).whenComplete(() {
+      _prefetchRunning--;
+      if (job.heavy) _prefetchHeavyRunning--;
+      _pending.remove(key);
+      ThumbGauge.add(-1);
+      // 别把事件循环塞满：两次补位之间至少隔 [_prefetchMinGap]，滚动帧
+      // 永远排在预取前面。并发仍由 _prefetchRunning 计数守住。
+      final now = DateTime.now();
+      var at = _prefetchPumpAt;
+      if (!at.isAfter(now)) at = now.add(_prefetchMinGap);
+      _prefetchPumpAt = at;
+      Future<void>.delayed(at.difference(now), _pumpPrefetch);
+    });
+    _pending[key] = future;
+    ThumbGauge.add(1);
+  }
+
+  Future<ThumbResult> _build(MediaItem item, String surface,
+      {bool urgent = false, bool prefetch = false}) {
     // 走哪一档不是看「谁先来」，而是看「这东西有多贵、用户有多需要它」：
-    // 图片/文本这类轻活按屏幕上的可见度跑（visible，2 并发）；
+    // 图片/文本这类轻活按屏幕上的可见度跑（visible）；
     // PPT/模型/PDF/视频首帧这类重活一律挪到 bulk（串行 + 40ms 间隔），
     // 免得几张大图同时解码把内存顶到天花板——闪退多半就出在这里。
-    final tier = _isHeavy(item) ? TaskTier.bulk : TaskTier.visible;
+    // 预取走自己的档：交互期也允许跑，且不跟用户点下去的那一下抢名额。
+    final tier = prefetch
+        ? TaskTier.prefetch
+        : (_isHeavy(item) ? TaskTier.bulk : TaskTier.visible);
     return TaskScheduler.instance.run(tier, () async {
-      decodeStarts++;
-      try {
-        switch (item.kind) {
-          case MediaKind.image:
-            return await _imageThumb(item);
-          // 矢量图走 canvas：浏览器的 <img> 认得 svg，Flutter 的编解码器不认。
-          case MediaKind.svg:
-            return await _rasterThumb(item) ?? _noThumb(item);
-          case MediaKind.video:
-            return await _videoThumb(item);
-          case MediaKind.audio:
-            return await _audioThumb(item);
-          case MediaKind.pdf:
-            return await _pdfThumb(item);
-          case MediaKind.model:
-            return await _modelThumb(item);
-          case MediaKind.office:
-            if (kPresentationExts.contains(item.ext)) {
-              return await _deckThumb(item);
-            }
-            if (item.isTextLike) return await _textThumb(item);
-            return _placeholder(item);
-          default:
-            if (item.isTextLike) return await _textThumb(item);
-            return _placeholder(item);
+      // 磁盘缓存：命中就直接出图——不读原图、不解码、不重编码、不起 ffmpeg。
+      // 键是内容寻址的（路径+大小+mtime+格式版本+目标参数），所以文件被替换
+      // 会自然失效，被搬家会自然命中。
+      final key = _diskKeyOf(item, surface);
+      if (key != null) {
+        final hit = await ThumbCache.instance.read(key);
+        if (hit != null) {
+          if (hit.width != null) item.width = hit.width;
+          if (hit.height != null) item.height = hit.height;
+          return ThumbResult(
+            bytes: hit.bytes,
+            aspect: hit.aspect,
+            color: hit.color,
+            width: hit.width,
+            height: hit.height,
+            cached: true,
+          );
         }
-      } catch (e) {
-        perfMark('thumbThrow', data: {'n': item.name, 'k': '${item.kind}', 'e': '$e'});
-        return ThumbResult(
-          aspect: _defaultAspect(item.kind),
-          color: _hueColor(item),
-          failed: true,
-        );
       }
+      decodeStarts++;
+      // 重型条目（ffmpeg 抽帧 / PDF 渲染 / 模型光栅）即使走预取档，也再限
+      // 一道 3 路：否则一屏视频会同时起 6 个 ffmpeg，CPU/内存双爆。
+      final result = prefetch && _isHeavy(item)
+          ? await _HeavyGate.run(
+              () => _decodeThumb(item, surface, urgent: urgent),
+              urgent: urgent)
+          : await _decodeThumb(item, surface, urgent: urgent);
+      if (key != null && _cacheable(result)) {
+        // 写盘不 await：这一帧只等解码，不等磁盘。失败了下次再解一遍而已。
+        unawaited(ThumbCache.instance.write(
+          key,
+          CachedThumb(
+            bytes: result.bytes!,
+            aspect: result.aspect,
+            color: result.color,
+            width: result.width,
+            height: result.height,
+          ),
+        ));
+      }
+      return result;
     });
+  }
+
+  /// 只有「成品字节」才值得落盘。
+  ///
+  /// * `direct` 是直接复用原文件字节（小图），存它等于把原图复制第二份；
+  /// * `failed` / 空字节没有内容可存。
+  bool _cacheable(ThumbResult result) =>
+      !result.failed && !result.direct && (result.bytes?.isNotEmpty ?? false);
+
+  /// 这把缩略图的内容寻址键；不适合缓存的条目返回 null。
+  ///
+  /// 只给「本机文件 + 成品字节是文件内容的纯函数」的几类建缓存：图片、
+  /// 视频首帧、PDF 首页、演示稿首页、模型预览。文本/占位/音频包络的产物
+  /// 要么来自别处、要么根本不是文件内容，缓存它们只会占地方。
+  String? _diskKeyOf(MediaItem item, String surface) {
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return null; // demo / 远程条目没有稳定的文件身份
+    if (item.size <= 0) return null;
+    switch (item.kind) {
+      case MediaKind.image:
+        break;
+      case MediaKind.video:
+      case MediaKind.pdf:
+      case MediaKind.model:
+        break;
+      case MediaKind.office:
+        if (!kPresentationExts.contains(item.ext)) return null;
+      default:
+        return null;
+    }
+    // 目标参数进键：解码宽度变了（`_thumbW` 依赖索引里的原始宽高）旧图不能
+    // 直接拿来用；`params` 里带上类别与扩展名，不同管线的产物不互相冒充。
+    // 面也进键：网格 176 / 胶片条 160 / 预览 480 是三个不同成品，互不冒充。
+    // 视频封面同样按面取宽（见 `_videoThumb`），所以宽度也要进键——不进键的话
+    // 改了成品宽只会继续命中旧的 640px 封面，收敛等于没做。
+    final int target;
+    switch (item.kind) {
+      case MediaKind.image:
+        target = _thumbW(item, surface);
+      case MediaKind.video:
+        target = targetWidthOf(surface);
+      default:
+        target = 0;
+    }
+    return thumbCacheKey(
+      path: path,
+      size: item.size,
+      mtimeMs: item.modified.millisecondsSinceEpoch,
+      targetWidth: target,
+      crop: 0,
+      params: '${item.kind.name}/${item.ext}/$surface',
+    );
+  }
+
+  Future<ThumbResult> _decodeThumb(MediaItem item, String surface,
+      {bool urgent = false}) async {
+    // 崩溃定位用：`MEDIARY_NOTHUMB=1` 时整条缩略图链停摆，只回占位图。
+    // 只影响调试运行；正式版不设这个变量，走的还是下面正常的解码/上传。
+    if (noThumbDebug) return _noThumb(item);
+    try {
+      switch (item.kind) {
+        case MediaKind.image:
+          return await _imageThumb(item, surface, urgent: urgent);
+        // 矢量图走 canvas：浏览器的 <img> 认得 svg，Flutter 的编解码器不认。
+        case MediaKind.svg:
+          return await _rasterThumb(item) ?? _noThumb(item);
+        case MediaKind.video:
+          return await _videoThumb(item, surface);
+        case MediaKind.audio:
+          return await _audioThumb(item);
+        case MediaKind.pdf:
+          return await _pdfThumb(item);
+        case MediaKind.model:
+          return await _modelThumb(item);
+        case MediaKind.office:
+          if (kPresentationExts.contains(item.ext)) {
+            return await _deckThumb(item);
+          }
+          if (item.isTextLike) return await _textThumb(item);
+          return _placeholder(item);
+        default:
+          if (item.isTextLike) return await _textThumb(item);
+          return _placeholder(item);
+      }
+    } catch (e) {
+      perfMark('thumbThrow',
+          data: {'n': item.name, 'k': '${item.kind}', 'e': '$e'});
+      return ThumbResult(
+        aspect: _defaultAspect(item.kind),
+        color: _hueColor(item),
+        failed: true,
+      );
+    }
   }
 
   /// 需要单独占一大块内存/一次长同步渲染的类型。
@@ -432,17 +819,97 @@ class ThumbEngine {
     return Future<void>.delayed(Duration.zero);
   }
 
-  /// 缩略图解码宽度：480，但不放大。
+  /// 成品宽度按「面」分别记。
   ///
-  /// `targetWidth: 480` 对 96×96 的图标、小表情包等于强行放大 5 倍再压回去，
+  /// 一开始想用一个全局值：谁先报就跟谁走。结果是胶片条（80 逻辑宽）先报，
+  /// 把主网格的解码宽度一起拉到 160，网格反而变糊；主网格的卡片不经过这条
+  /// 上报路径时又一直停在 480。现在每个面各有一份，互不影响。
+  static const String thumbSurfaceGrid = 'grid';
+  static const String thumbSurfaceStrip = 'strip';
+  static const String thumbSurfacePreview = 'preview';
+
+  /// 侧栏检视面板的 4:3 大图。它比主网格卡片宽一倍多（≈420 逻辑宽），
+  /// 以前跟主网格共用 `grid` 面：网格把目标宽定在 368，检视面板却按自己
+  /// 的槽位去解 735px，等于把 368px 的成品放大 2 倍——像素量翻 4 倍，
+  /// 一个像素的新细节都换不来。给它单独一面：按它自己的宽度出成品（受
+  /// [_thumbMax] 封顶），既比原来清晰，上传的像素反而少一半多。
+  static const String thumbSurfaceInspector = 'inspector';
+  static const List<String> _surfaces = <String>[
+    thumbSurfaceGrid,
+    thumbSurfaceStrip,
+    thumbSurfacePreview,
+    thumbSurfaceInspector,
+  ];
+
+  /// 成品宽度上限与下限。
+  ///
+  /// 480 → 360：卡片逻辑宽约 346，360 设备像素在常见 1.25–1.5 dpr 下略软，
+  /// 但像素量少 44%，解码/像素分析/JPEG 重编码三段同时变快。用户明确
+  /// 「速度优先、可牺牲资源」，先按 360 收口；嫌糊再调回 400/480。
+  static const int _thumbMax = 360;
+  static const int _thumbMin = 160;
+
+  /// 每个面当前的成品宽度（设备像素）。没有上报时用 480 兜底。
+  ///
+  /// 胶片条例外：那一格只有 66 逻辑宽（dpr 1.75 下 116 设备像素），以前跟着
+  /// 兜底值按 480px 解码——一屏 20 格的像素量是它实际用到的 9 倍，解码和纹理
+  /// 上传都白烧。S12 打开预览那一段的超标里就有它。按格子本身的尺寸给 160。
+  final Map<String, int> _surfaceW = <String, int>{
+    thumbSurfaceGrid: _thumbMax,
+    thumbSurfaceStrip: 160,
+    thumbSurfacePreview: _thumbMax,
+    thumbSurfaceInspector: _thumbMax,
+  };
+  final Map<String, double> _memoLogical = <String, double>{};
+  final Map<String, double> _memoDpr = <String, double>{};
+
+  /// 某个面的成品宽度。
+  int targetWidthOf(String surface) => _surfaceW[surface] ?? _thumbMax;
+
+  /// 卡片布局时告知「这张卡在这个面上有多少设备像素宽」。
+  ///
+  /// memo 按 (面, dpr, 卡片逻辑宽) 做键：只有窗口 resize / 密度切换 / 换布局才
+  /// 真的重算，每次 build 只是几次比较。32px 回差避免两种布局在同一屏里交替
+  /// 上报时把成品尺寸来回切（每切一次就是一份新的磁盘缓存键）。
+  /// 只写字段，不 notify、不重建；值真的变了才写一行 trace（便于验证画质）。
+  void noteCardWidth(
+    double logicalWidth,
+    double dpr, {
+    String surface = thumbSurfaceGrid,
+  }) {
+    if (logicalWidth <= 0 || !dpr.isFinite || dpr <= 0) return;
+    if (!_surfaceW.containsKey(surface)) return;
+    // 有卡片报过真实宽度之后，预取才能生成与卡片完全同键的成品。
+    _surfaceReady.add(surface);
+    final lastLogical = _memoLogical[surface] ?? -1;
+    final lastDpr = _memoDpr[surface] ?? -1;
+    if ((lastLogical - logicalWidth).abs() < 0.5 &&
+        (lastDpr - dpr).abs() < 0.01) {
+      return;
+    }
+    _memoLogical[surface] = logicalWidth;
+    _memoDpr[surface] = dpr;
+    final px = (logicalWidth * dpr / 16).ceil() * 16;
+    final next = px.clamp(_thumbMin, _thumbMax);
+    final current = _surfaceW[surface]!;
+    if ((next - current).abs() < 32 && current != _thumbMax) return;
+    _surfaceW[surface] = next;
+    traceLog('THUMBTARGET surface=$surface logical=$logicalWidth'
+        ' dpr=$dpr display=${(logicalWidth * dpr).round()} target=$next');
+  }
+
+  /// 缩略图解码宽度：按该面下发的成品宽度，但不放大。
+  ///
+  /// `targetWidth` 对 96×96 的图标、小表情包等于强行放大 5 倍再压回去，
   /// 白烧内存和时间。索引里有原始宽高，用短边封顶（EXIF 5–8 会宽高互换，
-  /// 短边两头都安全）。480 是直出/重编码两条路径共同的尺寸上限：解码后位图
-  /// 按 480×480×4 ≈ 0.9MB/张封顶，不再出现 1266×683（约 3.3MB/张）的
-  /// 纹理上传。
-  int _thumbW(MediaItem item) {
+  /// 短边两头都安全）。成品上限 [_thumbMax]=480 是直出/重编码两条路径共同的
+  /// 尺寸上限：解码后位图按 480×480×4 ≈ 0.9MB/张封顶，不再出现
+  /// 1266×683（约 3.3MB/张）的纹理上传。
+  int _thumbW(MediaItem item, String surface) {
+    final cap = targetWidthOf(surface);
     final w = item.width, h = item.height;
-    if (w == null || h == null || w <= 0 || h <= 0) return 480;
-    var target = math.min(480, math.min(w, h)).toDouble();
+    if (w == null || h == null || w <= 0 || h <= 0) return cap;
+    var target = math.min(cap.toDouble(), math.min(w, h).toDouble());
     // 极端长条（长截图、条漫、聊天记录拼图）：按「宽 480」解出来会得到一张
     // 480×12000 的画布——实测一张 750×14176 的样张，重编码要 1.57 秒、输出
     // 7.3MB PNG，单张就吃掉缓存预算的七分之一。这种图在卡片里永远只露一条，
@@ -454,10 +921,11 @@ class ThumbEngine {
       final scale = math.sqrt(maxPixels / (w * h));
       target = math.min(target, math.max(16.0, w * scale));
     }
-    return target.round().clamp(16, 480);
+    return target.round().clamp(16, cap);
   }
 
-  Future<ThumbResult> _imageThumb(MediaItem item) async {
+  Future<ThumbResult> _imageThumb(MediaItem item, String surface,
+      {bool urgent = false}) async {
     // ICO 是容器格式（一个文件里塞多张 BMP/PNG），`ui.instantiateImageCodec`
     // 不认它，硬走下面的解码只会抛错；浏览器却能画。交给栅格化后端。
     if (item.ext == 'ico') {
@@ -473,7 +941,17 @@ class ThumbEngine {
     // 方向不用管：解码链（Skia/Impeller）已经按 EXIF 摆正。这里再转一次就是
     // 多转 90°，样张上表现为「转了 180°」。见 imps/orient.dart 的说明。
 
-    final probe = await probeImage(bytes, mime: item.mime);
+    // 探针只在小图直出这条路径上有用（需要 32px 采样算主色/重心）。普通照片
+    // 索引里已经带宽高，再解一次 32px 图纯属多花 10–30ms；索引没宽高时才必须
+    // 探一次，用它把尺寸补齐后再决定解码宽度。
+    final hasDims = item.width != null &&
+        item.width! > 0 &&
+        item.height != null &&
+        item.height! > 0;
+    ImageProbe? probe;
+    if (!hasDims || _looksDirectCandidate(item, bytes, hasDims: hasDims)) {
+      probe = await probeImage(bytes, mime: item.mime);
+    }
     if (probe != null) {
       item.width = probe.width;
       item.height = probe.height;
@@ -491,8 +969,11 @@ class ThumbEngine {
     // One decode serves three jobs: the thumbnail bitmap, the dominant colour
     // and the subject-analysis probe (box-downscaled from the same pixels).
     // The old second full decode of the source was the dominant per-card cost.
-    final codec = await ui.instantiateImageCodec(bytes, targetWidth: _thumbW(item));
-    final frame = await codec.getNextFrame();
+    final codec = await ui.instantiateImageCodec(bytes,
+        targetWidth: _thumbW(item, surface));
+    final frame = await traceSpanAsync(
+        'thumbGetFrame', () => codec.getNextFrame(),
+        thresholdMs: 5);
     final image = frame.image;
     final tDecode = sw?.elapsedMilliseconds ?? 0;
     final aspect = image.height / image.width;
@@ -500,26 +981,46 @@ class ThumbEngine {
     final thumbHeight = image.height;
 
     String? dominant;
-    bool hasAlpha = false;
     int minAlpha = 255;
-    final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    Uint8List? outBytes;
+    var fmt = 'png';
+    final raw = await traceSpanAsync('thumbToBytes',
+        () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
+        thresholdMs: 5);
     if (raw != null) {
-      final pixels = raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
-      dominant = _dominantPixels(pixels);
-      minAlpha = _minAlpha(pixels);
-      hasAlpha = minAlpha < 250;
-      // Subject analysis on a downscaled view: find where the detail
-      // concentrates so cropped thumbnails keep the subject instead of the
-      // exact centre.
-      try {
-        final (down, pw, ph) = _downscaleRgba(pixels, thumbWidth, thumbHeight, 96);
-        final (fx, fy) = focalPoint(down, pw, ph);
-        item.focalX = fx;
-        item.focalY = fy;
-        final score = scoreFrame(down, pw, ph);
-        item.coverNote = score.reasons;
-      } catch (_) {
-        // Analysis is optional; the plain thumbnail is still valid without it.
+      final pixels =
+          raw.buffer.asUint8List(raw.offsetInBytes, raw.lengthInBytes);
+      // 主色 / alpha / 构图重心 / JPEG 重编码**全部在独立 isolate 里算**。
+      // 这几件事都是纯 Dart 的同步计算（实测每张 analyze 20–40ms、
+      // encode 30–50ms，512² 采样），原来直接压 UI isolate：`THUMB ... encode=48`
+      // 就是一次 50–90ms 的同步冻结，滚一屏几十张下来拖动延迟直接到 183ms
+      // （S1 maxLag）。输入输出都是 typed data，跨 isolate 只付一次拷贝。
+      //
+      // 并发闸门：`compute` 是「一张图起一个 isolate」，一屏几十张卡同时要图
+      // 就是几十个 isolate 同时 spawn、几十份 0.9MB RGBA 同时拷进消息。
+      // 实测（S5 切到首页那一刻）连着两条 `STALL 767ms` / `STALL 871ms`，
+      // 中间只隔 50ms——UI isolate 被整段占住，紧随其后那一帧 `wait=785`。
+      // 限成 3 路：单张的耗时不变，尖峰从「几十份一起拷」变成「三份一起拷」。
+      final res = await traceSpanAsync(
+          'thumbCompute',
+          () => _PixelGate.run(
+              () => traceSpan(
+                  'thumbComputeSpawn',
+                  () => compute(_thumbPixelWorker,
+                      _ThumbPixels(pixels, thumbWidth, thumbHeight)),
+                  thresholdMs: 5),
+              urgent: urgent),
+          thresholdMs: 5);
+      dominant = res.dominant;
+      minAlpha = res.minAlpha;
+      item.focalX = res.fx;
+      item.focalY = res.fy;
+      item.coverNote = res.note;
+      // 不透明图在 isolate 里直接出 JPEG；带 alpha 的只能保留 PNG，
+      // 那一步继续用引擎的编码器（快且本来就跑在引擎线程上）。
+      if (res.bytes != null) {
+        outBytes = res.bytes;
+        fmt = res.fmt;
       }
     }
     final tAnalyze = sw?.elapsedMilliseconds ?? 0;
@@ -529,19 +1030,7 @@ class ThumbEngine {
     // 编码：带 alpha 的图只能保留 PNG（JPEG 没有透明通道）；其余不透明大图
     // 统一转 JPEG（质量 85，yuv420）。缩到 480px 后位图体积远小于原 PNG，
     // 纹理上传带宽和内存缓存占用一起降。拿不到 RGBA 采样时保守退回 PNG。
-    Uint8List? outBytes;
-    String fmt;
-    if (raw != null && !hasAlpha) {
-      final src = img.Image.fromBytes(
-        width: thumbWidth,
-        height: thumbHeight,
-        bytes: raw.buffer,
-        bytesOffset: raw.offsetInBytes,
-        numChannels: 4,
-      );
-      outBytes = img.encodeJpg(src, quality: 85, chroma: img.JpegChroma.yuv420);
-      fmt = 'jpeg';
-    } else {
+    if (outBytes == null) {
       final out = await image.toByteData(format: ui.ImageByteFormat.png);
       if (out == null) throw StateError('encode failed');
       outBytes = out.buffer.asUint8List(out.offsetInBytes, out.lengthInBytes);
@@ -555,6 +1044,9 @@ class ThumbEngine {
         ' alpha=$minAlpha out=${outBytes.length}B px=${item.width}x${item.height}',
       );
     }
+    // 2026-12-19 单变量实验结论：把这两行注释掉（交给 finalizer）S13 仍然在
+    // 86s 崩在同一处，而 RSS 漂移从 2% 涨到 89% —— 这条路径不是凶手，恢复
+    // 立即释放。真正的栅栏在 `ui/common.dart` 的 disposeImageAfterFrame。
     image.dispose();
     codec.dispose();
 
@@ -585,7 +1077,8 @@ class ThumbEngine {
     }
     _sniff(item, bytes);
 
-    final r = await rasterizeImage(bytes, mime: item.mime, vector: item.kind == MediaKind.svg);
+    final r = await rasterizeImage(bytes,
+        mime: item.mime, vector: item.kind == MediaKind.svg);
     if (r == null) {
       perfMark('thumbNull', data: {'stage': 'raster', 'n': item.name});
       return null;
@@ -662,12 +1155,24 @@ class ThumbEngine {
   static const int kDirectThumbMaxBytes = 1600 * 1024;
   static const int kDirectThumbMaxEdge = 480;
   static const int kDirectThumbMaxPixels = 2400000;
-  static const Set<String> _directExts = {'jpg', 'jpeg', 'jfif', 'png', 'webp', 'bmp', 'gif'};
+  static const Set<String> _directExts = {
+    'jpg',
+    'jpeg',
+    'jfif',
+    'png',
+    'webp',
+    'bmp',
+    'gif'
+  };
 
   int _directCount = 0;
   int get directCount => _directCount;
 
-  bool _canUseOriginal(MediaItem item, Uint8List bytes, ImageProbe probe) {
+  bool _canUseOriginal(MediaItem item, Uint8List bytes, ImageProbe probe) =>
+      _directEligible(item, bytes, probe.width, probe.height);
+
+  /// 直出门槛本身。宽高由调用方给：探针回来的值，或索引里已有的尺寸。
+  bool _directEligible(MediaItem item, Uint8List bytes, int w, int h) {
     if (!_directExts.contains(item.ext)) return false;
     // 动图不进卡片。以前这里把原字节直接交出去，`Image.memory` 认出 GIF 就在
     // 网格里循环播放——一张 1600px 的动图，每帧都要重新上传纹理，既吃 GPU，
@@ -675,7 +1180,6 @@ class ThumbEngine {
     // 文件点开反而是一张静图）。现在卡片一律只放第一帧，动起来是预览的事。
     if (sniffAnimated(bytes)) return false;
     if (bytes.length > kDirectThumbMaxBytes) return false;
-    final w = probe.width, h = probe.height;
     if (w <= 0 || h <= 0) return false;
     // 直出纹理必须收进 480px 见方：超过的原图整幅交给 Image.memory 缩，
     // 解码后位图按 1266×683×4 ≈ 3.3MB/张上传，是纹理上传风暴的来源。
@@ -686,6 +1190,16 @@ class ThumbEngine {
     final long = math.max(w, h), short = math.min(w, h);
     if (long / short > 4) return false;
     return true;
+  }
+
+  /// 要不要为「小图直出」再解一次 32px 探针。
+  ///
+  /// 索引没给宽高时必须探（要拿尺寸）；给了宽高时只有真的可能直出才值得探
+  /// （直出需要探针的采样图算主色/重心）。普通大照片这一步直接跳过。
+  bool _looksDirectCandidate(MediaItem item, Uint8List bytes,
+      {required bool hasDims}) {
+    if (!hasDims) return true;
+    return _directEligible(item, bytes, item.width!, item.height!);
   }
 
   /// 不重编码，直接返回原字节；主色和构图重心用探针带回来的采样图算。
@@ -700,7 +1214,8 @@ class ThumbEngine {
         final (fx, fy) = focalPoint(sample, probe.sampleW, probe.sampleH);
         item.focalX = fx;
         item.focalY = fy;
-        item.coverNote = scoreFrame(sample, probe.sampleW, probe.sampleH).reasons;
+        item.coverNote =
+            scoreFrame(sample, probe.sampleW, probe.sampleH).reasons;
       } catch (_) {
         // 采样失败不影响显示，只是少一个主色和重心。
       }
@@ -719,78 +1234,8 @@ class ThumbEngine {
     );
   }
 
-  /// Box-average downscale of an RGBA buffer to [targetW] wide. Cheap and
-  /// deterministic, and good enough for the 96px analysis probe.
-  (Uint8List, int, int) _downscaleRgba(Uint8List src, int w, int h, int targetW) {
-    if (w <= targetW || w <= 0 || h <= 0) return (src, w, h);
-    final tw = targetW;
-    final th = math.max(1, (h * targetW / w).round());
-    final out = Uint8List(tw * th * 4);
-    for (var y = 0; y < th; y++) {
-      final y0 = y * h ~/ th;
-      final y1 = math.max(y0 + 1, (y + 1) * h ~/ th);
-      for (var x = 0; x < tw; x++) {
-        final x0 = x * w ~/ tw;
-        final x1 = math.max(x0 + 1, (x + 1) * w ~/ tw);
-        int r = 0, g = 0, b = 0, a = 0, n = 0;
-        for (var yy = y0; yy < y1; yy++) {
-          for (var xx = x0; xx < x1; xx++) {
-            final i = (yy * w + xx) * 4;
-            r += src[i];
-            g += src[i + 1];
-            b += src[i + 2];
-            a += src[i + 3];
-            n++;
-          }
-        }
-        final o = (y * tw + x) * 4;
-        out[o] = r ~/ n;
-        out[o + 1] = g ~/ n;
-        out[o + 2] = b ~/ n;
-        out[o + 3] = a ~/ n;
-      }
-    }
-    return (out, tw, th);
-  }
-
-  /// Average colour of an RGBA buffer, sampled on a coarse stride so a 480px
-  /// thumb costs the same as the old 96px probe.
-  String? _dominantPixels(Uint8List pixels) {
-    try {
-      final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
-      int r = 0, g = 0, b = 0, n = 0;
-      for (var i = 0; i + 3 < pixels.length; i += step) {
-        if (pixels[i + 3] < 40) continue;
-        r += pixels[i];
-        g += pixels[i + 1];
-        b += pixels[i + 2];
-        n++;
-      }
-      if (n == 0) return null;
-      final rr = (r / n).round(), gg = (g / n).round(), bb = (b / n).round();
-      return _hex(rr, gg, bb);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// 采样 RGBA 缓冲的最小 alpha：255=全不透明，<250 视为用到透明通道。
-  /// 带 alpha 的缩略图必须保留 PNG——JPEG 没有透明通道，转过去透明底会变黑块。
-  int _minAlpha(Uint8List pixels) {
-    try {
-      var min = 255;
-      final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
-      for (var i = 3; i < pixels.length; i += step) {
-        if (pixels[i] < min) min = pixels[i];
-      }
-      return min;
-    } catch (_) {
-      return 255;
-    }
-  }
-
   /* ---------------- video ---------------- */
-  Future<ThumbResult> _videoThumb(MediaItem item) async {
+  Future<ThumbResult> _videoThumb(MediaItem item, String surface) async {
     // 本机有真实路径时直接交给文件取帧器：桌面端每次取帧是一次 ffmpeg 调用，
     // 走 `fileUrl` → HTTP → 再解析回路径没有意义（还会被 Range 层叠一层）。
     final abs = item.absPath;
@@ -800,7 +1245,8 @@ class ThumbEngine {
         : (url == null ? null : await openVideo(url));
     // 两边都给不出取帧器（比如机器上没有 ffmpeg）：给失败占位，不转圈。
     if (sampler == null) {
-      if (traceEnabled) traceLog('THUMB video ${item.ext} no-sampler abs=${abs != null}');
+      if (traceEnabled)
+        traceLog('THUMB video ${item.ext} no-sampler abs=${abs != null}');
       return ThumbResult(
         aspect: _defaultAspect(item.kind),
         color: _hueColor(item),
@@ -848,11 +1294,16 @@ class ThumbEngine {
         } else {
           final best = pickBest(scores);
           chosen = grabbed[best];
-          item.coverNote = '${chosen.toStringAsFixed(1)}s · ${scores[best].reasons}';
+          item.coverNote =
+              '${chosen.toStringAsFixed(1)}s · ${scores[best].reasons}';
         }
       }
 
-      final thumbW = 640;
+      // 成品宽度跟这一面的目标宽走，不再写死 640。
+      // 640 是旧值：网格卡片的成品宽是 176（`_thumbW`），640 的封面在卡片里
+      // 被 `cacheWidth` 缩到 176 才上传，多出来的解码与 JPEG 编码全是白做，
+      // 而且它和「480 上限」这条口径直接冲突——成品宽必须 ≤ 目标面宽。
+      final thumbW = targetWidthOf(surface);
       final thumbH = (thumbW * aspect).round().clamp(120, 1200);
       final bytes = await sampler.coverJpeg(chosen, thumbW, thumbH);
       if (bytes == null) throw StateError('cover encode failed');
@@ -868,7 +1319,7 @@ class ThumbEngine {
         duration: duration.isFinite ? duration : null,
         width: w,
         height: h,
-        color: '#1b2028',
+        color: '#181818',
       );
     } finally {
       await sampler.dispose();
@@ -999,7 +1450,8 @@ class ThumbEngine {
     for (final m in links) {
       if (sheets >= 8) break;
       final tag = m.group(0)!;
-      if (!RegExp(r'rel\s*=\s*"?stylesheet', caseSensitive: false).hasMatch(tag)) {
+      if (!RegExp(r'rel\s*=\s*"?stylesheet', caseSensitive: false)
+          .hasMatch(tag)) {
         continue;
       }
       final href = RegExp(r'href\s*=\s*"([^"]+)"', caseSensitive: false)
@@ -1008,7 +1460,8 @@ class ThumbEngine {
       if (href == null || !local(href)) continue;
       try {
         // Range-capped read: oversized sheets are skipped without being pulled.
-        final bytes = await LocalService.readBytes(resolve(href), maxBytes: 512001);
+        final bytes =
+            await LocalService.readBytes(resolve(href), maxBytes: 512001);
         if (bytes == null || bytes.length > 512000) continue;
         final css = utf8.decode(bytes, allowMalformed: true);
         out = out.replaceFirst(tag, '<style>\n$css\n</style>');
@@ -1031,7 +1484,8 @@ class ThumbEngine {
       if (src == null || !local(src)) continue;
       try {
         // Range-capped read: oversized pictures are skipped without being pulled.
-        final bytes = await LocalService.readBytes(resolve(src), maxBytes: 256001);
+        final bytes =
+            await LocalService.readBytes(resolve(src), maxBytes: 256001);
         if (bytes == null || bytes.length > 256000) continue;
         final ext = extOf(src);
         final mime = switch (ext) {
@@ -1041,7 +1495,8 @@ class ThumbEngine {
           'svg' => 'image/svg+xml',
           _ => 'image/jpeg',
         };
-        out = out.replaceFirst(tag, tag.replaceFirst(src, 'data:$mime;base64,${base64Encode(bytes)}'));
+        out = out.replaceFirst(tag,
+            tag.replaceFirst(src, 'data:$mime;base64,${base64Encode(bytes)}'));
         pics++;
       } catch (_) {}
     }
@@ -1060,11 +1515,36 @@ class ThumbEngine {
     }
     if (item.file != null) return item.file!.readBytes();
     if (item.absPath != null) {
-      final bytes = await LocalService.readBytes(item.absPath!, maxBytes: maxBytes);
+      final bytes =
+          await LocalService.readBytes(item.absPath!, maxBytes: maxBytes);
       if (bytes == null) throw StateError('local service unavailable');
       return bytes;
     }
     throw StateError('no bytes');
+  }
+
+  /// 同目录取外部资源（OBJ 的 `.mtl`、`map_Kd` 贴图）。拿不到就返回 null：
+  /// 没有材质的模型照样出图，不能因为缺一个副产品就把整张缩略图降级。
+  Future<Uint8List?> _siblingOf(MediaItem item, String ref) async {
+    final abs = item.absPath;
+    if (abs == null) return null;
+    try {
+      return await readSiblingBytes(abs, ref);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// OBJ 头部 `mtllib` 指到的材质文本；没有就 null。
+  Future<String?> _mtlOf(MediaItem item, Uint8List bytes) async {
+    final head = bytes.length > 65536 ? bytes.sublist(0, 65536) : bytes;
+    final m = RegExp(r'^\s*mtllib\s+(.+)$', multiLine: true)
+        .firstMatch(utf8.decode(head, allowMalformed: true));
+    final name = m?.group(1)?.trim();
+    if (name == null || name.isEmpty) return null;
+    final mtl = await _siblingOf(item, name);
+    if (mtl == null) return null;
+    return utf8.decode(mtl, allowMalformed: true);
   }
 
   /// One place that decides where a media element should read from:
@@ -1099,7 +1579,11 @@ class ThumbEngine {
     final split = const LineSplitter().convert(text);
     item.lineCount = split.length;
     item.language = languageOf(item.ext);
-    final head = split.take(16).map((l) => l.length > 90 ? '${l.substring(0, 90)}…' : l).join('\n').trim();
+    final head = split
+        .take(16)
+        .map((l) => l.length > 90 ? '${l.substring(0, 90)}…' : l)
+        .join('\n')
+        .trim();
     item.textPeek = head.isEmpty ? null : head;
     if (item.kind == MediaKind.html) {
       // Judge displayability from real markup, not from the extension.
@@ -1131,13 +1615,16 @@ class ThumbEngine {
       return ThumbResult(
         bytes: r.png,
         aspect: r.height <= 0 ? 1.32 : (r.height / r.width).toDouble(),
-        color: '#1b2028',
+        color: '#181818',
         width: r.width.toInt(),
         height: r.height.toInt(),
       );
     } catch (_) {
       item.thumbFailed = true;
-      return ThumbResult(aspect: _defaultAspect(item.kind), color: _hueColor(item), failed: true);
+      return ThumbResult(
+          aspect: _defaultAspect(item.kind),
+          color: _hueColor(item),
+          failed: true);
     }
   }
 
@@ -1149,7 +1636,11 @@ class ThumbEngine {
         MediaKind.video => 0.5625,
         MediaKind.audio => 1.0,
         MediaKind.pdf => 1.32,
-        MediaKind.markdown || MediaKind.text || MediaKind.code || MediaKind.html => 0.74,
+        MediaKind.markdown ||
+        MediaKind.text ||
+        MediaKind.code ||
+        MediaKind.html =>
+          0.74,
         _ => 0.7,
       };
 
@@ -1200,14 +1691,22 @@ class ThumbEngine {
   /// 3D files are visual, so they must produce a real picture. We read the mesh
   /// and rasterise a three-quarter view ourselves — no WebGL context per card,
   /// which is what would make a grid of models unusable.
+  ///
+  /// 缩略图也带文件自带的材质：白模在网格里根本分不清是哪个文件。贴图只解
+  /// 一张 256 见方（见 `imps/mesh_texture.dart`），解不出来就退回基色。
   Future<ThumbResult> _modelThumb(MediaItem item) async {
     // A thumbnail is not worth decoding a huge scene for.
     if (item.size > 64 * 1024 * 1024) return _placeholder(item);
     final bytes = await _bytesOf(item);
     _sniff(item, bytes);
     await _breathe();
-    final mesh = readMesh(item.ext, bytes);
+    final mtlText = item.ext == 'obj' ? await _mtlOf(item, bytes) : null;
+    final mesh = readMesh(item.ext, bytes, mtlText: mtlText);
     if (mesh == null || mesh.isEmpty) return _placeholder(item);
+    if (mesh.materials.isNotEmpty) {
+      await attachMeshTextures(mesh,
+          resolveRef: (ref) => _siblingOf(item, ref));
+    }
 
     const size = 448;
     // Chunked rasterisation: the software z-buffer is the heaviest CPU job in
@@ -1242,9 +1741,228 @@ class ThumbEngine {
   String _hueColor(MediaItem item) {
     final h = hueOf(item.name + item.ext);
     final hsl = HSLColor.fromAHSL(1, h, 0.22, 0.17).toColor();
-    return _hex((hsl.r * 255).round(), (hsl.g * 255).round(), (hsl.b * 255).round());
+    return _hex(
+        (hsl.r * 255).round(), (hsl.g * 255).round(), (hsl.b * 255).round());
   }
 
   String _hex(int r, int g, int b) =>
       '#${r.toRadixString(16).padLeft(2, '0')}${g.toRadixString(16).padLeft(2, '0')}${b.toRadixString(16).padLeft(2, '0')}';
+}
+
+/* ---------------- 缩略图像素后处理（独立 isolate） ----------------
+
+  解码之后的三件事——主色 / alpha 采样、构图重心分析、JPEG 重编码——都是
+  纯 Dart 的同步计算。实测 512² 一张 analyze 20–40ms、encode 30–50ms，直接
+  压在 UI isolate 上就是每张 50–90ms 的冻结：滚一屏几十张，帧预算必然破，
+  拖动跟手延迟（S1 maxLag）也就到 183ms。整段搬到 isolate 后，UI 线程只剩
+  引擎侧的异步解码与一次 typed data 拷贝。 */
+
+class _PrefetchJob {
+  _PrefetchJob(this.item, this.surface, this.key, this.heavy);
+  final MediaItem item;
+  final String surface;
+  final String key;
+  final bool heavy;
+}
+
+class _ThumbPixels {
+  _ThumbPixels(this.rgba, this.width, this.height);
+  final Uint8List rgba;
+  final int width;
+  final int height;
+}
+
+/// 缩略图重活的并发闸门（见 `_imageThumb` 里 `compute` 那一段的注释）。
+///
+/// 只限「同时有几张图在做像素分析」，不影响排队顺序、不影响单张耗时。
+/// 三路是这台机器上实测的平衡点：再多就是几十份 0.9MB RGBA 同时拷进 isolate
+/// 消息，UI isolate 会被整段占住（`STALL 767ms`）；再少则一屏图的出图节奏
+/// 被拖长，滚动停手后的填图变慢。
+/// 重型缩略图（视频/PDF/模型/PPT）的总闸：预取档最多同时 3 个。
+///
+/// 这些活不是「解一张图」而是起 ffmpeg / PDF 光栅 / 模型渲染，6 路并发就是
+/// 6 个 CPU 密集进程。用户要快，但也不能让一屏视频把机器打死。
+class _HeavyGate {
+  _HeavyGate._();
+
+  static const int _max = 2;
+  static int _live = 0;
+  static final List<Completer<void>> _waiting = <Completer<void>>[];
+  static final List<Completer<void>> _urgent = <Completer<void>>[];
+
+  static Future<T> run<T>(Future<T> Function() body,
+      {bool urgent = false}) async {
+    if (_live < _max) {
+      _live++;
+    } else {
+      final c = Completer<void>();
+      (urgent ? _urgent : _waiting).add(c);
+      await c.future;
+    }
+    try {
+      return await body();
+    } finally {
+      if (_urgent.isNotEmpty) {
+        _urgent.removeAt(0).complete();
+      } else if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete();
+      } else {
+        _live--;
+      }
+    }
+  }
+}
+
+class _PixelGate {
+  _PixelGate._();
+
+  /// 从 3 提到 6：一屏 40 张图停手后要过这道闸，3 路时后 20 张要等前一批
+  /// 分析完。每路只是一张 480px RGBA 的采样与 JPEG 编码，内存增量是几 MB。
+  /// [urgent] 的请求（在屏卡片的冷解码）会插到预取前面，预取只能吃剩下的
+  /// 名额，不会把用户正看着的那一屏堵在后面。
+  static const int _max = 6;
+  static int _live = 0;
+  static final List<Completer<void>> _waiting = <Completer<void>>[];
+  static final List<Completer<void>> _urgent = <Completer<void>>[];
+
+  static Future<T> run<T>(Future<T> Function() body,
+      {bool urgent = false}) async {
+    if (_live < _max) {
+      _live++;
+    } else {
+      final c = Completer<void>();
+      (urgent ? _urgent : _waiting).add(c);
+      await c.future;
+    }
+    try {
+      return await body();
+    } finally {
+      if (_urgent.isNotEmpty) {
+        _urgent.removeAt(0).complete();
+      } else if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete();
+      } else {
+        _live--;
+      }
+    }
+  }
+}
+
+class _ThumbPixelsResult {
+  _ThumbPixelsResult(this.bytes, this.fmt, this.dominant, this.minAlpha,
+      this.fx, this.fy, this.note);
+
+  /// 不透明图在隔离区里直接编好的 JPEG；带 alpha 时为 null，由 UI 侧用引擎
+  /// 的 PNG 编码器补。
+  final Uint8List? bytes;
+  final String fmt;
+  final String? dominant;
+  final int minAlpha;
+  final double fx;
+  final double fy;
+  final String note;
+}
+
+/// Box-average downscale of an RGBA buffer to [targetW] wide. Cheap and
+/// deterministic, and good enough for the 96px analysis probe.
+(Uint8List, int, int) _downscaleRgba(Uint8List src, int w, int h, int targetW) {
+  if (w <= targetW || w <= 0 || h <= 0) return (src, w, h);
+  final tw = targetW;
+  final th = math.max(1, (h * targetW / w).round());
+  final out = Uint8List(tw * th * 4);
+  for (var y = 0; y < th; y++) {
+    final y0 = y * h ~/ th;
+    final y1 = math.max(y0 + 1, (y + 1) * h ~/ th);
+    for (var x = 0; x < tw; x++) {
+      final x0 = x * w ~/ tw;
+      final x1 = math.max(x0 + 1, (x + 1) * w ~/ tw);
+      int r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (var yy = y0; yy < y1; yy++) {
+        for (var xx = x0; xx < x1; xx++) {
+          final i = (yy * w + xx) * 4;
+          r += src[i];
+          g += src[i + 1];
+          b += src[i + 2];
+          a += src[i + 3];
+          n++;
+        }
+      }
+      final o = (y * tw + x) * 4;
+      out[o] = r ~/ n;
+      out[o + 1] = g ~/ n;
+      out[o + 2] = b ~/ n;
+      out[o + 3] = a ~/ n;
+    }
+  }
+  return (out, tw, th);
+}
+
+String _hexOf(int r, int g, int b) =>
+    '#${r.toRadixString(16).padLeft(2, '0')}${g.toRadixString(16).padLeft(2, '0')}${b.toRadixString(16).padLeft(2, '0')}';
+
+/// Average colour of an RGBA buffer, sampled on a coarse stride so a 480px
+/// thumb costs the same as the old 96px probe.
+String? _dominantPixels(Uint8List pixels) {
+  try {
+    final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
+    int r = 0, g = 0, b = 0, n = 0;
+    for (var i = 0; i + 3 < pixels.length; i += step) {
+      if (pixels[i + 3] < 40) continue;
+      r += pixels[i];
+      g += pixels[i + 1];
+      b += pixels[i + 2];
+      n++;
+    }
+    if (n == 0) return null;
+    final rr = (r / n).round(), gg = (g / n).round(), bb = (b / n).round();
+    return _hexOf(rr, gg, bb);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 采样 RGBA 缓冲的最小 alpha：255=全不透明，<250 视为用到透明通道。
+/// 带 alpha 的缩略图必须保留 PNG——JPEG 没有透明通道，转过去透明底会变黑块。
+int _minAlpha(Uint8List pixels) {
+  try {
+    var min = 255;
+    final step = math.max(4, (pixels.length ~/ 4000) ~/ 4 * 4);
+    for (var i = 3; i < pixels.length; i += step) {
+      if (pixels[i] < min) min = pixels[i];
+    }
+    return min;
+  } catch (_) {
+    return 255;
+  }
+}
+
+/// isolate 侧入口：采样 + 构图分析 + JPEG 编码一次做完。
+_ThumbPixelsResult _thumbPixelWorker(_ThumbPixels job) {
+  final pixels = job.rgba;
+  final dominant = _dominantPixels(pixels);
+  final minAlpha = _minAlpha(pixels);
+  var fx = 0.0, fy = 0.0;
+  var note = '';
+  try {
+    final (down, pw, ph) = _downscaleRgba(pixels, job.width, job.height, 96);
+    final (x, y) = focalPoint(down, pw, ph);
+    fx = x;
+    fy = y;
+    note = scoreFrame(down, pw, ph).reasons;
+  } catch (_) {
+    // 构图分析是可选的：算不出来也照样出缩略图。
+  }
+  if (minAlpha < 250) {
+    // 有透明通道：交给 UI 侧的引擎编码器出 PNG。
+    return _ThumbPixelsResult(null, 'png', dominant, minAlpha, fx, fy, note);
+  }
+  final src = img.Image.fromBytes(
+    width: job.width,
+    height: job.height,
+    bytes: job.rgba.buffer,
+    bytesOffset: job.rgba.offsetInBytes,
+    numChannels: 4,
+  );
+  final jpg = img.encodeJpg(src, quality: 85, chroma: img.JpegChroma.yuv420);
+  return _ThumbPixelsResult(jpg, 'jpeg', dominant, minAlpha, fx, fy, note);
 }

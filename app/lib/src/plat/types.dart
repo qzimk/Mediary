@@ -15,8 +15,8 @@ import 'dart:typed_data';
 abstract class PickedFile {
   String get name;
 
-  /// 相对所在根目录的路径，永远用 `/` 分隔，首段是根目录名。
-  /// （与浏览器 `webkitRelativePath` 同形，`discoverFolder` 依赖这个形状。）
+  /// 相对所在根目录的路径，永远用 `/` 分隔，首段是根目录名
+  /// （与浏览器 `webkitRelativePath` 同形）。
   String get relativePath;
 
   int get size;
@@ -39,6 +39,12 @@ class HttpBytes {
   final int status;
   final Uint8List bytes;
 }
+
+/// 平台「在系统里打开」类操作的结果。
+///
+/// 比 bool 多两态：界面要能区分「文件没了」「这个平台做不到」「调起了但失败」，
+/// 否则只能给一句含糊的“打开失败”，用户不知道该去修路径还是换平台。
+enum ExternalOpenResult { ok, missing, unsupported, failed }
 
 /// 图片的固有尺寸，外加一张很小的采样图。
 ///
@@ -110,23 +116,80 @@ abstract class VideoSampler {
   Future<Uint8List?> frameRgba(double seconds, int size);
 
   /// 跳到 [seconds] 并导出 [width]×[height] 的 JPEG 字节（封面用）。
-  Future<Uint8List?> coverJpeg(double seconds, int width, int height, {double quality});
+  Future<Uint8List?> coverJpeg(
+    double seconds,
+    int width,
+    int height, {
+    double quality,
+  });
 
   Future<void> dispose();
 }
 
 /// 文档首页渲染结果（PDF 预览用）。
 class PageRender {
-  const PageRender({required this.png, required this.width, required this.height});
+  const PageRender({
+    required this.png,
+    required this.width,
+    required this.height,
+  });
   final Uint8List png;
   final double width;
   final double height;
 }
 
+/// 十段均衡器的中心频率（Hz）。界面、预设与原生滤镜共用同一份顺序。
+const audioEqualizerFrequencies = <int>[
+  31,
+  62,
+  125,
+  250,
+  500,
+  1000,
+  2000,
+  4000,
+  8000,
+  16000,
+];
+
+/// 增益单位是 dB；0 表示这一段不改变声音。
+const audioEqualizerPresets = <String, List<double>>{
+  '原声': <double>[0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  '低音增强': <double>[6, 5, 3, 1, 0, -1, 0, 1, 2, 2],
+  '人声': <double>[-2, -1, 0, 1, 3, 4, 3, 1, 0, -1],
+  '摇滚': <double>[4, 3, 1, 0, -1, 1, 3, 4, 4, 3],
+  '明亮': <double>[-1, -1, 0, 0, 1, 2, 3, 4, 5, 5],
+};
+
+String audioEqualizerPresetFor(List<double> gains) {
+  for (final entry in audioEqualizerPresets.entries) {
+    var matches = gains.length == entry.value.length;
+    for (var i = 0; matches && i < gains.length; i++) {
+      if ((gains[i] - entry.value[i]).abs() > 0.01) matches = false;
+    }
+    if (matches) return entry.key;
+  }
+  return '自定义';
+}
+
+/// 生成 libmpv 的 FFmpeg 音频滤镜。全零或空列表表示完全旁路均衡器。
+String buildAudioEqualizerFilter(List<double> gains) {
+  if (gains.isEmpty || gains.every((gain) => gain.abs() < 0.01)) return '';
+  assert(gains.length == audioEqualizerFrequencies.length);
+  final filters = <String>[];
+  for (var i = 0; i < audioEqualizerFrequencies.length; i++) {
+    final gain = gains[i].clamp(-12.0, 12.0).toDouble();
+    filters.add(
+      'equalizer=f=${audioEqualizerFrequencies[i]}:width_type=o:w=1:g=${gain.toStringAsFixed(2)}',
+    );
+  }
+  return 'lavfi=[${filters.join(',')}]';
+}
+
 /// 一个隐藏的音频播放句柄。
 ///
 /// 做成函数字段而不是抽象类：Web 侧要包住 `HTMLAudioElement` 的十几个成员，
-/// 桌面侧则根本没有实现——一个朴素的记录类比继承链更省事，也更容易在两边
+/// 桌面侧则包住 libmpv，一个朴素的记录类比继承链更省事，也更容易在两边
 /// 保持完全一致的形状。
 class AudioClip {
   const AudioClip({
@@ -134,16 +197,24 @@ class AudioClip {
     required this.pause,
     required this.seek,
     required this.setVolume,
+    this.setEqualizer,
     required this.position,
     required this.duration,
     required this.paused,
     required this.dispose,
+    this.setRate,
   });
 
   final Future<void> Function() play;
   final void Function() pause;
   final void Function(double seconds) seek;
   final void Function(double volume) setVolume;
+
+  /// 十段增益（dB），顺序见 [audioEqualizerFrequencies]。null 表示平台不支持。
+  final Future<void> Function(List<double> gains)? setEqualizer;
+
+  /// 播放速率（1.0 = 原速）。后端不支持时为空，界面上的速率菜单就不出现。
+  final void Function(double rate)? setRate;
 
   /// 播放头位置（秒）。
   final double Function() position;

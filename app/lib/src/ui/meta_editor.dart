@@ -19,6 +19,9 @@ import '../meta/spec.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'common.dart';
+// 只借它的标签栏宽与字（[MetaFieldView.labelWidth]）：面板里所有字段行要落在
+// 同一条竖线上。加前缀是因为它的 `MetaField` 和 spec.dart 的枚举同名。
+import 'meta_fields.dart' as mf;
 
 class MetaEditorPanel extends StatefulWidget {
   const MetaEditorPanel({
@@ -26,6 +29,9 @@ class MetaEditorPanel extends StatefulWidget {
     required this.lib,
     required this.item,
     this.controller,
+    this.focusRequest,
+    this.showTitle = true,
+    this.groupHeader,
   });
 
   final Library lib;
@@ -33,6 +39,18 @@ class MetaEditorPanel extends StatefulWidget {
 
   /// 默认用进程内的共享实例（锁是全局的）。单测与特殊入口可以换成自己的。
   final MetaEditController? controller;
+
+  /// 外部「信息」动作：值每加一次，就把焦点放进第一个可写字段。
+  /// 用计数而不是 bool，是因为同一个字段可能被连续请求两次。
+  final ValueNotifier<int>? focusRequest;
+
+  /// 是否自己画「元数据」这一行标题。面板里它是折叠组的一个正文块，
+  /// 标题与开合交给折叠头，所以那边传 false。
+  final bool showTitle;
+
+  /// 卡片自己的头（铅笔 + 「可编辑」）。卡片底是这一整个块的身份，头必须在
+  /// 卡内才读成「这一块能改」，戳在卡外就只是旁边的一行批注。
+  final Widget? groupHeader;
 
   @override
   State<MetaEditorPanel> createState() => _MetaEditorPanelState();
@@ -44,6 +62,10 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
   late MetaFormat _fmt;
   final Map<MetaField, TextEditingController> _editors = {};
   final Map<MetaField, String> _baseline = {};
+
+  /// 第一个可写字段的焦点：由「信息」动作请求，不是自动抢焦点。
+  final FocusNode _firstField = FocusNode();
+  bool _focusWanted = false;
 
   bool _loading = true;
   bool _unreadable = false;
@@ -66,12 +88,17 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
     super.initState();
     _fmt = formatOfName(_item.name);
     _ctl.addListener(_onController);
+    widget.focusRequest?.addListener(_onFocusRequest);
     _load();
   }
 
   @override
   void didUpdateWidget(covariant MetaEditorPanel old) {
     super.didUpdateWidget(old);
+    if (old.focusRequest != widget.focusRequest) {
+      old.focusRequest?.removeListener(_onFocusRequest);
+      widget.focusRequest?.addListener(_onFocusRequest);
+    }
     if (old.item.id != widget.item.id) {
       // 正常情况下面板外面挂了 ValueKey(item.id)，换文件会换 State，
       // 走不到这里。留着是因为这条路径也要正确：只重读，不动编辑器实例。
@@ -86,9 +113,27 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
 
   @override
   void dispose() {
+    widget.focusRequest?.removeListener(_onFocusRequest);
+    _firstField.dispose();
     _ctl.removeListener(_onController);
     _disposeEditors();
     super.dispose();
+  }
+
+  void _onFocusRequest() {
+    _focusWanted = true;
+    _tryFocusFirst();
+  }
+
+  /// 字段要等元数据读完才会建出来；没建出来就等下一次 build 再试。
+  void _tryFocusFirst() {
+    if (!_focusWanted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_focusWanted) return;
+      if (_firstField.context == null) return;
+      _focusWanted = false;
+      _firstField.requestFocus();
+    });
   }
 
   void _onController() {
@@ -129,7 +174,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
       _unreadable = values == null;
       if (values == null) return;
       _quiet = true;
-      for (final spec in specsFor(_fmt)) {
+      for (final spec in writableSpecsFor(_fmt)) {
         final text = MetaEditController.displayValue(spec, values[spec.field]);
         final existing = _editors[spec.field];
         if (existing == null) {
@@ -237,6 +282,7 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
       MetaFieldType.dateTime => '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
       MetaFieldType.integer => '「${spec.label}」要填整数',
       MetaFieldType.coordinate => '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
+      MetaFieldType.seconds => '「${spec.label}」要填秒数',
       MetaFieldType.multiText || MetaFieldType.text => '「${spec.label}」里有写不进去的字符',
     };
   }
@@ -245,16 +291,26 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
   Widget build(BuildContext context) {
     final reason = _ctl.blockReason(_item);
     final busy = _ctl.isBusy(_item.id);
+    final specs = writableSpecsFor(_fmt);
+    // 如果「信息」动作先于读取完成，字段建出来的这一帧会把焦点补上。
+    _tryFocusFirst();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SectionLabel(
-          '元数据',
-          trailing: busy
-              ? Text('写入中…', style: Tx.faint.copyWith(color: Pal.accent2))
-              : null,
-        ),
+        // 标题位在折叠头里时不重复画；「写入中」改在正文顶上提示一行。
+        if (widget.showTitle)
+          SectionLabel(
+            '元数据',
+            trailing: busy
+                ? Text('写入中…', style: Tx.faint.copyWith(color: Pal.accent2))
+                : null,
+          )
+        else if (busy)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Insets.xs),
+            child: Text('写入中…', style: Tx.faint.copyWith(color: Pal.accent2)),
+          ),
         if (reason != null)
           _Note(reason)
         else if (_loading)
@@ -262,39 +318,71 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
         else if (_unreadable)
           _Note('读不出这个文件的元数据（写入组件没起来，或文件被独占）。')
         else ...[
-          IgnorePointer(
-            ignoring: busy,
-            child: AnimatedOpacity(
-              opacity: busy ? 0.55 : 1,
-              duration: const Duration(milliseconds: 120),
-              child: Column(
-                children: [
-                  for (final spec in specsFor(_fmt)) _fieldRow(spec),
-                ],
-              ),
+          // 可编辑元数据整组是一张卡片（设计稿：`#18181B` 圆角 8、上下 2、左右 12），
+          // 行与行之间一条 1px 分隔线。只读那一组没有卡片也没有线，两者一眼分得开：
+          // 有底的那块是能改的。
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 12),
+            decoration: BoxDecoration(
+              color: Pal.bg2,
+              // 设计稿这张卡的圆角是 8；tokens 里只有 6 / 7 / 12 三档，没有 8，
+              // 这里直接用 8 并在报告里记一笔（不改进 tokens，那是全仓共用的）。
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.groupHeader != null) widget.groupHeader!,
+                IgnorePointer(
+                  ignoring: busy,
+                  child: AnimatedOpacity(
+                    opacity: busy ? 0.55 : 1,
+                    duration: const Duration(milliseconds: 120),
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < specs.length; i++)
+                          _fieldRow(
+                            specs[i],
+                            focus: i == 0 ? _firstField : null,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 8),
+          // 底部原本还有一行「改动任意一项后会出现写入按钮」，清掉之后这里
+          // 剩一个 8px 的空当。间距并进 [_footer]：没有按钮也没有状态时，
+          // 连这 8px 一起收掉。
           _footer(busy),
         ],
       ],
     );
   }
 
-  Widget _fieldRow(MetaFieldSpec spec) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+  Widget _fieldRow(MetaFieldSpec spec, {FocusNode? focus}) {
+    return Container(
+      // 行高照设计稿 20:73 的「一行 36」：上下各 9，中间是 12 号字的 18 行盒。
+      // 每一行（含最后一行）都带一条底部细线——稿里 20:74…20:104 每个行框都有。
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: Pal.line, width: Strokes.hairline)),
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          // 标签栏与只读字段同一栏宽、同一套字：一张面板里的所有行
+          // 都要落在同一条竖线上（见 [MetaFieldView.labelWidth]）。
           SizedBox(
-            width: 74,
-            child: Text(spec.label, style: Tx.faint.copyWith(color: Pal.text4)),
+            width: mf.MetaFieldView.labelWidth,
+            child: Text(spec.label, style: mf.MetaFieldView.labelStyle),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: mf.MetaFieldView.labelGap),
           Expanded(
             child: _FieldBox(
               controller: _editors[spec.field]!,
+              focusNode: focus,
               hint: spec.hint ?? '未设置',
               multi: spec.type == MetaFieldType.multiText,
               // 回车即提交：改一项按一次回车，是这批字段最短的一条路径。
@@ -327,7 +415,12 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
         onTap: busy ? null : _undo,
       ));
     }
-    return Column(
+    // 没有按钮、也没有写入结果时，这一块整体不存在（原来它是恒定渲染的
+    // 空 Column，下面还压着 8px 间距，面板底部因此多出一条空白）。
+    if (children.isEmpty && _status == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: Insets.sm),
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (children.isNotEmpty)
@@ -344,8 +437,8 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
                       : (_statusWarn ? Icons.info_outline : Icons.check_circle_outline),
                   size: 11,
                   color: _statusBad
-                      ? const Color(0xFFE08585)
-                      : (_statusWarn ? const Color(0xFFD9A85C) : Pal.accent2),
+                      ? Pal.danger
+                      : (_statusWarn ? Pal.warn : Pal.accent2),
                 ),
                 const SizedBox(width: 5),
                 Expanded(
@@ -356,8 +449,8 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
                           : ' · ${_lastMs!.toStringAsFixed(2)}s'),
                     style: Tx.faint.copyWith(
                       color: _statusBad
-                          ? const Color(0xFFE08585)
-                          : (_statusWarn ? const Color(0xFFD9A85C) : Pal.text3),
+                          ? Pal.danger
+                          : (_statusWarn ? Pal.warn : Pal.text3),
                       height: 1.5,
                     ),
                   ),
@@ -365,19 +458,27 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
               ],
             ),
           ),
-        if (dirty == 0 && children.isEmpty && _status == null)
-          Text('改动任意一项后会出现写入按钮', style: Tx.faint.copyWith(color: Pal.text4)),
       ],
+      ),
     );
   }
 }
 
-class _FieldBox extends StatefulWidget {
+/// 一个可编辑的值：**就是一行字**。
+///
+/// 设计稿 20:73 的「可编辑元数据」里，值是纯文字（12 / 400，`#F4F4F5`），
+/// 行框之间只有一条 1px 细线——没有输入框。所以这里不画底色、不画圆角、
+/// 不画描边、不加内边距：进入编辑后能看见的只有光标和选区，行的几何不跳。
+///
+/// TextField 仍然常挂（不是点一下才换成输入框）：键盘焦点、输入法、选区
+/// 这些行为都靠它，且 `meta_editor_widget_test` 直接对 TextField 调 enterText。
+class _FieldBox extends StatelessWidget {
   const _FieldBox({
     required this.controller,
     required this.hint,
     required this.multi,
     required this.onSubmitted,
+    this.focusNode,
   });
 
   final TextEditingController controller;
@@ -385,39 +486,27 @@ class _FieldBox extends StatefulWidget {
   final bool multi;
   final ValueChanged<String> onSubmitted;
 
-  @override
-  State<_FieldBox> createState() => _FieldBoxState();
-}
-
-class _FieldBoxState extends State<_FieldBox> {
-  bool _focus = false;
+  /// 第一个字段用外部节点，好让「信息」动作把焦点放进来。
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 27,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: Pal.bg2,
-        borderRadius: BorderRadius.circular(Radii.control),
-        border: Border.all(color: _focus ? Pal.accentLine : Pal.line),
+    return TextField(
+      controller: controller,
+      focusNode: focusNode,
+      // 可编辑字段的值在设计稿里是 12 / 400 `#F4F4F5`（= `Pal.text`），
+      // 比只读那一组（`Pal.text2`）亮一级：能改的那一栏是面板里最该被读到的。
+      style: Tx.body2.copyWith(color: Pal.text),
+      cursorColor: Pal.accent,
+      textAlignVertical: TextAlignVertical.center,
+      decoration: InputDecoration(
+        isDense: true,
+        border: InputBorder.none,
+        contentPadding: EdgeInsets.zero,
+        hintText: hint,
+        hintStyle: TextStyle(fontSize: 12, color: Pal.text4),
       ),
-      child: TextField(
-        controller: widget.controller,
-        style: Tx.faint.copyWith(color: Pal.text2),
-        cursorColor: Pal.accent,
-        textAlignVertical: TextAlignVertical.center,
-        decoration: InputDecoration(
-          isDense: true,
-          border: InputBorder.none,
-          contentPadding: EdgeInsets.zero,
-          hintText: widget.hint,
-          hintStyle: const TextStyle(fontSize: 10, color: Pal.text4),
-        ),
-        onSubmitted: widget.onSubmitted,
-        onTap: () => setState(() => _focus = true),
-        onTapOutside: (_) => setState(() => _focus = false),
-      ),
+      onSubmitted: onSubmitted,
     );
   }
 }
@@ -449,24 +538,25 @@ class _PillState extends State<_Pill> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 110),
-          height: 26,
+          height: textBoxHeight(context,
+              designHeight: 26, fontSize: 10, lineHeight: 1.4),
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
             color: accent
-                ? (_hover ? const Color(0xFF6AAEF0) : Pal.accent)
-                : (_hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF)),
+                ? (_hover ? Pal.accent2 : Pal.accent)
+                : (_hover ? Pal.veilStrong : Pal.veil),
             borderRadius: BorderRadius.circular(Radii.control),
             border: accent ? null : Border.all(color: Pal.line),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon, size: 12, color: accent ? const Color(0xFF0B1218) : Pal.text3),
+              Icon(widget.icon, size: 12, color: accent ? Pal.onAccent : Pal.text3),
               const SizedBox(width: 5),
               Text(
                 widget.label,
                 style: Tx.faint.copyWith(
-                  color: accent ? const Color(0xFF0B1218) : Pal.text2,
+                  color: accent ? Pal.onAccent : Pal.text2,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -484,14 +574,10 @@ class _Note extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
-      decoration: BoxDecoration(
-        color: const Color(0x08FFFFFF),
-        borderRadius: BorderRadius.circular(Radii.control),
-        border: Border.all(color: Pal.line),
-      ),
+    // 设计稿里没有「读取中 / 读不出 / 不能写」这三种态，所以也没有对应的卡片。
+    // 这里只留一行字：不加底色、描边、圆角，免得出现一块稿里找不到的底。
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
       child: Text(text, style: Tx.faint.copyWith(color: Pal.text3, height: 1.55)),
     );
   }
