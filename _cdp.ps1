@@ -3,7 +3,7 @@ param(
   [string]$Url = 'http://127.0.0.1:8891/?demo=1',
   [int]$Port = 9333,
   [int]$WaitSeconds = 8,
-  [string]$Out = '%USERPROFILE%\Desktop\Mediary\_cdp-shot.png',
+  [string]$Out = ($env:USERPROFILE + '\Desktop\Mediary\_cdp-shot.png'),
   [string]$Script = '',
   [string]$Eval = '',
   [string]$EvalAfter = ''

@@ -6,7 +6,7 @@ import 'package:flutter/painting.dart';
 
 /// 崩溃日志固定的落点。项目目录里方便直接看；目录不在就退到临时目录。
 File _logFile(String name) {
-  const root = r'%USERPROFILE%\Desktop\Mediary';
+  final root = (Platform.environment['USERPROFILE'] ?? '') + r'\Desktop\Mediary';
   try {
     if (Directory(root).existsSync()) {
       return File('$root\\$name');

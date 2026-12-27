@@ -1,4 +1,4 @@
-﻿# Mediary 全量回归 runner
+# Mediary 全量回归 runner
 #
 #   用法：pwsh -File test\run_all.ps1 [-SkipBuild] [-Only <场景名通配>] [-KeepApp]
 #
@@ -26,7 +26,7 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $project 'app'
 $rel = Join-Path $app 'build\windows\x64\runner\Release'
 $exe = Join-Path $rel 'mediary.exe'
-$flutter = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
 $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 

@@ -1,4 +1,4 @@
-﻿# Mediary · 调试启动器（原生 Windows）
+# Mediary · 调试启动器（原生 Windows）
 #
 # 2026-12-06 修正：默认路径改回原生桌面。
 #   之前这里用 `flutter run -d web-server` + Edge `--app` 打开，看起来像桌面应用，
@@ -34,11 +34,11 @@ if ([string]::IsNullOrWhiteSpace($root)) {
   $cmdPath = $MyInvocation.MyCommand.Path
   if (-not [string]::IsNullOrWhiteSpace($cmdPath)) { $root = Split-Path -Parent $cmdPath }
 }
-if ([string]::IsNullOrWhiteSpace($root)) { $root = '%USERPROFILE%\Desktop\Mediary' }
+if ([string]::IsNullOrWhiteSpace($root)) { $root = ($env:USERPROFILE + '\Desktop\Mediary') }
 
 $appDir = Join-Path $root 'app'
 $serviceScript = Join-Path $root 'service\run_service.ps1'
-$flutter = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
 if (-not (Test-Path $flutter)) { $flutter = 'flutter' }
 
 Write-Host ''
