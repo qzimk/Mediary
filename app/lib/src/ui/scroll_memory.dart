@@ -109,6 +109,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
   /// 滚动条此刻是不是「被指着/被拖着」：横向位置线要跟着变粗、变亮。
   /// 只放在这里当一条线，不参与滚动换算。
   final ValueNotifier<bool> _sbHot = ValueNotifier<bool>(false);
+
   /// 正在拖滑块（和「只是指着」分开）：那条横线的粗细要分 3/4/6 三档。
   final ValueNotifier<bool> _sbDrag = ValueNotifier<bool>(false);
   double _restore = 0;
@@ -757,14 +758,31 @@ class ScrollLineIndicator extends StatefulWidget {
 class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
   DateTime _lastLog = DateTime.fromMillisecondsSinceEpoch(0);
 
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([
+  // merge 必须提为字段：build 里每次新建会让 AnimatedBuilder 在
+  // reassemble（热重载）时反复换监听，旧监听未摘净时触发框架断言
+  // （Duplicate GlobalKey / _elements.contains 一类树损坏）。
+  late Listenable _anim = _merge();
+
+  Listenable _merge() => Listenable.merge([
         widget.controller,
         widget.hot,
         if (widget.drag != null) widget.drag!,
-      ]),
+      ]);
+
+  @override
+  void didUpdateWidget(covariant ScrollLineIndicator old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.controller, widget.controller) ||
+        !identical(old.hot, widget.hot) ||
+        !identical(old.drag, widget.drag)) {
+      _anim = _merge();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
       builder: (context, _) => LayoutBuilder(
         builder: (context, c) {
           final track = c.maxHeight;
@@ -795,8 +813,7 @@ class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
 
           if (traceEnabled) {
             final now = DateTime.now();
-            if (now.difference(_lastLog) >
-                const Duration(milliseconds: 300)) {
+            if (now.difference(_lastLog) > const Duration(milliseconds: 300)) {
               _lastLog = now;
               // 沿用 SB 前缀，但字段含义换了：这里报的是那条横线自己的几何
               // （w=线宽 h=线粗 top=线的纵向位置 prog=进度 hov=是否悬停）。
@@ -1205,9 +1222,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         // [ScrollLineIndicator] 那条横线，它自己落 SB 行（w/h/top/prog）。
         if (traceEnabled) {
           final now = DateTime.now();
-          if (now.difference(_lastGeomLog) > const Duration(milliseconds: 800)) {
+          if (now.difference(_lastGeomLog) >
+              const Duration(milliseconds: 800)) {
             _lastGeomLog = now;
-            traceLog('SBT vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
+            traceLog(
+                'SBT vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
                 ' track=${trackLen.round()} raw=${rawThumb.round()}'
                 ' thumb=${thumbH.round()} form=${_lineForm ? 'line' : 'block'}'
                 ' top=${(_lineForm ? rTop + rH / 2 - 1 : rTop).round()}'
@@ -1325,8 +1344,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           TaskScheduler.instance.noteInteraction(grace: _dragGrace);
           final dy = p - _dragStartY;
           final wanted = _dragStartPixels + dy * _scale;
-          _dragTarget =
-              wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+          _dragTarget = wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
           // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
           final reopened = _revealY == null || (p - _revealY!).abs() > 120;
           // 只要真的在拖（超过 24px）就退成轻量卡：
@@ -1418,8 +1436,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                   vertical ? (d) => beginDrag(d.localPosition.dy) : null,
               onVerticalDragUpdate:
                   vertical ? (d) => updateDrag(d.localPosition.dy) : null,
-              onVerticalDragEnd:
-                  vertical ? (_) => _finishDrag(seekNow) : null,
+              onVerticalDragEnd: vertical ? (_) => _finishDrag(seekNow) : null,
               onVerticalDragCancel:
                   vertical ? () => _finishDrag(seekNow) : null,
               onHorizontalDragStart:

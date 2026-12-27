@@ -87,7 +87,7 @@ class _DupsPageState extends State<DupsPage> {
                 child: Row(
                   children: [
                     Text(
-                      '重复图片',
+                      '重复文件',
                       style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w600,
@@ -95,8 +95,7 @@ class _DupsPageState extends State<DupsPage> {
                     ),
                     const SizedBox(width: 6),
                     const InfoDot(
-                        text:
-                            '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得'),
+                        text: '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得'),
                   ],
                 ),
               ),
@@ -157,8 +156,7 @@ class _DupsPageState extends State<DupsPage> {
         children: [
           Icon(Icons.filter_none, size: 26, color: Pal.text4),
           const SizedBox(height: Insets.md),
-          Text('没有发现重复副本',
-              style: TextStyle(fontSize: 13, color: Pal.text2)),
+          Text('没有发现重复副本', style: TextStyle(fontSize: 13, color: Pal.text2)),
           const SizedBox(height: Insets.xs),
           Text(
             '已比对 ${report.scanned} 张可解码的图片',
@@ -312,12 +310,11 @@ class _DupThumbState extends State<_DupThumb> {
     final path = widget.file.path;
     final hit = _cached;
     if (hit != null && _cachedFor == path) return hit;
-    for (final i in widget.lib.items) {
-      if (i.absPath == path) {
-        _cached = i;
-        _cachedFor = path;
-        return i;
-      }
+    final found = widget.lib.itemByPath(path);
+    if (found != null) {
+      _cached = found;
+      _cachedFor = path;
+      return found;
     }
     final made = MediaItem(
       sourceId: 'local',

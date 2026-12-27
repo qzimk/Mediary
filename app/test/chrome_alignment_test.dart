@@ -44,6 +44,7 @@ void main() {
                 collapsed: collapsed,
                 onAddStorageSource: () {},
                 onToggleCollapsed: () {},
+                onOpenItem: (_) {},
               ),
             ),
             Expanded(
@@ -147,6 +148,7 @@ void main() {
             collapsed: true,
             onAddStorageSource: () {},
             onToggleCollapsed: () => toggled++,
+            onOpenItem: (_) {},
           ),
         ),
       ),

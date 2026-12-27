@@ -18,27 +18,72 @@ class _FilterPanel extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             _Group(label: '文件类型', children: [
-              _FilterChip(label: '照片', active: lib.filterCategory == 'photo', onTap: () => lib.toggleFilter('category', 'photo')),
-              _FilterChip(label: '视频', active: lib.filterCategory == 'video', onTap: () => lib.toggleFilter('category', 'video')),
-              _FilterChip(label: '音频', active: lib.filterCategory == 'audio', onTap: () => lib.toggleFilter('category', 'audio')),
-              _FilterChip(label: '文档', active: lib.filterCategory == 'document', onTap: () => lib.toggleFilter('category', 'document')),
-              _FilterChip(label: '代码', active: lib.filterCategory == 'code', onTap: () => lib.toggleFilter('category', 'code')),
-              _FilterChip(label: '其他', active: lib.filterCategory == 'other', onTap: () => lib.toggleFilter('category', 'other')),
+              _FilterChip(
+                  label: '照片',
+                  active: lib.filterCategory == 'photo',
+                  onTap: () => lib.toggleFilter('category', 'photo')),
+              _FilterChip(
+                  label: '视频',
+                  active: lib.filterCategory == 'video',
+                  onTap: () => lib.toggleFilter('category', 'video')),
+              _FilterChip(
+                  label: '音频',
+                  active: lib.filterCategory == 'audio',
+                  onTap: () => lib.toggleFilter('category', 'audio')),
+              _FilterChip(
+                  label: '文档',
+                  active: lib.filterCategory == 'document',
+                  onTap: () => lib.toggleFilter('category', 'document')),
+              _FilterChip(
+                  label: '代码',
+                  active: lib.filterCategory == 'code',
+                  onTap: () => lib.toggleFilter('category', 'code')),
+              _FilterChip(
+                  label: '其他',
+                  active: lib.filterCategory == 'other',
+                  onTap: () => lib.toggleFilter('category', 'other')),
             ]),
             _Group(label: '大小', children: [
-              _FilterChip(label: '< 1 MB', active: lib.filterSize == 'small', onTap: () => lib.toggleFilter('size', 'small')),
-              _FilterChip(label: '1–20 MB', active: lib.filterSize == 'mid', onTap: () => lib.toggleFilter('size', 'mid')),
-              _FilterChip(label: '20–100 MB', active: lib.filterSize == 'big', onTap: () => lib.toggleFilter('size', 'big')),
-              _FilterChip(label: '> 100 MB', active: lib.filterSize == 'huge', onTap: () => lib.toggleFilter('size', 'huge')),
+              _FilterChip(
+                  label: '< 1 MB',
+                  active: lib.filterSize == 'small',
+                  onTap: () => lib.toggleFilter('size', 'small')),
+              _FilterChip(
+                  label: '1–20 MB',
+                  active: lib.filterSize == 'mid',
+                  onTap: () => lib.toggleFilter('size', 'mid')),
+              _FilterChip(
+                  label: '20–100 MB',
+                  active: lib.filterSize == 'big',
+                  onTap: () => lib.toggleFilter('size', 'big')),
+              _FilterChip(
+                  label: '> 100 MB',
+                  active: lib.filterSize == 'huge',
+                  onTap: () => lib.toggleFilter('size', 'huge')),
             ]),
             _Group(label: '修改时间', children: [
-              _FilterChip(label: '今天', active: lib.filterTime == 'today', onTap: () => lib.toggleFilter('time', 'today')),
-              _FilterChip(label: '近 7 天', active: lib.filterTime == 'week', onTap: () => lib.toggleFilter('time', 'week')),
-              _FilterChip(label: '近 30 天', active: lib.filterTime == 'month', onTap: () => lib.toggleFilter('time', 'month')),
-              _FilterChip(label: '近一年', active: lib.filterTime == 'year', onTap: () => lib.toggleFilter('time', 'year')),
+              _FilterChip(
+                  label: '今天',
+                  active: lib.filterTime == 'today',
+                  onTap: () => lib.toggleFilter('time', 'today')),
+              _FilterChip(
+                  label: '近 7 天',
+                  active: lib.filterTime == 'week',
+                  onTap: () => lib.toggleFilter('time', 'week')),
+              _FilterChip(
+                  label: '近 30 天',
+                  active: lib.filterTime == 'month',
+                  onTap: () => lib.toggleFilter('time', 'month')),
+              _FilterChip(
+                  label: '近一年',
+                  active: lib.filterTime == 'year',
+                  onTap: () => lib.toggleFilter('time', 'year')),
             ]),
             _Group(label: '其它', children: [
-              _FilterChip(label: '只看收藏', active: lib.filterFav, onTap: () => lib.toggleFilter('fav')),
+              _FilterChip(
+                  label: '只看收藏',
+                  active: lib.filterFav,
+                  onTap: () => lib.toggleFilter('fav')),
             ]),
             const SizedBox(height: 10),
             Row(
@@ -54,7 +99,8 @@ class _FilterPanel extends StatelessWidget {
                         color: Pal.bg3,
                         borderRadius: BorderRadius.circular(Radii.control),
                       ),
-                      child: Text('清除筛选', style: Tx.faint.copyWith(color: Pal.text2)),
+                      child: Text('清除筛选',
+                          style: Tx.faint.copyWith(color: Pal.text2)),
                     ),
                   ),
                 ),
@@ -91,7 +137,8 @@ class _Group extends StatelessWidget {
 }
 
 class _FilterChip extends StatelessWidget {
-  const _FilterChip({required this.label, required this.active, required this.onTap});
+  const _FilterChip(
+      {required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -119,7 +166,9 @@ class _FilterChip extends StatelessWidget {
               width: Strokes.hairline,
             ),
           ),
-          child: Text(label, style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text2)),
+          child: Text(label,
+              style:
+                  Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text2)),
         ),
       ),
     );
@@ -137,11 +186,19 @@ class FilterChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final chips = <String, VoidCallback>{};
     if (lib.query.isNotEmpty) chips['搜索：${lib.query}'] = () => lib.setQuery('');
-    if (lib.filterCategory != null) chips['类型：${_catLabel(lib.filterCategory!)}'] = () => lib.toggleFilter('category', lib.filterCategory);
+    if (lib.filterCategory != null)
+      chips['类型：${_catLabel(lib.filterCategory!)}'] =
+          () => lib.toggleFilter('category', lib.filterCategory);
     if (lib.filterFav) chips['只看收藏'] = () => lib.toggleFilter('fav');
-    if (lib.filterSize != null) chips['大小：${_sizeLabel(lib.filterSize!)}'] = () => lib.toggleFilter('size', lib.filterSize);
-    if (lib.filterTime != null) chips['时间：${_timeLabel(lib.filterTime!)}'] = () => lib.toggleFilter('time', lib.filterTime);
-    if (lib.filterTag != null) chips['标签：#${lib.filterTag}'] = () => lib.toggleFilter('tag', lib.filterTag);
+    if (lib.filterSize != null)
+      chips['大小：${_sizeLabel(lib.filterSize!)}'] =
+          () => lib.toggleFilter('size', lib.filterSize);
+    if (lib.filterTime != null)
+      chips['时间：${_timeLabel(lib.filterTime!)}'] =
+          () => lib.toggleFilter('time', lib.filterTime);
+    if (lib.filterTag != null)
+      chips['标签：#${lib.filterTag}'] =
+          () => lib.toggleFilter('tag', lib.filterTag);
     // 文件类型显隐也是“过滤”的一种：点 × = 恢复展示全部类型。
     if (lib.hiddenTypes.isNotEmpty) {
       chips['已隐藏类型：.${lib.hiddenTypes.join(' .')}'] = lib.showAllTypes;

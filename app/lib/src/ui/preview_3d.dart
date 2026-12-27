@@ -127,7 +127,7 @@ class _ModelStageState extends State<ModelStage> {
     final sw = Stopwatch()..start();
     try {
       if (item.size > kModelMaxBytes) {
-        _failNow('文件 ${_mb(item.size)}，超过 64MB 的预览上限');
+        _failNow('文件 ${_mb(item.size)}，超过 64MB 的查看上限');
         return;
       }
       final bytes = await TaskScheduler.instance.focus(() => _bytesFor(item));
@@ -419,7 +419,8 @@ class _ModelStageState extends State<ModelStage> {
         _reset();
       case 'info':
         final m = _mesh;
-        traceLog('P3D info ready=${_ready ? 1 : 0} tris=${m?.triangleCount ?? 0} '
+        traceLog(
+            'P3D info ready=${_ready ? 1 : 0} tris=${m?.triangleCount ?? 0} '
             'mats=${m?.materials.length ?? 0} '
             'tex=${m?.materials.where((x) => x.texture != null).length ?? 0} '
             'shown=$_shown size=${_stage.width.round()}x${_stage.height.round()} '

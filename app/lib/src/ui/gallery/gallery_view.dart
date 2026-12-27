@@ -319,8 +319,7 @@ class GallerySkeleton extends StatelessWidget {
     final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
     final rows =
         ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
-    final metaW =
-        (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+    final metaW = (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
 
     Widget bar(double w, double hh) => Container(
           width: w,
@@ -535,10 +534,14 @@ class GroupFilterBar extends StatelessWidget {
     };
     if (center == null) return const SizedBox.shrink();
     final counts = lib.groupCounts(center);
-    final groups =
-        groupsOfCenter(center).where((g) => (counts[g] ?? 0) > 0).toList();
-    // 只有一类时不必占用一行。
-    if (groups.length < 2) return const SizedBox.shrink();
+    // 听觉中心恒显「音频/视频」胶囊：视频数据未重扫时计数为 0 也要先有入口，
+    // 否则用户无从知道这里能放带音轨的视频。其它中心只有一类时不占一行。
+    final groups = center == MediaCenter.audio
+        ? groupsOfCenter(center)
+        : groupsOfCenter(center).where((g) => (counts[g] ?? 0) > 0).toList();
+    if (center != MediaCenter.audio && groups.length < 2) {
+      return const SizedBox.shrink();
+    }
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,

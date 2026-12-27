@@ -85,7 +85,8 @@ class BatchEditPage extends StatefulWidget {
 }
 
 class _BatchEditPageState extends State<BatchEditPage> {
-  late final MetaEditController _ctl = widget.controller ?? MetaEditController.instance;
+  late final MetaEditController _ctl =
+      widget.controller ?? MetaEditController.instance;
 
   late final List<_Row> _rows;
   final Map<MetaField, TextEditingController> _editors = {};
@@ -208,7 +209,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
 
   List<MetaSuggestion> _suggestionsFor(_Row row) {
     if (!row.expanded) return const [];
-    final current = Map<MetaField, Object?>.unmodifiable(row.baseline ?? const {});
+    final current =
+        Map<MetaField, Object?>.unmodifiable(row.baseline ?? const {});
     final cached = row.suggestions;
     if (cached != null && _sameCurrent(row.suggestCacheCurrent, current)) {
       return cached;
@@ -294,11 +296,15 @@ class _BatchEditPageState extends State<BatchEditPage> {
   }
 
   String _parseHint(MetaFieldSpec spec) => switch (spec.type) {
-        MetaFieldType.dateTime => '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
+        MetaFieldType.dateTime =>
+          '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
         MetaFieldType.integer => '「${spec.label}」要填整数',
-        MetaFieldType.coordinate => '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
+        MetaFieldType.coordinate =>
+          '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
         MetaFieldType.seconds => '「${spec.label}」要填秒数',
-        MetaFieldType.multiText || MetaFieldType.text => '「${spec.label}」里有写不进去的字符',
+        MetaFieldType.multiText ||
+        MetaFieldType.text =>
+          '「${spec.label}」里有写不进去的字符',
       };
 
   /// 按 itemKey 在父子快照里找这一行的子项记录；只认本次提交起算之后入队的。
@@ -316,7 +322,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
     for (final s in _source.snapshots) {
       final hit = walk(s);
       if (hit == null) continue;
-      if (_batchStartedAt != null && hit.enqueuedAt.isBefore(_batchStartedAt!)) continue;
+      if (_batchStartedAt != null && hit.enqueuedAt.isBefore(_batchStartedAt!))
+        continue;
       latest = hit;
     }
     return latest;
@@ -456,10 +463,13 @@ class _BatchEditPageState extends State<BatchEditPage> {
 
   // 汇总以父子任务返回的 [MetaBatchOutcome] 为准；没跑过提交时退回行镜像。
   int get _okCount =>
-      _lastOutcome?.ok ?? _rows.where((r) => _statusOf(r) == _RowStatus.ok).length;
-  int get _failCount => _lastOutcome?.failed ??
+      _lastOutcome?.ok ??
+      _rows.where((r) => _statusOf(r) == _RowStatus.ok).length;
+  int get _failCount =>
+      _lastOutcome?.failed ??
       _rows.where((r) => _statusOf(r) == _RowStatus.failed).length;
-  int get _skipCount => _lastOutcome?.skipped ??
+  int get _skipCount =>
+      _lastOutcome?.skipped ??
       _rows.where((r) => _statusOf(r) == _RowStatus.skipped).length;
 
   /// 耗时口径：每个文件一次 exiftool 调用；本机实测 0.6–0.8 秒/个
@@ -539,9 +549,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                     color: Pal.bg2,
                     borderRadius: BorderRadius.circular(Radii.control),
                     border: Border.all(
-                      color: err != null
-                          ? Pal.danger
-                          : Pal.line,
+                      color: err != null ? Pal.danger : Pal.line,
                     ),
                   ),
                   child: TextField(
@@ -569,8 +577,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 if (err != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
-                    child: Text(err,
-                        style: Tx.faint.copyWith(color: Pal.danger)),
+                    child:
+                        Text(err, style: Tx.faint.copyWith(color: Pal.danger)),
                   ),
               ],
             ),
@@ -651,7 +659,9 @@ class _BatchEditPageState extends State<BatchEditPage> {
         if (!_confirmOpen)
           _PillButton(
             icon: Icons.edit_outlined,
-            label: pre.willWrite.isEmpty ? '批量提交' : '提交 ${pre.willWrite.length} 个文件',
+            label: pre.willWrite.isEmpty
+                ? '批量提交'
+                : '提交 ${pre.willWrite.length} 个文件',
             accent: true,
             onTap: canCommit ? () => setState(() => _confirmOpen = true) : null,
           ),
@@ -675,7 +685,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
 
   /// 跑完后的结果汇总：成功 / 失败 / 跳过计数都摆在台面上，失败项逐条列原因。
   Widget _resultsSummary() {
-    final failed = _rows.where((r) => _statusOf(r) == _RowStatus.failed).toList();
+    final failed =
+        _rows.where((r) => _statusOf(r) == _RowStatus.failed).toList();
     final color = _failCount > 0 ? Pal.danger : Pal.accent2;
     return Container(
       padding: const EdgeInsets.all(Insets.md),
@@ -717,8 +728,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
           const SizedBox(height: Insets.sm),
           _confirmLine('文件数', '$willWrite 个文件'),
           _confirmLine('涉及字段', fieldLabels),
-          _confirmLine('可撤销',
-              '写入前为每个文件留段快照，可逐项撤销；快照没拍成的项不出现撤销入口'),
+          _confirmLine('可撤销', '写入前为每个文件留段快照，可逐项撤销；快照没拍成的项不出现撤销入口'),
           _confirmLine('预计耗时',
               '每文件一次写入，本机实测 0.6–0.8 秒/个；$willWrite 个文件${_estimate(willWrite)}'),
           const SizedBox(height: Insets.md),
@@ -755,7 +765,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
             child: Text(label, style: Tx.faint.copyWith(color: Pal.text3)),
           ),
           Expanded(
-            child: Text(value, style: Tx.dim.copyWith(color: Pal.text2, height: 1.5)),
+            child: Text(value,
+                style: Tx.dim.copyWith(color: Pal.text2, height: 1.5)),
           ),
         ],
       ),
@@ -772,7 +783,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
 
   Widget _rowTile(_Row row) {
     final blocked = row.blockReason != null;
-    final suggestions = row.expanded ? _suggestionsFor(row) : const <MetaSuggestion>[];
+    final suggestions =
+        row.expanded ? _suggestionsFor(row) : const <MetaSuggestion>[];
     final fill = [
       for (final s in suggestions)
         if (s.kind == SuggestKind.fillEmpty && _editors.containsKey(s.field)) s,
@@ -832,8 +844,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 const SizedBox(height: 2),
                 if (blocked)
                   Text(row.blockReason!,
-                      style: Tx.faint.copyWith(
-                          color: Pal.danger, height: 1.5))
+                      style: Tx.faint.copyWith(color: Pal.danger, height: 1.5))
                 else
                   _diffLine(row),
                 const SizedBox(height: 2),
@@ -841,8 +852,11 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 if (row.expanded) ...[
                   const SizedBox(height: Insets.xs),
                   // 没有建议时保持空：不摆「暂无建议」一类占位文案硬凑。
-                  if (fill.isNotEmpty) _suggestGroup('空→填 · 点一下采用', fill, wrong: false, row: row),
-                  if (wrong.isNotEmpty) _suggestGroup('有值→疑似错 · 只核对，不代改', wrong, wrong: true, row: row),
+                  if (fill.isNotEmpty)
+                    _suggestGroup('空→填 · 点一下采用', fill, wrong: false, row: row),
+                  if (wrong.isNotEmpty)
+                    _suggestGroup('有值→疑似错 · 只核对，不代改', wrong,
+                        wrong: true, row: row),
                 ],
               ],
             ),
@@ -881,7 +895,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
   Widget _suggestItem(_Row row, MetaSuggestion s, int index,
       {required bool wrong}) {
     final spec = specOf(s.field);
-    final currentText = MetaEditController.displayValue(spec, row.baseline?[s.field]);
+    final currentText =
+        MetaEditController.displayValue(spec, row.baseline?[s.field]);
     return Padding(
       key: wrong ? ValueKey('suggest-wrong-${s.field.name}-$index') : null,
       padding: const EdgeInsets.only(top: 4),
@@ -926,8 +941,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                     color: Pal.accentSoft,
                     borderRadius: BorderRadius.circular(Radii.control),
                   ),
-                  child: Text('采用',
-                      style: Tx.faint.copyWith(color: Pal.text2)),
+                  child: Text('采用', style: Tx.faint.copyWith(color: Pal.text2)),
                 ),
               ),
             ),
@@ -962,17 +976,14 @@ class _BatchEditPageState extends State<BatchEditPage> {
       case _RowStatus.pending:
         return const SizedBox.shrink();
       case _RowStatus.writing:
-        return Text('写入中…',
-            style: Tx.faint.copyWith(color: Pal.accent2));
+        return Text('写入中…', style: Tx.faint.copyWith(color: Pal.accent2));
       case _RowStatus.ok:
         final note = row.result?.note;
         final n = row.result?.written.length ?? 0;
         return Text(
           note ?? (n <= 1 ? '已写入' : '已写入 $n 项'),
-          style: Tx.faint.copyWith(
-              color: note != null
-                  ? Pal.warn
-                  : Pal.accent2),
+          style:
+              Tx.faint.copyWith(color: note != null ? Pal.warn : Pal.accent2),
         );
       case _RowStatus.failed:
         return Text(_errorOf(row) ?? '写入失败',
@@ -1008,7 +1019,9 @@ class _PillButtonState extends State<_PillButton> {
   Widget build(BuildContext context) {
     final accent = widget.accent;
     return MouseRegion(
-      cursor: widget.onTap == null ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      cursor: widget.onTap == null
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
@@ -1028,8 +1041,7 @@ class _PillButtonState extends State<_PillButton> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(widget.icon,
-                  size: 12,
-                  color: accent ? Pal.onAccent : Pal.text3),
+                  size: 12, color: accent ? Pal.onAccent : Pal.text3),
               const SizedBox(width: 5),
               Text(
                 widget.label,

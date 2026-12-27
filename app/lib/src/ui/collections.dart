@@ -16,7 +16,11 @@ import 'scroll_memory.dart';
 /// Collections page (PRD 2.0 §9 / §15.4): smart collections carry a rule and
 /// a confidence threshold; manual collections are explicit user choices.
 class CollectionsPage extends StatefulWidget {
-  const CollectionsPage({super.key, required this.lib, required this.thumbs, required this.onOpen});
+  const CollectionsPage(
+      {super.key,
+      required this.lib,
+      required this.thumbs,
+      required this.onOpen});
   final Library lib;
   final ThumbEngine thumbs;
   final void Function(MediaItem) onOpen;
@@ -43,9 +47,14 @@ class _CollectionsPageState extends State<CollectionsPage> {
   Widget _build(BuildContext context) {
     final all = widget.lib.buildCollections(includeHidden: true);
     final computing = widget.lib.collectionsLoading;
-    final smart = all.where((v) => v.collection.smart && !v.collection.tag && !v.collection.hidden).toList();
-    final tag = all.where((v) => v.collection.tag && !v.collection.hidden).toList();
-    final manual = all.where((v) => !v.collection.smart && !v.collection.hidden).toList();
+    final smart = all
+        .where((v) =>
+            v.collection.smart && !v.collection.tag && !v.collection.hidden)
+        .toList();
+    final tag =
+        all.where((v) => v.collection.tag && !v.collection.hidden).toList();
+    final manual =
+        all.where((v) => !v.collection.smart && !v.collection.hidden).toList();
     final hidden = all.where((v) => v.collection.hidden).toList();
     // 排序只做一次：以前每个分支各自调一次 _sorted，切布局时白排两遍。
     final listed = _sorted(smart, tag, manual);
@@ -90,17 +99,28 @@ class _CollectionsPageState extends State<CollectionsPage> {
                   children: [
                     Row(
                       children: [
-                        _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => widget.lib.setCollectionsTab('smart')),
+                        _Tab(
+                            label: '智能集合 ${smart.length}',
+                            active: _tab == 'smart',
+                            onTap: () => widget.lib.setCollectionsTab('smart')),
                         const SizedBox(width: 6),
-                        _Tab(label: '标签集合 ${tag.length}', active: _tab == 'tag', onTap: () => widget.lib.setCollectionsTab('tag')),
+                        _Tab(
+                            label: '标签集合 ${tag.length}',
+                            active: _tab == 'tag',
+                            onTap: () => widget.lib.setCollectionsTab('tag')),
                         const SizedBox(width: 6),
-                        _Tab(label: '手动集合 ${manual.length}', active: _tab == 'manual', onTap: () => widget.lib.setCollectionsTab('manual')),
+                        _Tab(
+                            label: '手动集合 ${manual.length}',
+                            active: _tab == 'manual',
+                            onTap: () =>
+                                widget.lib.setCollectionsTab('manual')),
                         const SizedBox(width: Insets.inline),
                         // 这三种集合怎么算出来的，跟着页签走。原来它是一整段
                         // 常驻说明，清文案后只剩一颗 i 标浮在页签和封面墙之间，
                         // 上下还各撑着 12 / 16 的空当。
                         const InfoDot(
-                          text: '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
+                          text:
+                              '智能集合由规则实时计算：文件一变，集合跟着变。每张卡片都写着判断依据和最小规模，避免为单个文件造一个空集合。'
                               '标签集合由标签实时聚合：在信息面板给文件加标签，对应标签集合立刻多一个成员；删标签即退出。手动标签即刻成组，自动标签至少 2 个文件。'
                               '手动集合只响应你的操作，用于跨目录挑选一组作品、参考或交付物。'
                               '封面右上角那颗按钮管全部操作（钉固 / 隐藏 / 重命名 / 删除）；钉固过的卡片，按钮会变成图钉并描上强调色。',
@@ -120,13 +140,16 @@ class _CollectionsPageState extends State<CollectionsPage> {
                               // 原来是暖琥珀（换 zinc 之前那一版的残渣），
                               // 在一屏中性灰里只有它是黄的。现在跟分段控件同一档面。
                               color: Pal.accentSoft,
-                              borderRadius: BorderRadius.circular(Radii.control),
+                              borderRadius:
+                                  BorderRadius.circular(Radii.control),
                             ),
                             child: Row(
                               children: [
                                 Icon(Icons.add, size: 14, color: Pal.accent2),
                                 SizedBox(width: 5),
-                                Text('新建手动集合', style: TextStyle(fontSize: 12, color: Pal.accent2)),
+                                Text('新建手动集合',
+                                    style: TextStyle(
+                                        fontSize: 12, color: Pal.accent2)),
                               ],
                             ),
                           ),
@@ -147,10 +170,12 @@ class _CollectionsPageState extends State<CollectionsPage> {
                       SizedBox(
                         width: 13,
                         height: 13,
-                        child: CircularProgressIndicator(strokeWidth: 1.4, color: Pal.inkFaint),
+                        child: CircularProgressIndicator(
+                            strokeWidth: 1.4, color: Pal.inkFaint),
                       ),
                       const SizedBox(width: 9),
-                      Text('正在后台整理集合，页面可以先看手动集合', style: Tx.faint.copyWith(fontSize: 12)),
+                      Text('正在后台整理集合，页面可以先看手动集合',
+                          style: Tx.faint.copyWith(fontSize: 12)),
                     ],
                   ),
                 ),
@@ -159,11 +184,12 @@ class _CollectionsPageState extends State<CollectionsPage> {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(pad, 0, padR, 0),
                 sliver: SliverToBoxAdapter(
-                  child: _Empty(text: _tab == 'smart'
-                      ? '当前还没有达到阈值的智能集合。'
-                      : _tab == 'tag'
-                          ? '还没有标签集合。'
-                          : '还没有手动集合。'),
+                  child: _Empty(
+                      text: _tab == 'smart'
+                          ? '当前还没有达到阈值的智能集合。'
+                          : _tab == 'tag'
+                              ? '还没有标签集合。'
+                              : '还没有手动集合。'),
                 ),
               )
             else if (_rows)
@@ -222,20 +248,26 @@ class _CollectionsPageState extends State<CollectionsPage> {
                           for (final v in hidden)
                             GestureDetector(
                               onTap: () {
-                                widget.lib.toggleCollectionHidden(v.collection.id);
+                                widget.lib
+                                    .toggleCollectionHidden(v.collection.id);
                               },
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 9, vertical: 5),
                                 decoration: BoxDecoration(
                                   color: Pal.bg2,
-                                  borderRadius: BorderRadius.circular(Radii.pill),
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.pill),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.visibility_off_outlined, size: 11, color: Pal.text4),
+                                    Icon(Icons.visibility_off_outlined,
+                                        size: 11, color: Pal.text4),
                                     const SizedBox(width: 5),
-                                    Text('${v.collection.name} · 恢复', style: Tx.faint.copyWith(color: Pal.text3)),
+                                    Text('${v.collection.name} · 恢复',
+                                        style: Tx.faint
+                                            .copyWith(color: Pal.text3)),
                                   ],
                                 ),
                               ),
@@ -255,9 +287,13 @@ class _CollectionsPageState extends State<CollectionsPage> {
 
   /// 钉固即时置顶：钉固不触发集合重算，所以顺序在这里补一次，
   /// 让「刚钉住的那张」立刻移到最前，而不是等下次数据变化。
-  List<CollectionView> _sorted(
-      List<CollectionView> smart, List<CollectionView> tag, List<CollectionView> manual) {
-    final base = _tab == 'smart' ? smart : _tab == 'tag' ? tag : manual;
+  List<CollectionView> _sorted(List<CollectionView> smart,
+      List<CollectionView> tag, List<CollectionView> manual) {
+    final base = _tab == 'smart'
+        ? smart
+        : _tab == 'tag'
+            ? tag
+            : manual;
     return [...base]..sort((a, b) {
         final pa = widget.lib.isPinned(a.collection.id);
         final pb = widget.lib.isPinned(b.collection.id);
@@ -292,7 +328,9 @@ class _CollectionsPageState extends State<CollectionsPage> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
             child: Text('创建', style: TextStyle(color: Pal.accent)),
@@ -301,8 +339,13 @@ class _CollectionsPageState extends State<CollectionsPage> {
       ),
     );
     if (created == true) {
-      final seed = widget.lib.items.where((i) => widget.lib.selected.contains(i.id)).toList();
-      widget.lib.createManualCollection(nameCtrl.text.trim().isEmpty ? '未命名集合' : nameCtrl.text.trim(), desc: descCtrl.text.trim().isEmpty ? null : descCtrl.text.trim(), seed: seed);
+      final seed = widget.lib.items
+          .where((i) => widget.lib.selected.contains(i.id))
+          .toList();
+      widget.lib.createManualCollection(
+          nameCtrl.text.trim().isEmpty ? '未命名集合' : nameCtrl.text.trim(),
+          desc: descCtrl.text.trim().isEmpty ? null : descCtrl.text.trim(),
+          seed: seed);
       widget.lib.setCollectionsTab('manual');
       widget.lib.toast('手动集合已创建');
     }
@@ -321,9 +364,14 @@ class _CollectionsPageState extends State<CollectionsPage> {
         fillColor: Pal.bg1,
         hintText: hint,
         hintStyle: Tx.faint,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.field), borderSide: BorderSide.none),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.field), borderSide: BorderSide.none),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(Radii.field),
+            borderSide: BorderSide.none),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(Radii.field),
+            borderSide: BorderSide.none),
       ),
     );
   }
@@ -340,16 +388,22 @@ class _CollectionsPageState extends State<CollectionsPage> {
           context: context,
           builder: (context) => AlertDialog(
             backgroundColor: Pal.bg2,
-            title: Text('重命名集合', style: TextStyle(fontSize: 15, color: Pal.text)),
+            title:
+                Text('重命名集合', style: TextStyle(fontSize: 15, color: Pal.text)),
             content: _field(ctrl, '集合名称'),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: Text('保存', style: TextStyle(color: Pal.accent))),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text('保存', style: TextStyle(color: Pal.accent))),
             ],
           ),
         );
         if (ok == true && ctrl.text.trim().isNotEmpty) {
-          widget.lib.renameManualCollection(v.collection.id.replaceFirst('manual:', ''), ctrl.text.trim());
+          widget.lib.renameManualCollection(
+              v.collection.id.replaceFirst('manual:', ''), ctrl.text.trim());
         }
         ctrl.dispose();
       case 'delete':
@@ -357,15 +411,23 @@ class _CollectionsPageState extends State<CollectionsPage> {
           context: context,
           builder: (context) => AlertDialog(
             backgroundColor: Pal.bg2,
-            title: Text('删除这个集合？', style: TextStyle(fontSize: 15, color: Pal.text)),
-            content: Text('只会删除集合本身，不会删除或移动任何文件。', style: Tx.dim.copyWith(color: Pal.text3)),
+            title: Text('删除这个集合？',
+                style: TextStyle(fontSize: 15, color: Pal.text)),
+            content: Text('只会删除集合本身，不会删除或移动任何文件。',
+                style: Tx.dim.copyWith(color: Pal.text3)),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-              TextButton(onPressed: () => Navigator.pop(context, true), child: Text('删除', style: TextStyle(color: Pal.danger))),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: Text('删除', style: TextStyle(color: Pal.danger))),
             ],
           ),
         );
-        if (ok == true) widget.lib.deleteManualCollection(v.collection.id.replaceFirst('manual:', ''));
+        if (ok == true)
+          widget.lib.deleteManualCollection(
+              v.collection.id.replaceFirst('manual:', ''));
     }
   }
 }
@@ -387,7 +449,8 @@ class _Tab extends StatelessWidget {
           color: active ? Pal.accentSoft : Colors.transparent,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
-        child: Text(label, style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
+        child: Text(label,
+            style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
       ),
     );
   }
@@ -508,7 +571,8 @@ class CollectionRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Tx.body.copyWith(
-                                  color: Pal.text, fontWeight: FontWeight.w600)),
+                                  color: Pal.text,
+                                  fontWeight: FontWeight.w600)),
                         ),
                         if (pinned) ...[
                           const SizedBox(width: 6),
@@ -627,13 +691,16 @@ class CollectionCard extends StatelessWidget {
                       left: 7,
                       top: 7,
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
                           color: Pal.mediaScrim,
                           borderRadius: BorderRadius.circular(Radii.chip),
                         ),
-                        child: Text(c.tag ? '标签' : (c.smart ? '智能' : '手动'),
-                          style: Tx.faint.copyWith(fontSize: 10, color: Pal.inkStrong),
+                        child: Text(
+                          c.tag ? '标签' : (c.smart ? '智能' : '手动'),
+                          style: Tx.faint
+                              .copyWith(fontSize: 10, color: Pal.inkStrong),
                         ),
                       ),
                     ),
@@ -662,14 +729,22 @@ class CollectionCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(c.name,
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.body2.copyWith(color: Pal.text, fontWeight: FontWeight.w600)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Tx.body2.copyWith(
+                          color: Pal.text, fontWeight: FontWeight.w600)),
                 ),
                 const SizedBox(width: 6),
-                Text('${view.count}', style: TextStyle(fontSize: 12, color: Pal.text3)),
+                Text('${view.count}',
+                    style: TextStyle(fontSize: 12, color: Pal.text3)),
               ],
             ),
             const SizedBox(height: Insets.xs),
-            Text(c.ruleLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint.copyWith(fontSize: 10, color: Pal.accent2.withValues(alpha: 0.75))),
+            Text(c.ruleLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Tx.faint.copyWith(
+                    fontSize: 10, color: Pal.accent2.withValues(alpha: 0.75))),
           ],
         ),
       );
@@ -696,7 +771,8 @@ class CoverMosaic extends StatelessWidget {
   static final Map<String, List<MediaItem>> _picked = {};
 
   static List<MediaItem> _pick(CollectionView v) {
-    final key = '${v.collection.id}|${v.items.length}|${v.items.isEmpty ? '' : v.items.first.id}';
+    final key =
+        '${v.collection.id}|${v.items.length}|${v.items.isEmpty ? '' : v.items.first.id}';
     final hit = _picked[key];
     if (hit != null) return hit;
     final n = v.items.length;
@@ -716,7 +792,9 @@ class CoverMosaic extends StatelessWidget {
       }
       var x = _seedOf(v.collection.id) | 1;
       // 最多试 12 次凑够 4 张不同的；成员少时就有几张放几张。
-      for (var tries = 0; tries < 12 && out.length < 4 && visual.isNotEmpty; tries++) {
+      for (var tries = 0;
+          tries < 12 && out.length < 4 && visual.isNotEmpty;
+          tries++) {
         x = (x * 1103515245 + 12345) & 0x7FFFFFFF;
         final it = visual[x % visual.length];
         if (out.every((e) => e.id != it.id)) out.add(it);
@@ -731,7 +809,8 @@ class CoverMosaic extends StatelessWidget {
   Widget build(BuildContext context) {
     final seed = _seedOf(view.collection.id);
     if (_logged.add(view.collection.id)) {
-      traceLog('MOSAIC id=${view.collection.id} seed=$seed layout=${(seed ~/ 7) % 2}');
+      traceLog(
+          'MOSAIC id=${view.collection.id} seed=$seed layout=${(seed ~/ 7) % 2}');
     }
     // 抽不到图时的兜底：四档中性面按格子轮换，靠明度差把四格分开。
     //
@@ -777,13 +856,17 @@ class CoverMosaic extends StatelessWidget {
     final Widget mosaic;
     if (layout == 0) {
       mosaic = Column(children: [
-        Expanded(child: Row(children: [
-          Expanded(child: cell(0)), const SizedBox(width: gap),
+        Expanded(
+            child: Row(children: [
+          Expanded(child: cell(0)),
+          const SizedBox(width: gap),
           Expanded(child: cell(1)),
         ])),
         const SizedBox(height: gap),
-        Expanded(child: Row(children: [
-          Expanded(child: cell(2)), const SizedBox(width: gap),
+        Expanded(
+            child: Row(children: [
+          Expanded(child: cell(2)),
+          const SizedBox(width: gap),
           Expanded(child: cell(3)),
         ])),
       ]);
@@ -794,8 +877,10 @@ class CoverMosaic extends StatelessWidget {
         Expanded(
           flex: 2,
           child: Column(children: [
-            Expanded(child: cell(1)), const SizedBox(height: gap),
-            Expanded(child: cell(2)), const SizedBox(height: gap),
+            Expanded(child: cell(1)),
+            const SizedBox(height: gap),
+            Expanded(child: cell(2)),
+            const SizedBox(height: gap),
             Expanded(child: cell(3)),
           ]),
         ),
@@ -839,13 +924,22 @@ class _MiniMenu extends StatelessWidget {
       style: menuStyle(),
       menuChildren: [
         MenuItemButton(
+          style: menuItemStyle(),
           onPressed: () => onAction('pin'),
           child: Text(pinned ? '取消钉固（从侧栏移除）' : '钉固到左侧栏', style: Tx.body2),
         ),
-        MenuItemButton(onPressed: () => onAction('hide'), child: Text('隐藏集合', style: Tx.body2)),
-        if (!smart) MenuItemButton(onPressed: () => onAction('rename'), child: Text('重命名', style: Tx.body2)),
+        MenuItemButton(
+            style: menuItemStyle(),
+            onPressed: () => onAction('hide'),
+            child: Text('隐藏集合', style: Tx.body2)),
         if (!smart)
           MenuItemButton(
+              style: menuItemStyle(),
+              onPressed: () => onAction('rename'),
+              child: Text('重命名', style: Tx.body2)),
+        if (!smart)
+          MenuItemButton(
+            style: menuItemStyle(),
             onPressed: () => onAction('delete'),
             child: Text('删除集合', style: Tx.body2.copyWith(color: Pal.danger)),
           ),
@@ -855,7 +949,8 @@ class _MiniMenu extends StatelessWidget {
           message: pinned ? '已钉固 · 集合操作' : '集合操作',
           waitDuration: const Duration(milliseconds: 400),
           child: GestureDetector(
-            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            onTap: () =>
+                controller.isOpen ? controller.close() : controller.open(),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 140),
               width: 24,
@@ -970,7 +1065,8 @@ class _GatedThumbState extends State<_GatedThumb> {
         child: DecoratedBox(decoration: BoxDecoration(color: widget.shade)),
       );
     }
-    return MiniThumb(item: widget.item, thumbs: widget.thumbs, fit: BoxFit.cover);
+    return MiniThumb(
+        item: widget.item, thumbs: widget.thumbs, fit: BoxFit.cover);
   }
 }
 
@@ -987,7 +1083,9 @@ class _Empty extends StatelessWidget {
         color: Pal.bg1,
         borderRadius: BorderRadius.circular(Radii.card),
       ),
-      child: Text(text, textAlign: TextAlign.center, style: Tx.dim.copyWith(color: Pal.text3, height: 1.7)),
+      child: Text(text,
+          textAlign: TextAlign.center,
+          style: Tx.dim.copyWith(color: Pal.text3, height: 1.7)),
     );
   }
 }
@@ -997,13 +1095,18 @@ class _Empty extends StatelessWidget {
 MenuStyle menuStyle() => MenuStyle(
       backgroundColor: WidgetStatePropertyAll(Pal.bg3),
       elevation: WidgetStatePropertyAll(24),
-      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+      shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
       padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
     );
 
 /// A compact cover row used by the inspector's "related" block.
 class CollectionChip extends StatelessWidget {
-  const CollectionChip({super.key, required this.name, required this.count, required this.onTap});
+  const CollectionChip(
+      {super.key,
+      required this.name,
+      required this.count,
+      required this.onTap});
   final String name;
   final int count;
   final VoidCallback onTap;
@@ -1021,7 +1124,11 @@ class CollectionChip extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint.copyWith(color: Pal.text2))),
+            Expanded(
+                child: Text(name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Tx.faint.copyWith(color: Pal.text2))),
             Text('$count', style: Tx.faint),
           ],
         ),

@@ -99,5 +99,6 @@ class Hidden extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => hidden ? const SizedBox.shrink() : child;
+  Widget build(BuildContext context) =>
+      hidden ? const SizedBox.shrink() : child;
 }

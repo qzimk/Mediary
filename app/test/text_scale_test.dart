@@ -150,7 +150,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       final bar = tester.getRect(find.byType(StatusBar));
-      final line = tester.getRect(find.textContaining('预览就绪'));
+      final line = tester.getRect(find.textContaining('缩略图已就绪'));
       // 一行 10 号字在 2× 下的行盒（kStatusBarFontSize × kStatusBarLineHeight × 2）。
       expect(line.height, greaterThanOrEqualTo(10 * 1.4 * 2 - 0.5),
           reason: '状态栏高度写死 28，200% 字号把字裁掉了');

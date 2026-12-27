@@ -53,7 +53,7 @@ void main() {
     await _pump(tester, _pdfItem(r'C:\nope\report.pdf'));
     await tester.pump();
 
-    expect(find.textContaining('PDF 打不开内嵌预览'), findsOneWidget);
+    expect(find.textContaining('PDF 打不开内嵌阅读'), findsOneWidget);
     expect(find.textContaining('pdfium.dll'), findsOneWidget);
     expect(find.text('用系统程序打开'), findsWidgets);
 

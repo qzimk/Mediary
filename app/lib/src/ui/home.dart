@@ -91,7 +91,8 @@ class _HomeFeedState extends State<HomeFeed> {
     } else if (modules.isEmpty) {
       children.add(_EmptyHome(lib: lib));
     } else {
-      final shown = _revealLimit < modules.length ? _revealLimit : modules.length;
+      final shown =
+          _revealLimit < modules.length ? _revealLimit : modules.length;
       for (var i = 0; i < shown; i++) {
         final module = modules[i];
         children.add(_ModuleCard(
@@ -140,8 +141,8 @@ class _HomeFeedState extends State<HomeFeed> {
             builder: (context, controller) => SingleChildScrollView(
               controller: controller,
               // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带。
-              padding:
-                  const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
+              padding: const EdgeInsets.fromLTRB(
+                  Insets.xl, 0, Insets.xl, Insets.x6l),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: children,
@@ -475,8 +476,7 @@ class _AudioLine extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border: Border.all(color: Pal.line, width: Strokes.hairline),
               ),
-              child: Icon(Icons.play_arrow_rounded,
-                  size: 16, color: Pal.text2),
+              child: Icon(Icons.play_arrow_rounded, size: 16, color: Pal.text2),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -698,8 +698,7 @@ class _SwitchSegState extends State<_SwitchSeg> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon,
-                  size: 13, color: active ? Pal.text : Pal.text4),
+              Icon(widget.icon, size: 13, color: active ? Pal.text : Pal.text4),
               const SizedBox(width: 5),
               Text(
                 widget.label,
@@ -1454,8 +1453,7 @@ class _HomeTileState extends State<HomeTile> {
                                 '${item.kind.label} · ${fmtDate(item.when)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 8.5, color: Pal.ink),
+                                style: TextStyle(fontSize: 8.5, color: Pal.ink),
                               ),
                           ],
                         ),
@@ -1500,8 +1498,8 @@ class _HomeTileState extends State<HomeTile> {
                             color: Pal.mediaScrim,
                             borderRadius: BorderRadius.circular(Radii.chip)),
                         child: Text(fmtDur(item.duration!),
-                            style: TextStyle(
-                                fontSize: 8.5, color: Pal.inkHigh)),
+                            style:
+                                TextStyle(fontSize: 8.5, color: Pal.inkHigh)),
                       ),
                     ),
                 ],
@@ -1524,7 +1522,7 @@ class _StatusModule extends StatelessWidget {
     final unavailable = lib.unavailableCount;
     final rows = [
       ('已进入媒体库', '${lib.items.length}', Icons.inventory_2_outlined),
-      ('预览已就绪', '$ready', Icons.visibility_outlined),
+      ('缩略图已就绪', '$ready', Icons.visibility_outlined),
       ('部分暂不可用', '$unavailable', Icons.hourglass_empty),
     ];
     return Container(
@@ -1538,13 +1536,11 @@ class _StatusModule extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.monitor_heart_outlined,
-                  size: 13, color: Pal.text3),
+              Icon(Icons.monitor_heart_outlined, size: 13, color: Pal.text3),
               const SizedBox(width: 7),
-              Text('内容状态',
-                  style: TextStyle(fontSize: 12, color: Pal.text2)),
+              Text('内容状态', style: TextStyle(fontSize: 12, color: Pal.text2)),
               const Spacer(),
-              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览',
+              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接打开',
                   style: Tx.faint),
             ],
           ),
@@ -1596,8 +1592,7 @@ class _EmptyHome extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               _MiniButton(
-                  label: '添加存储源',
-                  onTap: () => lib.requestAddStorageSource()),
+                  label: '添加存储源', onTap: () => lib.requestAddStorageSource()),
               const SizedBox(width: 8),
               _MiniButton(label: '载入示例库', onTap: () => lib.loadDemo()),
             ],
@@ -1626,8 +1621,7 @@ class _MiniButton extends StatelessWidget {
           color: Pal.accentSoft,
           borderRadius: BorderRadius.circular(Radii.control),
         ),
-        child: Text(label,
-            style: TextStyle(fontSize: 12, color: Pal.accent2)),
+        child: Text(label, style: TextStyle(fontSize: 12, color: Pal.accent2)),
       ),
     );
   }

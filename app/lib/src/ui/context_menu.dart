@@ -106,24 +106,27 @@ Future<void> showFileMenu(
   VoidCallback? onOpen,
 }) {
   final fav = lib.isFav(item);
-  return showItemMenu(context, [
-    ItemMenuItem('打开预览', Icons.open_in_full, () => onOpen?.call()),
-    ItemMenuItem('复制文件名', Icons.content_copy, () async {
-      await Clipboard.setData(ClipboardData(text: item.name));
-      lib.toast('已复制文件名');
-    }),
-    // 只给文件夹路径、不给完整路径：粘到资源管理器地址栏要的是「这一格在哪」，
-    // 带上文件名反而要自己删一截。要和完整路径拼起来时，再叠一条「复制文件名」就够了。
-    ItemMenuItem('复制文件夹路径', Icons.folder_open, () async {
-      await Clipboard.setData(ClipboardData(text: item.dir));
-      lib.toast('已复制文件夹路径');
-    }),
-    ItemMenuItem(
-      fav ? '取消收藏' : '加入收藏',
-      fav ? Icons.star : Icons.star_border,
-      () => lib.toggleFav(item),
-    ),
-  ], at);
+  return showItemMenu(
+      context,
+      [
+        ItemMenuItem('打开', Icons.open_in_full, () => onOpen?.call()),
+        ItemMenuItem('复制文件名', Icons.content_copy, () async {
+          await Clipboard.setData(ClipboardData(text: item.name));
+          lib.toast('已复制文件名');
+        }),
+        // 只给文件夹路径、不给完整路径：粘到资源管理器地址栏要的是「这一格在哪」，
+        // 带上文件名反而要自己删一截。要和完整路径拼起来时，再叠一条「复制文件名」就够了。
+        ItemMenuItem('复制文件夹路径', Icons.folder_open, () async {
+          await Clipboard.setData(ClipboardData(text: item.dir));
+          lib.toast('已复制文件夹路径');
+        }),
+        ItemMenuItem(
+          fav ? '取消收藏' : '加入收藏',
+          fav ? Icons.star : Icons.star_border,
+          () => lib.toggleFav(item),
+        ),
+      ],
+      at);
 }
 
 class _MenuLayer extends StatefulWidget {

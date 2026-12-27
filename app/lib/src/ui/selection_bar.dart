@@ -402,7 +402,7 @@ class _SelectionBarState extends State<SelectionBar> {
         },
       ),
       _SelAction(
-        label: '预览',
+        label: '打开',
         onTap: () {
           final picked = all.where((i) => lib.selected.contains(i.id)).toList();
           if (picked.isNotEmpty) widget.onOpen(picked.first);

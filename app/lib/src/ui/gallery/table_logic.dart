@@ -328,7 +328,14 @@ extension on _TableViewState {
     // 方框本身的话，点它外圈会「勾上这一行 + 又选中这一格」，两个动作一起发生。
     if (c == 0 && (p.dx - _kRowNoW / 2).abs() <= _TriCheck.hit / 2) return;
     _focus.requestFocus();
-    if (_dbl.register('$r|$c')) {
+    // 双击进编辑；已经是活动格时单击也进（电子表格手感，省一次点击）。
+    final s0 = _sel;
+    if (_dbl.register('$r|$c') ||
+        (s0 != null &&
+            s0.ar == r &&
+            s0.ac == c &&
+            s0.cells == 1 &&
+            _editSpec(rows[r], _kCols[c]) != null)) {
       _beginEdit(r, c, rows);
       return;
     }
@@ -449,23 +456,23 @@ extension on _TableViewState {
     e.focus.dispose();
   }
 
-  Future<void> _commitEdit() async {
+  Future<bool> _commitEdit() async {
     final e = _edit;
-    if (e == null || e.saving) return;
+    if (e == null || e.saving) return false;
     final raw = e.controller.text;
     final value = MetaEditController.parseValue(e.spec, raw);
     // 空 = 清空这一项；非空但解析不了 = 写法不对，整条不提交，也不悄悄截断。
     if (raw.trim().isNotEmpty && value == null) {
       widget.lib.toast('「${e.spec.label}」写法不对：${_hintFor(e.spec)}');
-      return;
+      return false;
     }
     setState(() => e.saving = true);
     final r = await _ctl.apply(e.item, {e.spec.field: value});
-    if (!mounted) return;
+    if (!mounted) return false;
     if (!r.ok) {
       setState(() => e.saving = false);
       widget.lib.toast(r.error ?? '写入失败');
-      return;
+      return false;
     }
     _meta.remove(e.item.cacheKey);
     _cancelEdit();
@@ -475,6 +482,40 @@ extension on _TableViewState {
     // 写完再读一遍：写进去的值就是文件里的真值，界面不该靠猜。
     if (e.spec.field != MetaField.shotAt) _wantMeta(e.item);
     if (_sel != null) _syncBar(reset: true);
+    return true;
+  }
+
+  /// 提交后跳到相邻可编辑格继续填：Tab 右、Shift+Tab 左、回车下。
+  /// 跳过只读格；到行尾换下一行第一个可编辑格。提交失败留在原格。
+  Future<void> _commitAndMove(int dr, int dc) async {
+    final e = _edit;
+    final s = _sel;
+    if (e == null || s == null) return;
+    final r0 = s.ar;
+    final c0 = e.col;
+    if (!await _commitEdit()) return;
+    if (!mounted) return;
+    final rows = _visibleRows;
+    var r = r0;
+    var c = c0;
+    for (var step = 0; step < rows.length * _kCols.length; step++) {
+      r += dr;
+      c += dc;
+      if (dc != 0 && c >= _kCols.length) {
+        c = 2;
+        r++;
+      }
+      if (dc != 0 && c < 2) {
+        c = _kCols.length - 1;
+        r--;
+      }
+      if (r < 0 || r >= rows.length) return;
+      if (_editSpec(rows[r], _kCols[c]) == null) continue;
+      setState(() => _sel = _CellSel(r, c));
+      _syncBar(reset: true);
+      _beginEdit(r, c, rows);
+      return;
+    }
   }
 
   /// 键盘删除只作用于活动单元格——这与「活动格比选区更亮」是同一件事的两半：
@@ -517,6 +558,9 @@ extension on _TableViewState {
       };
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    // 单格编辑是实时交互：编辑中键盘全归输入框（退格删字、方向键移光标、
+    // 回车提交），表格层不拦截——否则退格会被当成「清空单元格」写盘。
+    if (_edit != null) return KeyEventResult.ignored;
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.delete ||
         event.logicalKey == LogicalKeyboardKey.backspace) {
@@ -527,7 +571,36 @@ extension on _TableViewState {
       _dropCellSel();
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    final s = _sel;
+    final rows = _visibleRows;
+    if (s == null || rows.isEmpty) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter ||
+        event.logicalKey == LogicalKeyboardKey.f2) {
+      if (s.ar < rows.length) _beginEdit(s.ar, s.ac, rows);
+      return KeyEventResult.handled;
+    }
+    final (dr, dc) = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowUp => (-1, 0),
+      LogicalKeyboardKey.arrowDown => (1, 0),
+      LogicalKeyboardKey.arrowLeft => (0, -1),
+      LogicalKeyboardKey.arrowRight => (0, 1),
+      _ => (0, 0),
+    };
+    if (dr == 0 && dc == 0) return KeyEventResult.ignored;
+    final r = (s.ar + dr).clamp(0, rows.length - 1);
+    final c = (s.ac + dc).clamp(0, _kCols.length - 1);
+    setState(() => _sel = _CellSel(r, c));
+    _syncBar(reset: true);
+    // 活动行滚出视口时跟过去。
+    final ctl = widget.controller;
+    if (ctl != null && ctl.hasClients) {
+      final top = r * _kRowH;
+      final off = ctl.offset;
+      if (top < off) ctl.jumpTo(top);
+      if (top + _kRowH > off + _bodyH) ctl.jumpTo(top + _kRowH - _bodyH);
+    }
+    return KeyEventResult.handled;
   }
 
   // ─────────────────────────── 批量写入 ───────────────────────────

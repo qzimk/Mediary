@@ -76,6 +76,11 @@ class _TableViewState extends State<TableView> {
   /// 按它的位移做同样的平移——表头与表体因此永远同步，不会「表头走了、格子没走」。
   final ScrollController _h = ScrollController();
 
+  /// 竖向滚动线悬停/拖动广播：SlimScrollbar 只接指针不画竖滑块，
+  /// 位置线由 ScrollLineIndicator 画（与其它视图同一套）。
+  final ValueNotifier<bool> _sbHot = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _sbDrag = ValueNotifier<bool>(false);
+
   /// 表体的竖向位移。行是虚拟化的，选区边框要按它算屏幕坐标，所以单独记一份。
   final ValueNotifier<double> _vOff = ValueNotifier<double>(0);
 
@@ -169,6 +174,8 @@ class _TableViewState extends State<TableView> {
     TableView.debugCommitEdit = null;
     TableView.debugSelectCell = null;
     _h.dispose();
+    _sbHot.dispose();
+    _sbDrag.dispose();
     _vOff.dispose();
     _focus.dispose();
     _metaTimer?.cancel();
@@ -235,7 +242,8 @@ class _TableViewState extends State<TableView> {
         return Padding(
           // 右缘只留 20：竖向滚动条装在外框里面（见 table_render 的 _frame），
           // 外框因此整体向右多走了 12px，不再借外层 ScrollGutter 的轨道。
-          padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
+          padding:
+              const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
           child: LayoutBuilder(
             builder: (context, lc) {
               final viewport = (lc.maxWidth - _kBarW - _kFrozenW)

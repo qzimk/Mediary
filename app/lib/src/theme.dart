@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'design/palette.dart';
+import 'design/tokens.dart';
 
 /// 色板门面：**只有名字，没有色值**。
 ///
@@ -15,12 +16,16 @@ class Pal {
   // ---- 结构面 ----
   /// 窗口最底（canvas）
   static Color get bg => slot(Slot.canvas);
+
   /// 侧栏 / 次级面
   static Color get bg1 => slot(Slot.surface1);
+
   /// 卡片、面板默认底
   static Color get bg2 => slot(Slot.surface2);
+
   /// 悬停面、嵌入层
   static Color get bg3 => slot(Slot.surface3);
+
   /// 输入框、选中底
   static Color get bg4 => slot(Slot.surface4);
 
@@ -36,6 +41,7 @@ class Pal {
   static Color get accent2 => slot(Slot.accent2);
   static Color get accentSoft => slot(Slot.accentSoft);
   static Color get accentLine => slot(Slot.accentLine);
+
   /// 放在强调底上的字（深色墨）
   static Color get onAccent => slot(Slot.onAccent);
 
@@ -48,6 +54,7 @@ class Pal {
   static Color get veilPress => slot(Slot.veilPress);
   static Color get veilFirm => slot(Slot.veilFirm);
   static Color get outline => slot(Slot.outline);
+
   /// 键盘焦点环：鼠标点选不画（focus-visible 语义），只在键盘落点出现。
   static Color get focusRing => slot(Slot.focusRing);
 
@@ -75,23 +82,29 @@ class Pal {
   /// 就绪 / 在线 / 成功（原 `Pal.green`）
   static Color get ok => slot(Slot.ok);
   static Color get okSurface => slot(Slot.okSurface);
+
   /// 危险 / 失败 / 删除
   static Color get danger => slot(Slot.danger);
   static Color get dangerSurface => slot(Slot.dangerSurface);
   static Color get dangerLine => slot(Slot.dangerLine);
+
   /// 提醒（可继续，但要注意）
   static Color get warn => slot(Slot.warn);
+
   /// 中性信息（「自动」「演示」这类说明性高亮）
   static Color get info => slot(Slot.info);
   static Color get infoSurface => slot(Slot.infoSurface);
+
   /// 关注度偏低
   static Color get attention => slot(Slot.attention);
+
   /// 收藏（用户自己的态度；原 `Pal.heart`）
   static Color get favorite => slot(Slot.favorite);
 
   /// 纸张：文档预览的底色。它是整个深色界面里唯一「亮面」，
   /// 靠这一块白纸把 A4 一类的东西跟照片区分开（Figma 的 .doc-preview）。
   static Color get paper => slot(Slot.paper);
+
   /// 纸上的字迹线：不是真字，只是三根线示意「这页有字」。
   static Color get paperInk => slot(Slot.paperInk);
 
@@ -102,16 +115,22 @@ class Pal {
   // 几乎看不见，拖动时满亮度。块状抓手（[scrollGrab*]）与指示线
   // [scrollLine] 不是同一个东西：前者是滑块，后者只回答「滚到哪」。
   static Color get scrollGrab => slot(Slot.scrollGrab);
+
   /// 静止档：只剩一个影子。
   static Color get scrollGrabIdle => slot(Slot.scrollGrabIdle);
+
   /// 刚滚过一段、还没悬停：淡。
   static Color get scrollGrabAwake => slot(Slot.scrollGrabAwake);
+
   /// 悬停。
   static Color get scrollGrabHover => slot(Slot.scrollGrabHover);
+
   /// 拖动：满亮度。
   static Color get scrollGrabDrag => slot(Slot.scrollGrabDrag);
+
   /// 轨道：极淡的一条 1px 线，只在悬停 / 滚动时出现。
   static Color get scrollTrack => slot(Slot.scrollTrack);
+
   /// 滚动指示横线：纯白，三档反馈交给粗细（3 静止 / 4 悬停 / 6 拖动）。
   static Color get scrollLine => slot(Slot.scrollLine);
 }
@@ -190,32 +209,99 @@ class Tx {
   // 都能对上稿子里的一个 token：xs=10 sm=12 base=13 md=15 lg=18 xl=24。
   //
   // 这些样式带当前主题的文字色，所以是 getter 而不是 const：色值随主题走。
-  static TextStyle get h1 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
-  static TextStyle get h2 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 15, fontWeight: FontWeight.w600, color: Pal.text, height: 1.3);
+  static TextStyle get h1 => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 18,
+      fontWeight: FontWeight.w600,
+      color: Pal.text,
+      letterSpacing: -0.2,
+      height: 1.25);
+  static TextStyle get h2 => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 15,
+      fontWeight: FontWeight.w600,
+      color: Pal.text,
+      height: 1.3);
+
   /// 首页 / 页面级大标题（Figma 的 24px 那一档）
-  static TextStyle get display => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 24, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.4, height: 1.15);
+  static TextStyle get display => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 24,
+      fontWeight: FontWeight.w600,
+      color: Pal.text,
+      letterSpacing: -0.4,
+      height: 1.15);
+
   /// 区块标题（Figma 的 18px 那一档）
-  static TextStyle get h3 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 18, fontWeight: FontWeight.w600, color: Pal.text, letterSpacing: -0.2, height: 1.25);
-  static TextStyle get body => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 13, color: Pal.text, height: 1.5);
-  static TextStyle get body2 => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text2, height: 1.5);
-  static TextStyle get dim => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, color: Pal.text3, height: 1.5);
-  static TextStyle get faint => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 10, color: Pal.text4, height: 1.4);
-  static TextStyle get label => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.4);
+  static TextStyle get h3 => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 18,
+      fontWeight: FontWeight.w600,
+      color: Pal.text,
+      letterSpacing: -0.2,
+      height: 1.25);
+  static TextStyle get body => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 13,
+      color: Pal.text,
+      height: 1.5);
+  static TextStyle get body2 => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 12,
+      color: Pal.text2,
+      height: 1.5);
+  static TextStyle get dim => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 12,
+      color: Pal.text3,
+      height: 1.5);
+  static TextStyle get faint => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 10,
+      color: Pal.text4,
+      height: 1.4);
+  static TextStyle get label => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      color: Pal.text3,
+      height: 1.4);
+
   /// 分组标签 / 目录项（Figma .section-name：12 / 500，无大写无字距）
-  static TextStyle get section => TextStyle(fontFamily: family, fontFamilyFallback: FontStack.fallback, fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text2, height: 1.2);
-  static TextStyle get mono => TextStyle(fontSize: 12, color: Pal.text2, fontFamily: 'monospace', fontFamilyFallback: FontStack.fallback, height: 1.6);
+  static TextStyle get section => TextStyle(
+      fontFamily: family,
+      fontFamilyFallback: FontStack.fallback,
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      color: Pal.text2,
+      height: 1.2);
+  static TextStyle get mono => TextStyle(
+      fontSize: 12,
+      color: Pal.text2,
+      fontFamily: 'monospace',
+      fontFamilyFallback: FontStack.fallback,
+      height: 1.6);
 
   /// 数字专用：等宽字形（tabular figures）。
   /// 体积、数量、时长会随加载进度变化，比例字形会让整行文字左右抖一下；
   /// 等宽后「3.40 KB → 12.10 KB」只是数字变宽，位置不动。
   static TextStyle get num => TextStyle(
-    fontFamily: family,
-    fontFamilyFallback: FontStack.fallback,
-    fontSize: 12,
-    color: Pal.text2,
-    height: 1.4,
-    fontFeatures: const [FontFeature.tabularFigures()],
-  );
+        fontFamily: family,
+        fontFamilyFallback: FontStack.fallback,
+        fontSize: 12,
+        color: Pal.text2,
+        height: 1.4,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
 }
 
 ThemeData mediaryTheme({String fontFamily = Tx.family}) {
@@ -264,9 +350,79 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
     tooltipTheme: TooltipThemeData(
       // 浮层统一用 bg3 这一档中性面（原来是 0xFF20252E，换 zinc 时漏掉的
       // 一处冷蓝；冷蓝已随去色相一并清掉）。
-      decoration: BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
+      decoration: BoxDecoration(
+          color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
       textStyle: TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
+    ),
+    // 弹出层（菜单 / 对话框 / 下拉）与其中可点行的悬停一律圆角。
+    // Material 默认给的是方形悬停面：菜单项、对话框按钮、列表行悬停时
+    // 一块直角色块贴满整行，和浮层本身的 Radii.sheet 圆角打架。这里在
+    // 主题层一次收口，新弹窗不用逐个记得设 shape；菜单项另见
+    // common.dart 的 menuItemStyle()（MenuItemButton 没有主题入口）。
+    // 规则见 docs/设计系统.md §7。
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        elevation: const WidgetStatePropertyAll(24),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Pal.bg3,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: Pal.bg2,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dropdownMenuTheme: DropdownMenuThemeData(
+      menuStyle: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    listTileTheme: const ListTileThemeData(
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
     ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: WidgetStateProperty.all(6),

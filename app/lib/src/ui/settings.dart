@@ -156,8 +156,7 @@ class SettingsPage extends StatelessWidget {
             Row(
               children: [
                 _Button(
-                    label: '添加存储源',
-                    onTap: () => lib.requestAddStorageSource()),
+                    label: '添加存储源', onTap: () => lib.requestAddStorageSource()),
                 const SizedBox(width: 8),
                 _Button(label: '载入示例库', onTap: () => lib.loadDemo()),
                 const SizedBox(width: 8),
@@ -175,10 +174,11 @@ class SettingsPage extends StatelessWidget {
               subtitle:
                   '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
               trailing:
-                  Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
+                  Text('${lib.thumbnailReadyCount} 个缩略图已就绪', style: Tx.faint),
             ),
           ],
         ),
+        const _AutoExcludeGroup(),
         _Group(
           title: '展示',
           children: [
@@ -277,9 +277,8 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.shield_outlined,
               title: '数据边界',
-              info: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
-              trailing:
-                  Icon(Icons.lock_outline, size: 13, color: Pal.text4),
+              info: '不复制原文件、不上传内容、不写回目录；网页呈现在 sandbox iframe 中运行。',
+              trailing: Icon(Icons.lock_outline, size: 13, color: Pal.text4),
             ),
             _Row(
               icon: Icons.tune,
@@ -310,8 +309,8 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
-        title: Text('清空媒体库索引？',
-            style: TextStyle(fontSize: 15, color: Pal.text)),
+        title:
+            Text('清空媒体库索引？', style: TextStyle(fontSize: 15, color: Pal.text)),
         content: Text('只会移除 Mediary 里的索引与缩略图，不会删除或修改任何原始文件。',
             style: Tx.dim.copyWith(color: Pal.text3)),
         actions: [
@@ -328,6 +327,54 @@ class SettingsPage extends StatelessWidget {
       lib.clearLibrary();
       lib.toast('索引已清空');
     }
+  }
+}
+
+/// 自动排除名单：单目录超 5 万项时服务端自动排除，这里可取消。
+class _AutoExcludeGroup extends StatefulWidget {
+  const _AutoExcludeGroup();
+  @override
+  State<_AutoExcludeGroup> createState() => _AutoExcludeGroupState();
+}
+
+class _AutoExcludeGroupState extends State<_AutoExcludeGroup> {
+  late Future<List<String>> _future = LocalService.fetchAutoExcludes();
+
+  @override
+  Widget build(BuildContext context) {
+    return _Group(
+      title: '自动排除的目录',
+      info: '索引时单目录文件数超过 5 万会自动排除，避免拖垮系统资源。取消排除后下次扫描会重新索引该目录。',
+      children: [
+        FutureBuilder<List<String>>(
+          future: _future,
+          builder: (context, snap) {
+            final list = snap.data ?? const <String>[];
+            if (list.isEmpty) {
+              return Text('暂无自动排除的目录', style: Tx.faint.copyWith(height: 1.6));
+            }
+            return Column(children: [
+              for (final path in list)
+                _Row(
+                  icon: Icons.folder_off_outlined,
+                  title: path,
+                  trailing: _Button(
+                    label: '取消排除',
+                    onTap: () async {
+                      await LocalService.removeAutoExclude(path);
+                      if (mounted) {
+                        setState(() {
+                          _future = LocalService.fetchAutoExcludes();
+                        });
+                      }
+                    },
+                  ),
+                ),
+            ]);
+          },
+        ),
+      ],
+    );
   }
 }
 
@@ -390,6 +437,7 @@ class _Row extends StatelessWidget {
     this.feedback,
     this.feedbackColor,
   });
+
   /// 行首图标。可以为空：开关行右边已经有一个 switch 表示状态，
   /// 左边再画一个随状态翻转的勾就成了同一件事画两遍。
   final IconData? icon;
@@ -411,8 +459,8 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-      decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: Pal.line))),
+      decoration:
+          BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -664,8 +712,7 @@ class _MuteGroupState extends State<_MuteGroup> {
                   const SizedBox(width: 10),
                   // 规则语法是字段解释（R25 ③）：收进输入行末尾的 i 标，
                   // 原来这句常驻文字占掉的是整行右侧的空白。
-                  const InfoDot(
-                      text: '支持 * 和 ?，大小写不敏感；只加规则，不动文件。'),
+                  const InfoDot(text: '支持 * 和 ?，大小写不敏感；只加规则，不动文件。'),
                 ],
               ),
             ),
@@ -800,7 +847,8 @@ class _TinyChip extends StatelessWidget {
             ),
           ),
           child: Text(label,
-              style: Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
+              style:
+                  Tx.faint.copyWith(color: active ? Pal.accent2 : Pal.text3)),
         ),
       ),
     );
@@ -892,7 +940,8 @@ class _Button extends StatelessWidget {
                   color: danger ? Pal.dangerLine : Colors.transparent),
             ),
             child: Text(label,
-                style: Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
+                style:
+                    Tx.faint.copyWith(color: danger ? Pal.danger : Pal.text2)),
           ),
         ),
       ),
@@ -932,8 +981,8 @@ class _ModuleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-      decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: Pal.line))),
+      decoration:
+          BoxDecoration(border: Border(bottom: BorderSide(color: Pal.line))),
       child: Row(
         children: [
           Text('${index + 1}', style: Tx.faint.copyWith(color: Pal.text4)),
@@ -1064,8 +1113,7 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
   String? _feedback(String? error, String flashKey) =>
       error ?? (_savedFlash == flashKey ? '已生效' : null);
 
-  Color? _feedbackColor(String? error) =>
-      error != null ? Pal.danger : Pal.ok;
+  Color? _feedbackColor(String? error) => error != null ? Pal.danger : Pal.ok;
 
   @override
   Widget build(BuildContext context) {
@@ -1080,7 +1128,8 @@ class _MetaWriteGroupState extends State<MetaWriteGroup> {
         _Row(
           icon: Icons.timer_outlined,
           title: '单文件写入超时阈值',
-          info: '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
+          info:
+              '超过这个时间没回来就判为超时；允许 ${MetaWriteConfig.minTimeoutSeconds}–${MetaWriteConfig.maxTimeoutSeconds} 秒。',
           feedback: _feedback(_timeoutError, 'timeout'),
           feedbackColor: _feedbackColor(_timeoutError),
           trailing: _NumberField(
