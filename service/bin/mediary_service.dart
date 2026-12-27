@@ -50,12 +50,16 @@ class ServiceConfig {
   ServiceConfig({
     required this.roots,
     required this.extraExcludes,
+    required this.autoExcludes,
     required this.includeBinary,
     required this.includeArchive,
   });
 
   final List<String> roots;
   final Set<String> extraExcludes;
+
+  /// 自动排除的目录全路径（小写）：单目录文件数超 5 万时加入，可在设置取消。
+  final Set<String> autoExcludes;
   final bool includeBinary;
   final bool includeArchive;
 
@@ -68,6 +72,7 @@ class ServiceConfig {
         return ServiceConfig(
           roots: (roots == null || roots.isEmpty) ? defaultRoots() : roots.map(_normalizeRoot).toList(),
           extraExcludes: ((map['exclude'] as List?) ?? const []).cast<String>().map((e) => e.toLowerCase()).toSet(),
+          autoExcludes: ((map['autoExclude'] as List?) ?? const []).cast<String>().map((e) => e.replaceAll('\\', '/').toLowerCase()).toSet(),
           includeBinary: map['includeBinary'] == true,
           includeArchive: map['includeArchive'] != false,
         );
@@ -78,6 +83,7 @@ class ServiceConfig {
     return ServiceConfig(
       roots: defaultRoots(),
       extraExcludes: const {},
+      autoExcludes: <String>{},
       includeBinary: false,
       includeArchive: true,
     );
@@ -134,6 +140,20 @@ class ServiceConfig {
     final dir = File(Platform.script.toFilePath()).parent.parent.path;
     return '$dir${Platform.pathSeparator}config.json';
   }
+
+  /// 持久化自动排除名单，保留配置里其它字段。
+  void saveAutoExcludes() {
+    try {
+      final file = File(_configPath());
+      var map = <String, dynamic>{};
+      if (file.existsSync()) {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map) map = decoded.cast<String, dynamic>();
+      }
+      map['autoExclude'] = autoExcludes.toList()..sort();
+      file.writeAsStringSync(jsonEncode(map));
+    } catch (_) {}
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -169,10 +189,11 @@ DateTime? _dupCacheFor;
 Set<String>? _dupPathCache;
 DateTime? _dupPathCacheFor;
 
-Set<String> _dupPathSet(IndexStore store) {
+Future<Set<String>> _dupPathSet(IndexStore store) async {
   final gen = store.generatedAt;
   if (_dupPathCache != null && _dupPathCacheFor == gen) return _dupPathCache!;
-  final payload = duplicatePayload(store);
+  // dup 检索词也不能在服务主线程同步算 O(n²)：走 isolate 异步版。
+  final payload = await duplicatePayloadAsync(store);
   final set = <String>{};
   for (final g in (payload['groups'] as List).cast<Map<String, Object?>>()) {
     for (final f in (g['files'] as List).cast<Map<String, Object?>>()) {
@@ -194,12 +215,42 @@ Set<String> _dupPathSet(IndexStore store) {
 ///
 /// 复杂度是 O(n²)，但 n 只是「解得出图的那部分」（本机约 5000 张），
 /// 且结果按索引版本缓存，只在扫描结束后算一次。真到十万张再换分桶。
-Map<String, Object?> duplicatePayload(IndexStore store) {
-  final gen = store.generatedAt;
-  if (_dupCache != null && _dupCacheFor == gen) return _dupCache!;
+/// O(n²) 聚类进 isolate 跑，不堵服务主线程（堵了所有请求都卡）。
+Future<Map<String, Object?>>? _dupInFlight;
+DateTime? _dupInFlightFor;
 
+Future<Map<String, Object?>> duplicatePayloadAsync(IndexStore store) {
+  final gen = store.generatedAt;
+  if (_dupCache != null && _dupCacheFor == gen) return Future.value(_dupCache!);
+  // stale-while-revalidate：generatedAt 每次 put/remove 都变，缓存几乎
+  // 永远失效；有旧结果先回旧的，后台重算，不让请求等 O(n²)。
+  if (_dupCache != null) {
+    if (_dupInFlight == null) {
+      final entries0 = store.entries.values.toList();
+      _dupInFlight = Isolate.run(() => _duplicateCompute(entries0, gen)).then((payload) {
+        _dupCache = payload; _dupCacheFor = gen; _dupInFlight = null; return payload;
+      });
+      _dupInFlightFor = gen;
+    }
+    return Future.value(_dupCache!);
+  }
+  // 在飞去重：并发请求共用同一次 isolate 计算，不重复算。
+  if (_dupInFlight != null && _dupInFlightFor == gen) return _dupInFlight!;
+  final entries = store.entries.values.toList();
+  final future = Isolate.run(() => _duplicateCompute(entries, gen)).then((payload) {
+    _dupCache = payload;
+    _dupCacheFor = gen;
+    if (_dupInFlightFor == gen) _dupInFlight = null;
+    return payload;
+  });
+  _dupInFlight = future;
+  _dupInFlightFor = gen;
+  return future;
+}
+
+Map<String, Object?> _duplicateCompute(List<Entry> all, DateTime? gen) {
   final items = <Entry>[];
-  for (final e in store.entries.values) {
+  for (final e in all) {
     if (e.dhash != null && e.width != null && e.height != null) items.add(e);
   }
   final parent = List<int>.generate(items.length, (i) => i);
@@ -269,8 +320,6 @@ Map<String, Object?> duplicatePayload(IndexStore store) {
         }
     ],
   };
-  _dupCache = payload;
-  _dupCacheFor = gen;
   return payload;
 }
 /* ------------------------------------------------------------------ */
@@ -293,6 +342,7 @@ class Entry implements QueryEntry {
     this.rgb,
     this.luma,
     this.audio,
+    this.audioProbed = false,
   });
 
   final String path; // 绝对路径，统一使用正斜杠
@@ -330,6 +380,9 @@ class Entry implements QueryEntry {
   /// 一次性挂上来，省得给每个字段都开一个参数位。
   final AudioMeta? audio;
 
+  /// 视频音轨探过没有（探过仍无音频也要记，防每次扫描反复探）。
+  final bool audioProbed;
+
   // ---- QueryEntry 的音频部分：全部从 [audio] 转出去 ----
   @override
   int? get durationMs => audio?.durationMs;
@@ -361,6 +414,7 @@ class Entry implements QueryEntry {
         rgb: m?.rgb24 ?? rgb,
         luma: m?.luma100 ?? luma,
         audio: audio,
+        audioProbed: audioProbed,
       );
 
   /// 音频元数据补挂，返回新条目（与 [withPixel] 同理：先记账、后补算）。
@@ -381,6 +435,7 @@ class Entry implements QueryEntry {
           rgb: rgb,
           luma: luma,
           audio: m,
+          audioProbed: audioProbed,
         );
 
   Map<String, Object?> toJson() => {
@@ -398,6 +453,7 @@ class Entry implements QueryEntry {
         if (rgb != null) 'g': rgb,
         if (luma != null) 'lu': luma,
         if (audio != null) 'au': audio!.toJson(),
+        if (audioProbed) 'ap': 1,
       };
 
   static Entry? fromJson(Map<String, dynamic> m) {
@@ -418,6 +474,7 @@ class Entry implements QueryEntry {
       rgb: (m['g'] as num?)?.toInt(),
       luma: (m['lu'] as num?)?.toInt(),
       audio: (m['au'] is Map) ? AudioMeta.fromJson((m['au'] as Map).cast<String, Object?>()) : null,
+      audioProbed: m['ap'] == 1,
     );
   }
 }
@@ -1162,7 +1219,7 @@ class Scanner {
       exif = await readExif(norm);
     }
     AudioMeta? audio;
-    if (kAudioExts.contains(ext) && size > 512) {
+    if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) && size > 512) {
       audio = await probeAudio(norm, size: size);
     }
     final base = reusePixel ? store.entries[norm] : null;
@@ -1373,6 +1430,15 @@ class Scanner {
         continue;
       }
       store.state.dirs++;
+      final normDir = dirPath.replaceAll('\\', '/');
+      if (children.length > 50000 &&
+          normDir.split('/').where((s) => s.isNotEmpty).length > 1) {
+        if (config.autoExcludes.add(normDir.toLowerCase())) {
+          config.saveAutoExcludes();
+        }
+        store.state.skippedDirs++;
+        continue;
+      }
       for (final child in children) {
         final path = child.path.replaceAll('\\', '/');
         final name = path.split('/').last;
@@ -1406,7 +1472,10 @@ class Scanner {
         // 不读 EXIF、不解码、不算 dHash。以前是全盘重解一遍——18 万个文件要
         // 跑十几分钟，7 个核占满，机器上别的东西全跟着卡。现在只走目录 + stat。
         final prev = store.entries[path];
-        if (prev != null && prev.size == size && prev.modifiedMs == mtime) {
+        // 视频旧条目没有音轨元数据（探针扩展前索引的）：不复用，重新探一次，
+        // 否则听觉中心永远看不到带音轨视频。探过仍无音频的用 audioProbed 标记防反复探。
+        final needAudioReprobe = kVideoAudioExts.contains(ext) && prev != null && prev.audio == null && !prev.audioProbed;
+        if (prev != null && prev.size == size && prev.modifiedMs == mtime && !needAudioReprobe) {
           found[path] = prev;
           _reused++;
           store.state.files = found.length;
@@ -1421,7 +1490,7 @@ class Scanner {
         // 几百个量级，直接在记账阶段同步做掉，不像图片那样需要排进池子。
         // WAV 会顺带解 PCM 算响度与包络，也给同一份结果。
         AudioMeta? audio;
-        if (kAudioExts.contains(ext) && size > 512) {
+        if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) && size > 512) {
           audio = await probeAudio(path, size: size);
         }
         found[path] = Entry(
@@ -1433,6 +1502,7 @@ class Scanner {
           shotMs: exif?.shotMs,
           camera: exif?.camera,
           audio: audio,
+          audioProbed: kVideoAudioExts.contains(ext),
         );
         store.state.files = found.length;
         // 像素级元数据（尺寸 / dHash / 平均色 / 明度）单独排队：解码是整条
@@ -1610,6 +1680,9 @@ class Scanner {
   /// 变更、并把两个盘的事件量顶到一万五——服务吃满一个核，界面的请求排队。
   bool _skipPath(String norm) {
     final lower = norm.toLowerCase();
+    for (final p in config.autoExcludes) {
+      if (lower == p || lower.startsWith('$p/')) return true;
+    }
     if (lower.startsWith('c:/') || lower.startsWith('e:/')) {
       for (final p in _selfPathPrefixes) {
         if (lower.startsWith(p)) return true;
@@ -1631,6 +1704,9 @@ class Scanner {
     final lower = name.toLowerCase();
     if (_skipDirNames.contains(lower)) return true;
     if (config.extraExcludes.contains(lower)) return true;
+    if (config.autoExcludes.contains(path.replaceAll('\\', '/').toLowerCase())) {
+      return true;
+    }
     // OneDrive / Dropbox 之类的云占位目录照常扫描，但跳过回收站式的隐藏目录
     if (lower == r'$recycle.bin') return true;
     return false;
@@ -2191,7 +2267,25 @@ class ApiServer {
           await _json(res, {'accepted': true, 'scanning': scanner.running});
           return;
         case '/api/dups':
-          await _json(res, duplicatePayload(store));
+          await _json(res, await duplicatePayloadAsync(store));
+          return;
+        case '/api/excludes':
+          await _json(res, {
+            'autoExclude': scanner.config.autoExcludes.toList()..sort(),
+          });
+          return;
+        case '/api/excludes/remove':
+          if (req.method != 'POST') {
+            res.statusCode = HttpStatus.methodNotAllowed;
+            await res.close();
+            return;
+          }
+          final p = (req.uri.queryParameters['p'] ?? '')
+              .replaceAll('\\', '/')
+              .toLowerCase();
+          final removed = scanner.config.autoExcludes.remove(p);
+          if (removed) scanner.config.saveAutoExcludes();
+          await _json(res, {'ok': removed});
           return;
         case '/api/perms':
           await _json(res, await permsPayload(scanner.config));
@@ -2277,7 +2371,7 @@ class ApiServer {
     // / `dup` 这些走索引里的像素与 EXIF 字段——这才是「能搜出来」的部分。
     final query = IndexQuery.parse(req.uri.queryParameters['q'] ?? '');
     final dupPaths = query.tokens.any((t) => t == 'dup' || t == '重复' || t == '重复图片')
-        ? _dupPathSet(store)
+        ? await _dupPathSet(store)
         : null;
     final Iterable<Entry> rows = query.isEmpty
         ? store.sortedByModified
@@ -2596,6 +2690,7 @@ Future<void> main(List<String> args) async {
       : ServiceConfig(
           roots: cliRoots.map((r) => r.endsWith('/') ? r : '$r/').toList(),
           extraExcludes: base.extraExcludes,
+          autoExcludes: base.autoExcludes,
           includeBinary: base.includeBinary,
           includeArchive: base.includeArchive,
         );
