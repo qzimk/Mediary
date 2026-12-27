@@ -26,7 +26,7 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $project 'app'
 $rel = Join-Path $app 'build\windows\x64\runner\Release'
 $exe = Join-Path $rel 'mediary.exe'
-$flutter = '%USERPROFILE%\flutter\flutter\bin\flutter.bat'
+$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
 $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 

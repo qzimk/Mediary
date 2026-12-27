@@ -40,7 +40,7 @@ String? _cachedPath;
 String get _tracePath {
   final cached = _cachedPath;
   if (cached != null) return cached;
-  const fixed = r'%USERPROFILE%\Desktop\Mediary\_trace.log';
+  final fixed = (Platform.environment['USERPROFILE'] ?? '') + r'\Desktop\Mediary\_trace.log';
   var p = '${Directory.systemTemp.path}${Platform.pathSeparator}mediary_trace.log';
   try {
     if (Directory(File(fixed).parent.path).existsSync()) p = fixed;
