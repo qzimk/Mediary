@@ -254,19 +254,7 @@ class Sidebar extends StatelessWidget {
                   Text('正在索引…', style: TextStyle(fontSize: 11, color: Pal.text3)),
                 ]),
               ],
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  // 媒体库口径：先看能欣赏多少内容，而不是文件总数。
-                  Text(
-                    '视觉 ${lib.centerCount(MediaCenter.visual)} · 听觉 ${lib.centerCount(MediaCenter.audio)}',
-                    style: Tx.faint.copyWith(fontSize: 10),
-                  ),
-                  Text('其它可打开 ${lib.centerCount(MediaCenter.other)}',
-                      style: Tx.faint.copyWith(fontSize: 10)),
-                ],
-              ),
+
             ],
           ),
         ),
@@ -580,7 +568,7 @@ class _AttentionMenu extends StatelessWidget {
       menuChildren: [_AttentionPanel(lib: lib)],
       builder: (context, controller, child) {
         return ToolButton(
-          icon: Icons.auto_awesome,
+          icon: Icons.favorite_border,
           label: '关注度',
           iconOnly: iconOnly,
           active: cut > 0 || lib.attentionShowHidden,

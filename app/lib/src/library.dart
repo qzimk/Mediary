@@ -45,6 +45,25 @@ class NavPoint {
   final List<String> selection;
 }
 
+/// 系统/缓存路径过滤（索引合并时踢掉聊天缓存、构建产物等）。
+/// 按路径段查集合，不要逐段 contains：旧实现每条路径做 17 次
+/// toLowerCase+contains，20 万条同步 2.1 秒（2026-12-27 云端实测），
+/// 正是「全卷索引后几秒严重卡顿」。段集合版同量 137ms，再分片让出。
+const Set<String> kSystemPathSegments = {
+  '.git', 'node_modules', '.workbuddy', '__pycache__', '.dart_tool',
+  '.idea', '.vscode', 'build', 'thumb', 'thumbnail', 'thumbs',
+  'thumbnails', 'cache', 'cached', 'cursor', 'resources',
+};
+
+bool isSystemPath(String path) {
+  final p = path.toLowerCase().replaceAll('\\', '/');
+  if (p.contains('/stress-')) return true;
+  for (final seg in p.split('/')) {
+    if (kSystemPathSegments.contains(seg)) return true;
+  }
+  return false;
+}
+
 class Library extends ChangeNotifier {
   Library(this.thumbs);
 
@@ -78,6 +97,19 @@ class Library extends ChangeNotifier {
   void notifyItemsChanged() => notifyListeners();
 
   List<MediaItem> items = [];
+
+  Map<String, MediaItem>? _byPathCache;
+  int _byPathCacheLen = -1;
+
+  /// 按绝对路径查条目 O(1)。重复文件页每缩略图线性扫全库是反复卡主线程
+  /// 的根源之一（切页回来 State 重建又扫一遍）。
+  MediaItem? itemByPath(String path) {
+    if (_byPathCache == null || _byPathCacheLen != items.length) {
+      _byPathCache = {for (final i in items) if (i.absPath != null) i.absPath!: i};
+      _byPathCacheLen = items.length;
+    }
+    return _byPathCache![path];
+  }
   List<LibrarySource> sources = [];
   Set<String> favorites = {};
   Map<String, List<String>> tags = {};
@@ -746,8 +778,29 @@ class Library extends ChangeNotifier {
   String localNote = '';
   int localTotal = 0;
   int localLoaded = 0;
+
+  /// 资源紧张警告（不阻止索引）：总量超 50 万，或扫描中条目快速增长。
+  bool resourceTight = false;
+  int _lastTotalSample = 0;
+  DateTime? _lastTotalAt;
+
+  void _sampleLocalTotal(int total, {required bool scanning}) {
+    final now = DateTime.now();
+    var rapid = false;
+    final lastAt = _lastTotalAt;
+    if (scanning && lastAt != null && total > _lastTotalSample) {
+      final secs = now.difference(lastAt).inMilliseconds / 1000;
+      if (secs > 0 && (total - _lastTotalSample) / secs * 60 > 20000) {
+        rapid = true;
+      }
+    }
+    _lastTotalSample = total;
+    _lastTotalAt = now;
+    resourceTight = total > 500000 || rapid;
+  }
   String localPlatform = '';
   bool _localLoadInFlight = false;
+  bool _localRefreshQueued = false;
 
   /// 上一次 [refreshLocal] 是否失败。补全重试据此决定「要不要退回原 limit」。
   int _localGeneration = 0;
@@ -1493,7 +1546,9 @@ class Library extends ChangeNotifier {
       localOnline = true;
     }
     if (_localLoadInFlight) {
-      traceLog('DBG refreshLocal skip _localLoadInFlight=true');
+      // 扫描结束的刷新撞上在飞的读取时不能丢：排队，飞完立刻补跑，
+      // 否则新索引文件永远不进应用（2026-12-27 反复问题）。
+      _localRefreshQueued = true;
       return;
     }
     _localLoadInFlight = true;
@@ -1519,6 +1574,7 @@ class Library extends ChangeNotifier {
           tFetch == null ? 0 : DateTime.now().difference(tFetch).inMilliseconds;
       localTotal = page.total;
       localScanning = page.scanning;
+      _sampleLocalTotal(page.total, scanning: page.scanning);
       traceLog('DBG fetchIndex done total=${page.total} files=${page.files.length} ms=$fetchMs');
       if (generation != _localGeneration) {
         traceLog('DBG refreshLocal stale gen=$generation cur=$_localGeneration');
@@ -1530,36 +1586,14 @@ class Library extends ChangeNotifier {
       // 扩展名也是"媒体"，被 isCollectedExt 漏掉。不踢掉的话 limit=1000 里
       // 0 个视频/PDF/音频，压测 S7/S12 就会红。
       final before = page.files.length;
-      final filtered = page.files.where((f) {
-        // 用户右键隐藏的文件夹：整棵子树不进文件板块。索引仍在，
-        // 恢复时下一次读取会重新合并回来。
-        if (_pathUnderHidden(f.path)) return false;
-        // 统一斜杠：API 返回 / 或 \ 都能命中
-        final p = f.path.toLowerCase().replaceAll('\\', '/');
-        // 用 '/' 包围段名，防止 "xxxthumbxxx" 这种子串误命中
-        bool has(String seg) => p.contains('/$seg/') || p.contains('/$seg\\') ||
-            p.startsWith('$seg/') || p.startsWith('$seg\\');
-        if (has('.git') ||
-            has('node_modules') ||
-            has('.workbuddy') ||
-            has('__pycache__') ||
-            has('.dart_tool') ||
-            has('.idea') ||
-            has('.vscode') ||
-            has('build') ||
-            has('thumb') ||
-            has('thumbnail') ||
-            has('thumbs') ||
-            has('thumbnails') ||
-            has('cache') ||
-            has('cached') ||
-            has('cursor') ||
-            has('resources') ||
-            p.contains('/stress-202')) {
-          return false;
+      final filtered = <LocalFile>[];
+      var fedFilter = 0;
+      for (final f in page.files) {
+        if (!_pathUnderHidden(f.path) && !isSystemPath(f.path)) {
+          filtered.add(f);
         }
-        return true;
-      }).toList(growable: false);
+        if ((++fedFilter & 8191) == 8191) await _viewBreath();
+      }
       final dropped = before - filtered.length;
       if (dropped > 0) {
         traceLog('DBG filterFiles before=$before dropped=$dropped after=${filtered.length}');
@@ -1578,9 +1612,9 @@ class Library extends ChangeNotifier {
       final mergeMs =
           tMerge == null ? 0 : DateTime.now().difference(tMerge).inMilliseconds;
       localLoaded = items.where((i) => i.sourceId == source.id).length;
-      traceLog('DBG idx pageHtml=${cleanPage.files.where((f) => f.name.toLowerCase().endsWith('.html')).length}'
-          ' itemHtml=${items.where((i) => i.kind == MediaKind.html).length}'
-          ' items=${items.length} pageFiles=${cleanPage.files.length}');
+      if (perfOn) {
+        traceLog('DBG idx items=${items.length} pageFiles=${cleanPage.files.length}');
+      }
       localNote = page.scanning
           ? '后台扫描中 · 已找到 ${page.total} 个'
           : '已索引 ${page.total} 个文件';
@@ -1622,6 +1656,10 @@ class Library extends ChangeNotifier {
       }
       notifyListeners();
       _afterIndexLoaded();
+      if (_localRefreshQueued) {
+        _localRefreshQueued = false;
+        unawaited(refreshLocal(announce: announce));
+      }
     }
   }
 
@@ -1816,6 +1854,7 @@ class Library extends ChangeNotifier {
       final state = await LocalService.fetchScan();
       if (state == null) break;
       localScanning = state.scanning;
+      _sampleLocalTotal(state.files, scanning: state.scanning);
       localNote = state.summary;
       final total = localTotal > 0 ? localTotal : 1;
       heavyProgress = (state.files / total).clamp(0.0, 1.0);
@@ -1827,6 +1866,7 @@ class Library extends ChangeNotifier {
     heavyProgress = 0;
     heavyNote = '';
     localScanning = false;
+    _localLimit = 0; // 扫描完全量载入，不只前 5000 条切片
     await refreshLocal(announce: true);
     await refreshDriveStates();
     notifyListeners();
@@ -3004,7 +3044,7 @@ class Library extends ChangeNotifier {
       case 'center':
         final out = <GallerySection>[];
         for (final c in MediaCenter.values) {
-          final inCentre = list.where((i) => centerOf(i) == c).toList();
+          final inCentre = list.where((i) => inCenter(i, c)).toList();
           if (inCentre.isEmpty) continue;
           for (final s in _groupSections(inCentre, groupsOfCenter(c))) {
             out.add(GallerySection(s.type, '${c.label} · ${s.label}', s.items));
@@ -3091,7 +3131,7 @@ class Library extends ChangeNotifier {
       List<MediaItem> list, List<MediaGroup> groups) {
     final buckets = <MediaGroup, List<MediaItem>>{};
     for (final item in list) {
-      final key = groupOf(item);
+      final key = groups.isEmpty ? groupOf(item) : groupOfIn(item, groups.first.center);
       final bucket = buckets[key];
       if (bucket == null) {
         buckets[key] = [item];
@@ -3103,6 +3143,9 @@ class Library extends ChangeNotifier {
       for (final g in groups)
         if (buckets[g]?.isNotEmpty ?? false)
           GallerySection('group', g.label, buckets[g]!),
+      for (final e in buckets.entries)
+        if (!groups.contains(e.key))
+          GallerySection('group', e.key.label, e.value),
     ];
   }
 
@@ -3191,6 +3234,10 @@ class Library extends ChangeNotifier {
           byKind[i.kind] = (byKind[i.kind] ?? 0) + 1;
           final center = centerOf(i);
           byCenter[center] = (byCenter[center] ?? 0) + 1;
+          if (hasAudibleAudio(i)) {
+            byCenter[MediaCenter.audio] =
+                (byCenter[MediaCenter.audio] ?? 0) + 1;
+          }
           final bucket = groups.putIfAbsent(center, () => <MediaGroup, int>{});
           final group = groupOf(i);
           bucket[group] = (bucket[group] ?? 0) + 1;

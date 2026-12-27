@@ -126,6 +126,27 @@ class LocalService {
     }
   }
 
+  /// 自动排除的目录名单（单目录超 5 万项时服务端自动加入）。
+  static Future<List<String>> fetchAutoExcludes() async {
+    if (!await probe()) return const [];
+    final body = await _getText('$_base/api/excludes');
+    if (body == null) return const [];
+    try {
+      final map = jsonDecode(body) as Map<String, dynamic>;
+      return ((map['autoExclude'] as List?) ?? const []).cast<String>();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<bool> removeAutoExclude(String path) async {
+    if (!await probe()) return false;
+    final result = await httpText(
+        '$_base/api/excludes/remove?p=${Uri.encodeComponent(path)}',
+        method: 'POST');
+    return result?.status == 200;
+  }
+
   static Future<bool> requestRescan() async {
     if (!await probe()) return false;
     final result = await httpText('$_base/api/rescan', method: 'POST');
@@ -668,6 +689,7 @@ class AudioInfo {
     this.year,
     this.loudness,
     this.wave,
+    this.hasTrack = false,
   });
 
   final int? durationMs;
@@ -685,6 +707,9 @@ class AudioInfo {
   /// 32 段峰值包络，每段一个十六进制字符（0–f）。目前只有 WAV 有。
   final String? wave;
 
+  /// 容器里确有音轨（视频用，服务端 at 标记）。
+  final bool hasTrack;
+
   static AudioInfo fromMap(Map<String, dynamic> m) => AudioInfo(
         durationMs: (m['d'] as num?)?.toInt(),
         sampleRate: (m['sr'] as num?)?.toInt(),
@@ -696,6 +721,7 @@ class AudioInfo {
         year: (m['yr'] as num?)?.toInt(),
         loudness: (m['lo'] as num?)?.toInt(),
         wave: m['wv'] as String?,
+        hasTrack: m['at'] == 1,
       );
 
   /// 0.0–1.0 的条高序列，直接喂给波形绘制。

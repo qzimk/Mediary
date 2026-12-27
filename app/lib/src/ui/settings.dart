@@ -179,6 +179,7 @@ class SettingsPage extends StatelessWidget {
             ),
           ],
         ),
+        const _AutoExcludeGroup(),
         _Group(
           title: '展示',
           children: [
@@ -328,6 +329,55 @@ class SettingsPage extends StatelessWidget {
       lib.clearLibrary();
       lib.toast('索引已清空');
     }
+  }
+}
+
+
+/// 自动排除名单：单目录超 5 万项时服务端自动排除，这里可取消。
+class _AutoExcludeGroup extends StatefulWidget {
+  const _AutoExcludeGroup();
+  @override
+  State<_AutoExcludeGroup> createState() => _AutoExcludeGroupState();
+}
+
+class _AutoExcludeGroupState extends State<_AutoExcludeGroup> {
+  late Future<List<String>> _future = LocalService.fetchAutoExcludes();
+
+  @override
+  Widget build(BuildContext context) {
+    return _Group(
+      title: '自动排除的目录',
+      info: '索引时单目录文件数超过 5 万会自动排除，避免拖垮系统资源。取消排除后下次扫描会重新索引该目录。',
+      children: [
+        FutureBuilder<List<String>>(
+          future: _future,
+          builder: (context, snap) {
+            final list = snap.data ?? const <String>[];
+            if (list.isEmpty) {
+              return Text('暂无自动排除的目录', style: Tx.faint.copyWith(height: 1.6));
+            }
+            return Column(children: [
+              for (final path in list)
+                _Row(
+                  icon: Icons.folder_off_outlined,
+                  title: path,
+                  trailing: _Button(
+                    label: '取消排除',
+                    onTap: () async {
+                      await LocalService.removeAutoExclude(path);
+                      if (mounted) {
+                        setState(() {
+                          _future = LocalService.fetchAutoExcludes();
+                        });
+                      }
+                    },
+                  ),
+                ),
+            ]);
+          },
+        ),
+      ],
+    );
   }
 }
 

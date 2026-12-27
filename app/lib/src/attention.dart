@@ -72,7 +72,61 @@ const List<String> kAssetTokens = [
   'skeleton',
 ];
 
-final RegExp _hashName = RegExp(r'[0-9a-f]{16,}');
+/// 文件名是否为「哈希名」（连续 ≥16 位小写十六进制）。
+///
+/// 以前用 `RegExp(r'[0-9a-f]{16,}')`：每次判定都要起一次正则引擎，全量
+/// 14.7 万条扫一遍仅这一项就要几百毫秒。字符扫描是同一个判据、没有正则开销。
+bool _looksHashed(String s) {
+  var run = 0;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    final hex = (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
+    if (hex) {
+      if (++run >= 16) return true;
+    } else {
+      run = 0;
+    }
+  }
+  return false;
+}
+
+/// 目录级路径事实：命中多少条噪声特征、是否落在常用目录里。
+///
+/// 这两项只由**目录**决定，与文件名无关。以前每条文件都拼一遍
+/// `dir/name` 全路径、再跑 19 次 `contains` + 9 次 `contains`：一个 14.7 万
+/// 条的视图算下来是一整块 2.7 秒的同步工作（trace：`VJOB sink 2719ms`），
+/// 而目录只有几万个。按目录缓存一次，逐条只剩文件名那几项判定。
+class _DirFacts {
+  const _DirFacts(this.noise, this.content);
+  final int noise;
+  final bool content;
+}
+
+final Map<String, _DirFacts> _dirFactsCache = <String, _DirFacts>{};
+
+/// 缓存上界：超过就整体丢掉重来，不让路径表无限长（索引换了目录也会走到）。
+const int _dirFactsCap = 60000;
+
+_DirFacts _dirFactsOf(String dir) {
+  final hit = _dirFactsCache[dir];
+  if (hit != null) return hit;
+  if (_dirFactsCache.length >= _dirFactsCap) _dirFactsCache.clear();
+  // 目录 + 分隔符：噪声片段都以 `\` 开头且以 `\` 结尾（只有 `__macosx`
+  // 例外），出现在目录里的才可能命中，不会跨到文件名里去。
+  final path = '${dir.replaceAll('/', r'\')}\\'.toLowerCase();
+  var noise = 0;
+  for (final seg in kNoiseSegments) {
+    if (path.contains(seg)) noise++;
+  }
+  var content = false;
+  for (final seg in kContentSegments) {
+    if (path.contains(seg)) {
+      content = true;
+      break;
+    }
+  }
+  return _dirFactsCache[dir] = _DirFacts(noise, content);
+}
 
 /// 打分器。`dirFanout` 由调用方预先统计（同一目录里有多少文件），
 /// 用来识别「素材包」——一个目录里塞了几百张小图，基本不可能是用户
@@ -96,29 +150,27 @@ class AttentionScorer {
     var s = 55;
     final reasons = <String>[];
 
-    final path = '${item.dir}/${item.name}'.toLowerCase().replaceAll('/', r'\');
-    var noise = 0;
-    for (final seg in kNoiseSegments) {
-      if (path.contains(seg)) noise++;
-    }
-    if (noise > 0) {
-      final d = (noise * 15).clamp(0, 30);
+    final facts = _dirFactsOf(item.dir);
+    if (facts.noise > 0) {
+      final d = (facts.noise * 15).clamp(0, 30);
       s -= d;
       reasons.add('在应用缓存/构建目录里');
     }
 
-    final content = kContentSegments.any(path.contains);
-    if (content) {
+    if (facts.content) {
       s += 14;
       reasons.add('位于桌面、文档或图片等常用目录');
     }
 
     final name = item.name.toLowerCase();
-    if (kAssetTokens.any(name.contains)) {
-      s -= 10;
-      reasons.add('文件名像界面素材');
+    for (final token in kAssetTokens) {
+      if (name.contains(token)) {
+        s -= 10;
+        reasons.add('文件名像界面素材');
+        break;
+      }
     }
-    if (_hashName.hasMatch(name)) {
+    if (_looksHashed(name)) {
       s -= 8;
       reasons.add('文件名是哈希');
     }
@@ -178,7 +230,11 @@ class AttentionScorer {
       reasons.add('已收藏');
     }
 
-    return Attention(s.clamp(0, 100), reasons.take(3).toList());
+    // 理由只给信息面板看，最多三条。没有理由时复用同一个空列表，别为
+    // 14.7 万条各分一个空 List（那是纯 GC 压力）。
+    if (reasons.isEmpty) return Attention(s.clamp(0, 100), const <String>[]);
+    return Attention(
+        s.clamp(0, 100), reasons.length <= 3 ? reasons : reasons.take(3).toList());
   }
 
   /// 单词级别的快速判定，给「低关注度排到最后」用：返回是否低关注。

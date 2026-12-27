@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'imps/local_service.dart';
 import 'models.dart';
 import 'plat/dom.dart';
+import 'plat/files.dart';
 import 'plat/types.dart';
 import 'play_queue.dart';
 
@@ -40,6 +41,63 @@ class PlaybackEngine extends ChangeNotifier {
   List<double> eq = List<double>.filled(audioEqualizerFrequencies.length, 0);
   bool _eqLoaded = false;
 
+  // 影幕接管期间：进度由影幕同步进来，seek/toggle 路由回影幕播放器，
+  // 小块与影幕绑同一份状态，不再各播各的。
+  bool stageActive = false;
+  String? _stageItemId;
+  void Function(double seconds)? onStageSeek;
+  void Function()? onStageToggle;
+
+  /// 影幕打开新条目时同步认领：当前播放立刻切到这一条（单一真相源），
+  /// 旧条目的 dispose/adopt 不许再把 current 写回去。
+  void claimStage(MediaItem item) {
+    _stageItemId = item.id;
+    stageActive = true;
+    onStageSeek = null;
+    onStageToggle = null;
+    if (current?.id != item.id) {
+      // 打开/切换影幕不改变播放状态：之前在播就继续播，暂停就保持暂停。
+      final wasPlaying = playing;
+      _generation++;
+      _timer?.cancel();
+      _clip?.dispose();
+      _clip = null;
+      current = item;
+      pos = 0;
+      dur = item.duration ?? 0;
+      playing = wasPlaying;
+      boot = false;
+    }
+    notifyListeners();
+  }
+
+  void attachStage(MediaItem item, {required void Function(double) seek, required void Function() toggle}) {
+    if (_stageItemId != item.id) return;
+    stageActive = true;
+    onStageSeek = seek;
+    onStageToggle = toggle;
+  }
+
+  /// 返回 true 表示调用方仍是当前影幕（关影幕可 adopt 转后台）；
+  /// 已被新条目认领时返回 false，旧条目什么都不许做。
+  bool detachStage(MediaItem item) {
+    if (_stageItemId != item.id) return false;
+    _stageItemId = null;
+    stageActive = false;
+    onStageSeek = null;
+    onStageToggle = null;
+    return true;
+  }
+
+  void syncFromStage(MediaItem item, double p, double d, bool isPlaying) {
+    if (!stageActive || _stageItemId != item.id) return;
+    current = item;
+    pos = p;
+    if (d.isFinite && d > 0) dur = d;
+    playing = isPlaying;
+    notifyListeners();
+  }
+
   bool get hasCurrent => current != null;
   bool get offline => !boot && current != null && _clip == null;
 
@@ -66,20 +124,38 @@ class PlaybackEngine extends ChangeNotifier {
     return null;
   }
 
-  /// 播这一条。已经在播同一条时不重开（预览打开正在播的歌不打断进度），
-  /// 只确保处于播放状态。
-  Future<void> playItem(MediaItem item) async {
+  /// 播这一条。已经在播同一条时不重开（预览打开正在播的歌不打断进度）。
+  /// [autoplay] 为 false 时只载入到 [startAt] 并保持暂停（关影幕转后台
+  /// 继承暂停状态用），不许先播一声再停。
+  Future<void> playItem(MediaItem item,
+      {bool autoplay = true, double startAt = 0}) async {
     _loadEq();
     if (current?.id == item.id && _clip != null) {
-      if (!playing) toggle();
+      if (startAt > 0) {
+        _clip!.seek(startAt);
+        pos = startAt;
+      }
+      if (autoplay && !playing) {
+        toggle();
+      } else if (!autoplay && playing) {
+        toggle();
+      } else {
+        notifyListeners();
+      }
       return;
     }
     final gen = ++_generation;
+    if (_stageItemId != item.id) {
+      _stageItemId = null;
+      stageActive = false;
+      onStageSeek = null;
+      onStageToggle = null;
+    }
     current = item;
     boot = true;
-    pos = 0;
+    pos = startAt;
     dur = item.duration ?? 0;
-    playing = false;
+    playing = autoplay;
     notifyListeners();
     final url = await _urlFor(item);
     if (gen != _generation) return;
@@ -93,8 +169,9 @@ class PlaybackEngine extends ChangeNotifier {
       return;
     }
     _clip!.setRate?.call(rate);
-    _clip!.play();
-    playing = true;
+    if (startAt > 0) _clip!.seek(startAt);
+    if (autoplay) _clip!.play();
+    playing = autoplay;
     _startTimer();
     notifyListeners();
   }
@@ -124,7 +201,23 @@ class PlaybackEngine extends ChangeNotifier {
     });
   }
 
+  /// 视频关影幕转后台：以音频形式同进度续播，播放/暂停状态原样继承。
+  Future<void> adoptVideo(MediaItem item, double atSeconds, bool wasPlaying) async {
+    await playItem(item, autoplay: wasPlaying, startAt: atSeconds);
+  }
+
+  /// 开影幕接管：返回应继承的进度与播放状态，引擎 clip 暂停让位，
+  /// 但 [playing] 意图不翻转——打开影幕不改变播放状态。
+  ({double at, bool playing})? handoffToStage(MediaItem item) {
+    if (current?.id != item.id) return null;
+    final at = pos;
+    final wasPlaying = playing;
+    if (wasPlaying) _clip?.pause();
+    return (at: at, playing: wasPlaying);
+  }
+
   void toggle() {
+    if (stageActive && onStageToggle != null) { onStageToggle!(); return; }
     final c = _clip;
     if (c == null) {
       final cur = current;
@@ -144,6 +237,7 @@ class PlaybackEngine extends ChangeNotifier {
   void seek(double seconds) {
     if (dur <= 0) return;
     final target = seconds.clamp(0.0, dur);
+    if (stageActive && onStageSeek != null) { onStageSeek!(target); pos = target; notifyListeners(); return; }
     _clip?.seek(target);
     pos = target;
     notifyListeners();
@@ -188,7 +282,7 @@ class PlaybackEngine extends ChangeNotifier {
     final nextIndex = q.index < 0 ? 0 : (q.index + delta + q.length) % q.length;
     final item = q.items[nextIndex];
     q.jumpTo(nextIndex);
-    if (item.kind != MediaKind.audio) return false;
+    if (!isPlayable(item)) return false;
     playItem(item);
     return true;
   }

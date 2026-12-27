@@ -149,9 +149,11 @@ class _BatchEditPageState extends State<BatchEditPage> {
           if (r.blockReason == null) formatOfName(r.item.name),
       ];
 
+  /// 批量页只列「这批文件里能写」的字段：只读字段放一个输入框，用户改完
+  /// 也写不进去，那是在浪费他的时间。
   List<MetaFieldSpec> get _specs => [
         for (final s in metaSpecs)
-          if (coverage(s.field, _formats) > 0) s,
+          if (s.writable && coverage(s.field, _formats) > 0) s,
       ];
 
   /// 填了内容的字段：提交时真正涉及的就是这几项。
@@ -295,6 +297,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
         MetaFieldType.dateTime => '「${spec.label}」要写成 2023-08-15 14:22:00 这样的时间',
         MetaFieldType.integer => '「${spec.label}」要填整数',
         MetaFieldType.coordinate => '「${spec.label}」要写成 23.5N 或 112.4E 这样带方向的坐标',
+        MetaFieldType.seconds => '「${spec.label}」要填秒数',
         MetaFieldType.multiText || MetaFieldType.text => '「${spec.label}」里有写不进去的字符',
       };
 
@@ -471,9 +474,16 @@ class _BatchEditPageState extends State<BatchEditPage> {
   @override
   Widget build(BuildContext context) {
     if (_rows.isEmpty) {
-      return const Center(
-        child: Text('没有选中条目：回到列表勾选文件后，从选择条进入批量编辑。',
-            style: Tx.dim),
+      // 空态留一句状态，怎么做收进 i 标（R25：空态只允许「一句状态 + 一个真入口」）。
+      return Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('没有选中条目', style: Tx.dim),
+            const SizedBox(width: Insets.inline),
+            const InfoDot(text: '回到列表勾选文件后，从选择条进入批量编辑。'),
+          ],
+        ),
       );
     }
     return Row(
@@ -530,7 +540,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                     borderRadius: BorderRadius.circular(Radii.control),
                     border: Border.all(
                       color: err != null
-                          ? const Color(0xFFE08585)
+                          ? Pal.danger
                           : Pal.line,
                     ),
                   ),
@@ -545,7 +555,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                       border: InputBorder.none,
                       contentPadding: EdgeInsets.zero,
                       hintText: spec.hint ?? '未设置',
-                      hintStyle: const TextStyle(fontSize: 10, color: Pal.text4),
+                      hintStyle: TextStyle(fontSize: 10, color: Pal.text4),
                     ),
                     onChanged: (_) => _onFieldManualEdit(spec.field),
                   ),
@@ -560,7 +570,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(err,
-                        style: Tx.faint.copyWith(color: const Color(0xFFE08585))),
+                        style: Tx.faint.copyWith(color: Pal.danger)),
                   ),
               ],
             ),
@@ -605,7 +615,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
                   '${row.item.name}：${row.blockReason}',
-                  style: Tx.faint.copyWith(color: const Color(0xFFE08585)),
+                  style: Tx.faint.copyWith(color: Pal.danger),
                 ),
               ),
           ],
@@ -666,13 +676,13 @@ class _BatchEditPageState extends State<BatchEditPage> {
   /// 跑完后的结果汇总：成功 / 失败 / 跳过计数都摆在台面上，失败项逐条列原因。
   Widget _resultsSummary() {
     final failed = _rows.where((r) => _statusOf(r) == _RowStatus.failed).toList();
-    final color = _failCount > 0 ? const Color(0xFFE08585) : Pal.accent2;
+    final color = _failCount > 0 ? Pal.danger : Pal.accent2;
     return Container(
       padding: const EdgeInsets.all(Insets.md),
       decoration: BoxDecoration(
-        color: const Color(0x14E08585),
+        color: Pal.dangerSurface,
         borderRadius: BorderRadius.circular(Radii.panel),
-        border: Border.all(color: const Color(0x33E08585)),
+        border: Border.all(color: Pal.dangerLine),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -784,7 +794,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
         children: [
           // 不可写的条目不给假复选框：换成锁形图标，原因直接写在下面。
           blocked
-              ? const Padding(
+              ? Padding(
                   padding: EdgeInsets.only(left: 4, right: 4, top: 12),
                   child: Icon(Icons.lock_outline, size: 16, color: Pal.text4),
                 )
@@ -823,7 +833,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 if (blocked)
                   Text(row.blockReason!,
                       style: Tx.faint.copyWith(
-                          color: const Color(0xFFE08585), height: 1.5))
+                          color: Pal.danger, height: 1.5))
                 else
                   _diffLine(row),
                 const SizedBox(height: 2),
@@ -912,9 +922,9 @@ class _BatchEditPageState extends State<BatchEditPage> {
                   height: 22,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
+                    // 一颗 22 高的操作钮：浅面 + 无描边。描边留给输入框聚焦与校验。
                     color: Pal.accentSoft,
                     borderRadius: BorderRadius.circular(Radii.control),
-                    border: Border.all(color: Pal.accentLine),
                   ),
                   child: Text('采用',
                       style: Tx.faint.copyWith(color: Pal.text2)),
@@ -961,12 +971,12 @@ class _BatchEditPageState extends State<BatchEditPage> {
           note ?? (n <= 1 ? '已写入' : '已写入 $n 项'),
           style: Tx.faint.copyWith(
               color: note != null
-                  ? const Color(0xFFD9A85C)
+                  ? Pal.warn
                   : Pal.accent2),
         );
       case _RowStatus.failed:
         return Text(_errorOf(row) ?? '写入失败',
-            style: Tx.faint.copyWith(color: const Color(0xFFE08585)));
+            style: Tx.faint.copyWith(color: Pal.danger));
       case _RowStatus.skipped:
         return Text('无改动，跳过', style: Tx.faint.copyWith(color: Pal.text4));
     }
@@ -1009,8 +1019,8 @@ class _PillButtonState extends State<_PillButton> {
           padding: const EdgeInsets.symmetric(horizontal: Insets.sm),
           decoration: BoxDecoration(
             color: accent
-                ? (_hover ? const Color(0xFF6AAEF0) : Pal.accent)
-                : (_hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF)),
+                ? (_hover ? Pal.accent2 : Pal.accent)
+                : (_hover ? Pal.veilStrong : Pal.veil),
             borderRadius: BorderRadius.circular(Radii.control),
             border: accent ? null : Border.all(color: Pal.line),
           ),
@@ -1019,12 +1029,12 @@ class _PillButtonState extends State<_PillButton> {
             children: [
               Icon(widget.icon,
                   size: 12,
-                  color: accent ? const Color(0xFF0B1218) : Pal.text3),
+                  color: accent ? Pal.onAccent : Pal.text3),
               const SizedBox(width: 5),
               Text(
                 widget.label,
                 style: Tx.faint.copyWith(
-                  color: accent ? const Color(0xFF0B1218) : Pal.text2,
+                  color: accent ? Pal.onAccent : Pal.text2,
                   fontWeight: FontWeight.w500,
                 ),
               ),

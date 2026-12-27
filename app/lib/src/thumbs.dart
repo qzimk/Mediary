@@ -148,7 +148,7 @@ class ThumbEngine {
   /// （视频抽帧/PDF 渲染/模型光栅）单独限 1 路。
   // 门禁 RSS 420MB 是硬线：预取并发/窗口不能按「越多越快」无限放大。
   // 1 路 + 48 条窗口：一次只有一张原图在预取，峰值可控。
-  static const int _prefetchMax = 1;
+  static const int _prefetchMax = 2;
   static const int _prefetchHeavyMax = 1;
   static const int _prefetchWindowMax = 48;
   // 源文件超过 4MB 的不预取：解码一张 20MB 原图会临时吃掉上百 MB，
@@ -392,7 +392,12 @@ class ThumbEngine {
     _missCount++;
     if (handBusy) return _pausedResult(item, surface);
 
-    final future = _build(item, surface).then((result) {
+    // 磁盘成品不排冷解码队（2026-12-27 视口出图慢）：此前停手后缓存命中
+    // 也要排在 visible 单路队列里等前面冷图解完。先查盘，命中直接出。
+    final future = _diskHit(item, surface).then((hit) async {
+      if (hit != null) return hit;
+      return _build(item, surface);
+    }).then((result) {
       _remember(key, item, result);
       return result;
     }).whenComplete(() {
@@ -409,6 +414,24 @@ class ThumbEngine {
   ///
   /// 只读一次小文件（命中后整张缩略图几十 KB），不解码原图、不起 ffmpeg，
   /// 所以可以放在滚动路径上。没命中的冷活仍然留给停手后的队列。
+  Future<ThumbResult?> _diskHit(MediaItem item, String surface) async {
+    final key = _diskKeyOf(item, surface);
+    if (key == null) return null;
+    final hit = await ThumbCache.instance.read(key);
+    if (hit == null) return null;
+    if (hit.width != null) item.width = hit.width;
+    if (hit.height != null) item.height = hit.height;
+    _hitCount++;
+    return ThumbResult(
+      bytes: hit.bytes,
+      aspect: hit.aspect,
+      color: hit.color,
+      width: hit.width,
+      height: hit.height,
+      cached: true,
+    );
+  }
+
   Future<ThumbResult> _pausedResult(MediaItem item, String surface) async {
     final key = _diskKeyOf(item, surface);
     if (key != null) {

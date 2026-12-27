@@ -249,13 +249,13 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
           padding: const EdgeInsets.symmetric(horizontal: 9),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: const Color(0x14FFFFFF),
+            color: Pal.veilStrong,
             borderRadius: BorderRadius.circular(Radii.control),
-            border: Border.all(color: const Color(0x1AFFFFFF)),
+            border: Border.all(color: Pal.veilPress),
           ),
           child: Text(
             '$pct%',
-            style: const TextStyle(fontSize: 12, color: Color(0xE6FFFFFF), fontFeatures: [FontFeature.tabularFigures()]),
+            style: TextStyle(fontSize: 12, color: Pal.text, fontFeatures: [FontFeature.tabularFigures()]),
           ),
         ),
       ],
@@ -278,13 +278,13 @@ class _VChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: active ? const Color(0x33E8B473) : const Color(0x14FFFFFF),
+          color: active ? Pal.outline : Pal.veilStrong,
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: active ? Pal.accentLine : const Color(0x1AFFFFFF)),
+          border: Border.all(color: active ? Pal.accentLine : Pal.veilPress),
         ),
         child: Text(
           label,
-          style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : const Color(0xE6FFFFFF)),
+          style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text),
         ),
       ),
     );

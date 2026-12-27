@@ -23,7 +23,7 @@ const List<NavPage> kPages = [
   NavPage('recap', '智能首页', Icons.auto_awesome_outlined),
   NavPage('all', '全部文件', Icons.layers_outlined),
   NavPage('collections', '内容集合', Icons.grid_view_outlined),
-  NavPage('dups', '重复图片', Icons.filter_none),
+  NavPage('dups', '重复文件', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),
   // 批量编辑是一条操作页，不是一种视图；放在视图之后、设置之前，
@@ -37,7 +37,7 @@ const List<NavPage> kPages = [
 const List<NavPage> kCenterPages = [
   NavPage('center:visual', '视觉', Icons.photo_library_outlined),
   NavPage('center:audio', '听觉', Icons.graphic_eq),
-  NavPage('center:other', '其它可预览', Icons.description_outlined),
+  NavPage('center:other', '其它可打开', Icons.description_outlined),
 ];
 
 /// Legacy type filters, still reachable from the filter bar.
@@ -67,9 +67,9 @@ final List<SmartSet> kSmartSets = [
       (i, now) => i.kind == MediaKind.image && (i.width ?? 0) >= 3000),
   SmartSet('motion', '动图与短片', 'GIF 与 30 秒内视频', Icons.motion_photos_on,
       (i, now) => i.ext == 'gif' || (i.kind == MediaKind.video && (i.duration ?? 999) < 30)),
-  SmartSet('ready', '可直接预览', '不需要外部软件', Icons.visibility,
+  SmartSet('ready', '可直接打开', '不需要外部软件', Icons.visibility,
       (i, now) => i.previewable),
-  SmartSet('rare', '冷门格式', '暂时只能识别、不能预览', Icons.report_gmailerrorred,
+  SmartSet('rare', '冷门格式', '暂时只能识别、不能打开', Icons.report_gmailerrorred,
       (i, now) => !i.previewable),
 ];
 
@@ -126,7 +126,7 @@ const List<GroupOption> kGroupModes = [
   GroupOption('month', '按月', '按修改月份分段'),
   GroupOption('type', '按类型', '图片／视频／音频／代码等各自成段'),
   GroupOption('folder', '按文件夹', '按所在目录分段'),
-  GroupOption('center', '按分类', '视觉／听觉／其它可预览，再按类型细分'),
+  GroupOption('center', '按分类', '视觉／听觉／其它可打开，再按类型细分'),
 ];
 
 enum CropMode { original, smart, fill }

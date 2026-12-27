@@ -535,10 +535,12 @@ class GroupFilterBar extends StatelessWidget {
     };
     if (center == null) return const SizedBox.shrink();
     final counts = lib.groupCounts(center);
-    final groups =
-        groupsOfCenter(center).where((g) => (counts[g] ?? 0) > 0).toList();
-    // 只有一类时不必占用一行。
-    if (groups.length < 2) return const SizedBox.shrink();
+    final groups = center == MediaCenter.audio
+        ? groupsOfCenter(center)
+        : groupsOfCenter(center).where((g) => (counts[g] ?? 0) > 0).toList();
+    if (center != MediaCenter.audio && groups.length < 2) {
+      return const SizedBox.shrink();
+    }
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,

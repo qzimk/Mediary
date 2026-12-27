@@ -2104,13 +2104,13 @@ class _AttentionBlock extends StatelessWidget {
               _AttnChip(
                 label: '关注',
                 active: manual == 'keep',
-                icon: Icons.visibility_outlined,
+                icon: Icons.favorite,
                 onTap: () => lib.setAttentionOverride(item, manual == 'keep' ? null : 'keep'),
               ),
               _AttnChip(
                 label: '不关注',
                 active: manual == 'mute',
-                icon: Icons.visibility_off_outlined,
+                icon: Icons.favorite_border,
                 onTap: () => lib.setAttentionOverride(item, manual == 'mute' ? null : 'mute'),
               ),
             ],

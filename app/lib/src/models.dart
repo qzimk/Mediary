@@ -45,6 +45,17 @@ MediaCenter centerOf(MediaItem item) => centerOfKind(
       htmlDisplayable: item.htmlDisplayable,
     );
 
+/// 带音频的视频双归属：视觉中心照常，听觉中心也收（作为视频类型）。
+/// 解析不出音频（无音频元数据）的视频不进听觉。
+bool hasAudibleAudio(MediaItem item) =>
+    item.kind == MediaKind.video &&
+    item.audio != null &&
+    (item.audio!.hasTrack || item.audio!.sampleRate != null);
+
+bool inCenter(MediaItem item, MediaCenter center) =>
+    centerOf(item) == center ||
+    (center == MediaCenter.audio && hasAudibleAudio(item));
+
 bool isVisual(MediaItem item) => centerOf(item) == MediaCenter.visual;
 bool isAudio(MediaItem item) => centerOf(item) == MediaCenter.audio;
 bool isOther(MediaItem item) => centerOf(item) == MediaCenter.other;
@@ -52,7 +63,16 @@ bool nameAlwaysVisible(MediaItem item) => nameAlwaysVisibleIn(centerOf(item));
 
 /// 中心内部的类型分组：同一中心里，图片 / 视频 / 展示文档 / 网页 / 模型
 /// 仍各自成组，不合并成一面墙。
-MediaGroup groupOf(MediaItem item) => groupOfKind(
+/// 双归属视频按中心分组：听觉里 videoAudio，视觉里仍 video，否则视觉吞视频。
+MediaGroup groupOfIn(MediaItem item, MediaCenter center) =>
+    center == MediaCenter.audio && hasAudibleAudio(item)
+        ? MediaGroup.videoAudio
+        : groupOfKind(item.kind, item.ext,
+            htmlDisplayable: item.htmlDisplayable);
+
+MediaGroup groupOf(MediaItem item) => hasAudibleAudio(item)
+    ? MediaGroup.videoAudio
+    : groupOfKind(
       item.kind,
       item.ext,
       htmlDisplayable: item.htmlDisplayable,
@@ -96,7 +116,7 @@ enum Capability {
   indexed('已索引', Icons.inventory_2_outlined),
   metadata('元数据', Icons.data_object),
   thumbnail('缩略图', Icons.photo_size_select_actual_outlined),
-  preview('可预览', Icons.visibility_outlined),
+  preview('可打开', Icons.visibility_outlined),
   play('可播放', Icons.play_circle_outline),
   run('可运行', Icons.play_circle_filled_rounded),
   edit('可编辑', Icons.edit_outlined);
@@ -396,7 +416,9 @@ late final String ext = extOf(name);
   }
 
   String get mime => mimeFor(name);
-  bool get previewable => kind.previewable;
+  /// 3D 只有 stl / obj / glb 有内置解析器（ADR-0003），其余模型扩展名仍不可预览。
+  bool get previewable =>
+      kind == MediaKind.model ? kMeshExts.contains(ext) : kind.previewable;
   bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
   /// Formats we can turn into a real picture: photos, SVG, a video frame, a
   /// rasterised 3D mesh, or a deck's embedded first-slide preview.

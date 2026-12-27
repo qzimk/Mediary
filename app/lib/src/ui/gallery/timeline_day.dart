@@ -50,7 +50,8 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
     final hours = byHour.keys.toList()..sort((a, b) => b.compareTo(a));
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.sm, Insets.xl, Insets.x6l),
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, Insets.sm, Insets.xl + ScrollGutter.visual, Insets.x6l),
       // 日期标题由工具条承担（「2026 年 12 月 8 日 · 周二 · 55 个文件」），
       // 这里不再重复一行——同一句话上下各写一遍，用户会以为进了两个视图。
       itemCount: hours.length,
@@ -87,7 +88,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: Pal.accent,
-                        boxShadow: const [
+                        boxShadow: [
                           BoxShadow(
                               color: Pal.accentSoft,
                               blurRadius: 6,
@@ -122,7 +123,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0x0AFFFFFF),
+                            color: Pal.veil,
                             borderRadius: BorderRadius.circular(Radii.card),
                           ),
                           child: Text(

@@ -756,15 +756,25 @@ class ScrollLineIndicator extends StatefulWidget {
 
 class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
   DateTime _lastLog = DateTime.fromMillisecondsSinceEpoch(0);
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([
+  late Listenable _anim = _merge();
+  Listenable _merge() => Listenable.merge([
         widget.controller,
         widget.hot,
         if (widget.drag != null) widget.drag!,
-      ]),
+      ]);
+  @override
+  void didUpdateWidget(covariant ScrollLineIndicator old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.controller, widget.controller) ||
+        !identical(old.hot, widget.hot) ||
+        !identical(old.drag, widget.drag)) {
+      _anim = _merge();
+    }
+  }
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
       builder: (context, _) => LayoutBuilder(
         builder: (context, c) {
           final track = c.maxHeight;

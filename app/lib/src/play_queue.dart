@@ -58,6 +58,22 @@ class PlayQueue extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 只纳一条：已在队列里就跟随当前位（不重建用户队列），
+  /// 不在则队列只剩这一条。呈现单个文件时用这个，不 seed 全视图。
+  void seedOne(MediaItem item) {
+    if (!isPlayable(item)) return;
+    final at = _items.indexWhere((e) => e.id == item.id);
+    if (at >= 0) {
+      _index = at;
+    } else {
+      _items
+        ..clear()
+        ..add(item);
+      _index = 0;
+    }
+    notifyListeners();
+  }
+
   void jumpTo(int i) {
     if (i < 0 || i >= _items.length) return;
     _index = i;

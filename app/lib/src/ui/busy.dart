@@ -68,9 +68,9 @@ class Slot extends StatelessWidget {
       height: height,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: const Color(0x0AFFFFFF),
+          color: Pal.veil,
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: const Color(0x0FFFFFFF), width: 1),
+          border: Border.all(color: Pal.veilHover, width: 1),
         ),
         child: text == null
             ? null

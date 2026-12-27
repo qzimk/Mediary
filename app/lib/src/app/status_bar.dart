@@ -18,15 +18,22 @@ class StatusBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('statusbar', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     // 计数每秒都在变，等宽数字避免匹配数和本机总数把底栏文字推来推去。
     final numStyle = Tx.faint.copyWith(
-        fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()]);
+        fontSize: kStatusBarFontSize,
+        height: kStatusBarLineHeight,
+        fontFeatures: const [FontFeature.tabularFigures()]);
     return Container(
-      height: 28,
-      padding: const EdgeInsets.symmetric(horizontal: 22),
-      decoration: const BoxDecoration(
+      height: statusBarHeightOf(context),
+      // 左右 20 与页面 gutter 同宽：底栏第一行字和上面一列的卡片左缘对齐。
+      padding: const EdgeInsets.symmetric(horizontal: Insets.xl),
+      decoration: BoxDecoration(
         border: Border(top: BorderSide(color: Pal.line)),
-        color: Color(0x04FFFFFF),
+        color: Pal.veilFaint,
       ),
       child: Row(
         children: [
@@ -34,7 +41,7 @@ class StatusBar extends StatelessWidget {
             Container(
               width: 5,
               height: 5,
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                   color: Pal.accent, shape: BoxShape.circle),
             ),
             const SizedBox(width: 6),
@@ -49,7 +56,7 @@ class StatusBar extends StatelessWidget {
               // 时间轴仍按年月限定范围，不显示「视口加载」这个额外口径。
               lib.view == LibraryView.timeline
                   ? '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}'
-                  : '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'} · 视口加载',
+                  : '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}',
               style: numStyle,
             ),
             // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
@@ -68,18 +75,28 @@ class StatusBar extends StatelessWidget {
           ],
           if (lib.localOnline) ...[
             Container(
-              width: 5,
-              height: 5,
+              width: 6,
+              height: 6,
               decoration: BoxDecoration(
-                color: lib.localScanning ? Pal.accent : const Color(0xFF6FD08C),
+                // 「已连接」实心 / 「扫描中」空心加环：无相下光靠灰阶换色，
+                // 两种状态在小圆点上分不出来，形状必须一起变。
+                color: lib.localScanning ? Colors.transparent : Pal.ok,
                 shape: BoxShape.circle,
+                border: lib.localScanning
+                    ? Border.all(color: Pal.ok, width: Strokes.hairline)
+                    : null,
               ),
             ),
             const SizedBox(width: 5),
             Text('本机 ${lib.localTotal}', style: numStyle),
             const SizedBox(width: 14),
           ],
-          Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}',
+          if (lib.resourceTight) ...[
+            Text('当前系统资源占用紧张',
+                style: numStyle.copyWith(color: Pal.accent2)),
+            const SizedBox(width: 14),
+          ],
+          Text('缩略图已就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}',
               style: numStyle),
           // 拖滚动条大跨度跳位：卡片此刻退成轻量块，用户看到的是「空」。
           // 说一句「正在取」，把「空」和「没有内容」分开。
@@ -88,8 +105,7 @@ class StatusBar extends StatelessWidget {
             Text('正在取这个位置的内容', style: numStyle.copyWith(color: Pal.text4)),
           ],
           const Spacer(),
-          Text('空格预览 · ←→ 切换 · / 搜索 · F 收藏',
-              style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+          const InfoDot(text: '空格 打开 · ← → 切换 · / 搜索 · F 收藏'),
         ],
       ),
     );

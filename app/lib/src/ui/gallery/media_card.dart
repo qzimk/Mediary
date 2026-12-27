@@ -9,7 +9,8 @@ class MediaCard extends StatefulWidget {
     required this.lib,
     required this.thumbs,
     required this.item,
-    required this.items,
+    this.items = const <MediaItem>[],
+    this.itemsOf,
     required this.onOpen,
     this.onAspect,
     this.square = false,
@@ -19,6 +20,17 @@ class MediaCard extends StatefulWidget {
   final ThumbEngine thumbs;
   final MediaItem item;
   final List<MediaItem> items;
+
+  /// 「点选时当作整个视图的那一份顺序表」的取值器。
+  ///
+  /// 网格（[VirtualGrid]）用它替代 [items]：顺序表每次重排都是新的一份实例，
+  /// 直接当构造参数传进来，就等于「列表换了 → 卡片必须重建」，一帧几十张卡
+  /// 全被标脏。做成读字段的闭包之后，点击那一刻读到的永远是最新顺序，而
+  /// 卡片实例本身可以一直复用（见 `virtual_grid.dart` 的 `_cardCache`）。
+  final List<MediaItem> Function()? itemsOf;
+
+  /// 当前顺序表：优先取 [itemsOf]，没有就退回构造时传进来的 [items]。
+  List<MediaItem> get listNow => itemsOf?.call() ?? items;
   final void Function(MediaItem) onOpen;
   final VoidCallback? onAspect;
   final bool square;
@@ -91,7 +103,7 @@ class _MediaCardState extends State<MediaCard> {
             perfSelect(() {
               widget.lib.select(
                 item,
-                list: widget.items,
+                list: widget.listNow,
                 toggle: keys.isControlPressed || keys.isMetaPressed,
                 range: keys.isShiftPressed,
               );
@@ -108,7 +120,7 @@ class _MediaCardState extends State<MediaCard> {
           // Web 内核里不解发，详见 context_menu.dart 的说明。
           child: RightClickRegion(
             onRightClick: (at) {
-              widget.lib.select(item, list: widget.items);
+              widget.lib.select(item, list: widget.listNow);
               showFileMenu(
                 context,
                 widget.lib,
@@ -125,20 +137,36 @@ class _MediaCardState extends State<MediaCard> {
             child: Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(Radii.card),
+                // 每张卡片一圈描边（token 边框色）；选中时换强调色加粗。
                 border: selected
                     ? Border.all(color: Pal.accent, width: Strokes.state)
-                    : null,
+                    : Border.all(color: Pal.line),
               ),
               child: ClipRRect(
-                borderRadius:
-                    BorderRadius.circular(selected ? Radii.card - 2 : Radii.card),
+                borderRadius: BorderRadius.circular(
+                    selected ? Radii.card - 2 : Radii.card - 1),
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     // 画面单独成层：悬停、选中、角标显隐都只改上面几层，
                     // 底下这张图不会被连带重画。鼠标扫过一屏卡片时，这条
                     // 隔离省掉的正是「整屏图片重画一遍」。
-                    RepaintBoundary(child: _visual()),
+                    RepaintBoundary(
+                      child: LayoutBuilder(builder: (context, c) {
+                        // 主网格的成品宽度由卡片自己在这里报（grid 面）：
+                        // 卡片实际多宽 × dpr 就是这张图要解出来的设备像素。
+                        // 只有主网格这一条路径决定 grid 面，胶片条 / 预览
+                        // 各报自己的面，互不覆盖。
+                        if (c.maxWidth > 0) {
+                          widget.thumbs.noteCardWidth(
+                            c.maxWidth,
+                            MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
+                            surface: ThumbEngine.thumbSurfaceGrid,
+                          );
+                        }
+                        return _visual();
+                      }),
+                    ),
 
                     if (item.kind == MediaKind.video)
                       Center(
@@ -146,12 +174,12 @@ class _MediaCardState extends State<MediaCard> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: const Color(0x99080A0D),
+                            color: Pal.mediaScrimSoft,
                             shape: BoxShape.circle,
-                            border: Border.all(color: const Color(0x26FFFFFF)),
+                            border: Border.all(color: Pal.veilFirm),
                           ),
-                          child: const Icon(Icons.play_arrow_rounded,
-                              size: 22, color: Color(0xE6FFFFFF)),
+                          child: Icon(Icons.play_arrow_rounded,
+                              size: 22, color: Pal.inkHigh),
                         ),
                       ),
 
@@ -165,15 +193,15 @@ class _MediaCardState extends State<MediaCard> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 2),
                           decoration: BoxDecoration(
-                            color: const Color(0xB30A0C0F),
+                            color: Pal.mediaScrim,
                             borderRadius: BorderRadius.circular(Radii.chip),
-                            border: Border.all(color: const Color(0x1AFFFFFF)),
+                            border: Border.all(color: Pal.veilPress),
                           ),
                           child: Text(
                             fmtDur(item.duration!),
-                            style: const TextStyle(
+                            style: TextStyle(
                                 fontSize: 10,
-                                color: Color(0xE6FFFFFF),
+                                color: Pal.inkHigh,
                                 height: 1.2,
                                 fontFeatures: [FontFeature.tabularFigures()]),
                           ),
@@ -196,16 +224,19 @@ class _MediaCardState extends State<MediaCard> {
                         opacity: _hover || nameAlwaysVisible(item) ? 1 : 0,
                         child: IgnorePointer(
                           child: DecoratedBox(
-                            decoration: const BoxDecoration(
+                            decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
                                 stops: [0.45, 1.0],
-                                colors: [Color(0x00000000), Color(0xD9000000)],
+                                colors: [Colors.transparent, Pal.shadowHeavy],
                               ),
                             ),
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
+                              // 卡片内边距：左右 12、底 8。与集合卡的 12/8 同一档，
+                              // 一屏里所有压在画面上的文字都从同一条边线起排。
+                              padding: const EdgeInsets.fromLTRB(
+                                  Insets.md, 0, Insets.md, Insets.sm),
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -236,10 +267,10 @@ class _MediaCardState extends State<MediaCard> {
                                           width: 13,
                                           height: 13,
                                           margin: const EdgeInsets.only(right: 4),
-                                          decoration: const BoxDecoration(
-                                              color: Color(0xCC3A2A16),
+                                          decoration: BoxDecoration(
+                                              color: Pal.mediaScrim,
                                               shape: BoxShape.circle),
-                                          child: const Icon(
+                                          child: Icon(
                                               Icons.report_gmailerrorred,
                                               size: 9,
                                               color: Pal.accent2),
@@ -252,9 +283,9 @@ class _MediaCardState extends State<MediaCard> {
                                               : '${item.kind.label} · ${humanSize(item.size)}',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                               fontSize: 10,
-                                              color: Color(0x99FFFFFF),
+                                              color: Pal.ink,
                                               height: 1.3,
                                               fontFeatures: [
                                                 FontFeature.tabularFigures()
@@ -283,26 +314,26 @@ class _MediaCardState extends State<MediaCard> {
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
                             onTap: () => widget.lib
-                                .select(item, list: widget.items, toggle: true),
+                                .select(item, list: widget.listNow, toggle: true),
                             child: Container(
                               width: 24,
                               height: 24,
                               decoration: BoxDecoration(
                                 color: selected
                                     ? Pal.accent
-                                    : const Color(0x800A0C0F),
+                                    : Pal.mediaScrimSoft,
                                 shape: BoxShape.circle,
                                 border: Border.all(
                                     color: selected
                                         ? Pal.accent
-                                        : const Color(0x33FFFFFF)),
+                                        : Pal.outline),
                               ),
                               child: Icon(
                                 Icons.check_rounded,
                                 size: 13,
                                 color: selected
-                                    ? const Color(0xFF1A1206)
-                                    : const Color(0x66FFFFFF),
+                                    ? Pal.onAccent
+                                    : Pal.inkFaint,
                               ),
                             ),
                           ),
@@ -326,7 +357,7 @@ class _MediaCardState extends State<MediaCard> {
                               width: 26,
                               height: 26,
                               decoration: BoxDecoration(
-                                color: const Color(0x800A0C0F),
+                                color: Pal.mediaScrimSoft,
                                 borderRadius: BorderRadius.circular(Radii.control),
                               ),
                               child: Icon(
@@ -335,7 +366,7 @@ class _MediaCardState extends State<MediaCard> {
                                     : Icons.star_border_rounded,
                                 size: 14,
                                 color:
-                                    fav ? Pal.heart : const Color(0xCCFFFFFF),
+                                    fav ? Pal.favorite : Pal.inkStrong,
                               ),
                             ),
                           ),

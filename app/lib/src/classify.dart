@@ -100,32 +100,82 @@ const List<_KeywordRule> _categoryRules = [
   _KeywordRule('截图记录', ['screenshot', 'screen shot', '截屏', '屏幕快照'], 0.8),
 ];
 
+/// 只算「内容类别」这一段，不造对象、不算其它维度。
+///
+/// 集合构建要按 20 万条逐条跑这条规则，而 `classify()` 顺手算的场景 / 构图 /
+/// 色调 / 项目一个都用不上，它给每条造的那四五个 `Classification`（含理由串）
+/// 全成了 GC 负担——Dart 的 isolate 组共享一个堆，后台猛分配会把 UI 线程一起
+/// 拖进长时间停顿（实测 `STALL 10483ms`）。
+String? categoryValueOf(MediaItem i) =>
+    _firstCategoryRule(_hayOf(i))?.value;
+
+/// 每条的 `文件名 + 目录` 小写串：关键词规则唯一的输入。
+///
+/// 目录只有几万个而条目二十万，目录那份小写串按值缓存一次就够——`toLowerCase`
+/// 实测占这条路径的四成（20 万条光造串 + 转小写就是 400ms）。
+final Map<String, String> _dirLowerCache = <String, String>{};
+
+String _hayOf(MediaItem i) {
+  final dir = _dirLowerCache[i.dir] ??= i.dir.toLowerCase();
+  return '${i.name.toLowerCase()} $dir';
+}
+
+/// 第一条命中的规则（顺序与 [classify] 一致：先命中的类别胜出）。
+///
+/// 不给关键词加正则预筛：irregexp 在这个规模上是**倒退**——60 个词的
+/// alternation 要 11.4s/20 万条，而朴素 `contains` 只要 1.0s（AOT 实测）。
+_KeywordRule? _firstCategoryRule(String hay) {
+  for (final rule in _categoryRules) {
+    for (final k in rule.keywords) {
+      if (hay.contains(k)) return rule;
+    }
+  }
+  return null;
+}
+
+/// 内容类别 + 置信度，零分配。
+///
+/// 首页的「待整理」模块要对全库 19 万条问一句「有没有可靠类别」。走完整
+/// `classify()` 等于每条造四五个 `Classification`、编四次 RegExp——实测一次
+/// 同步块就 9.4 秒（`STALL 9415ms phase=home`）。这里只回答这一个问题。
+({String value, double confidence})? categoryMatchOf(MediaItem i) {
+  final rule = _firstCategoryRule(_hayOf(i));
+  if (rule == null) return null;
+  return (value: rule.value, confidence: rule.confidence);
+}
+
+/// 目录名的「使用场景」判据。原来写在 [classify] 里每调一次编一遍 RegExp，
+/// 20 万条就是 80 万次编译——提到顶层只编四次。
+final RegExp _sceneRefRe =
+    RegExp(r'ref|参考|reference|灵感|moodboard|inspiration');
+final RegExp _sceneProjectRe = RegExp(r'project|项目|作品|work|case');
+final RegExp _sceneLifeRe = RegExp(r'旅行|trip|travel|日常|生活|家庭');
+final RegExp _sceneAssetRe = RegExp(r'创作|素材|asset|design');
+
 /// category + scene + orientation + tone + project, all rule based.
 List<Classification> classify(MediaItem i) {
   final out = <Classification>[];
-  final hay = '${i.name} ${i.dir}'.toLowerCase();
+  final hay = _hayOf(i);
 
-  for (final rule in _categoryRules) {
-    if (rule.keywords.any(hay.contains)) {
-      out.add(Classification(
-        dimension: 'category',
-        value: rule.value,
-        confidence: rule.confidence,
-        reason: '文件名 / 目录命中「${rule.keywords.firstWhere(hay.contains)}」',
-      ));
-      break;
-    }
+  final rule = _firstCategoryRule(hay);
+  if (rule != null) {
+    out.add(Classification(
+      dimension: 'category',
+      value: rule.value,
+      confidence: rule.confidence,
+      reason: '文件名 / 目录命中「${rule.keywords.firstWhere(hay.contains)}」',
+    ));
   }
 
   // directory-based scene
   final dirHay = i.dir.toLowerCase();
-  if (RegExp(r'ref|参考|reference|灵感|moodboard|inspiration').hasMatch(dirHay)) {
+  if (_sceneRefRe.hasMatch(dirHay)) {
     out.add(const Classification(dimension: 'scene', value: '参考素材', confidence: 0.62, reason: '目录名表示参考用途'));
-  } else if (RegExp(r'project|项目|作品|work|case').hasMatch(dirHay)) {
+  } else if (_sceneProjectRe.hasMatch(dirHay)) {
     out.add(const Classification(dimension: 'scene', value: '项目文件', confidence: 0.62, reason: '位于项目目录'));
-  } else if (RegExp(r'旅行|trip|travel|日常|生活|家庭').hasMatch(dirHay)) {
+  } else if (_sceneLifeRe.hasMatch(dirHay)) {
     out.add(const Classification(dimension: 'scene', value: '生活记录', confidence: 0.58, reason: '目录名表示生活场景'));
-  } else if (RegExp(r'创作|素材|asset|design').hasMatch(dirHay)) {
+  } else if (_sceneAssetRe.hasMatch(dirHay)) {
     out.add(const Classification(dimension: 'scene', value: '创作素材', confidence: 0.58, reason: '目录名表示创作素材'));
   }
 
@@ -147,11 +197,15 @@ List<Classification> classify(MediaItem i) {
 }
 
 /// Top level segment of the relative path; the demo library uses 示例/<sub>.
+///
+/// 不用 `split('/')`：这条在 20 万条量级的扫描里被逐条调用，一次 split 就是
+/// 一个 List 加 n 个子串。
 String? projectOf(MediaItem i) {
-  if (i.rel.isEmpty) return null;
-  final parts = i.rel.split('/');
-  if (parts.length < 2) return null;
-  return parts.first;
+  final rel = i.rel;
+  final at = rel.indexOf('/');
+  if (at < 0) return null;
+  if (at == 0) return '';
+  return rel.substring(0, at);
 }
 
 /// ------------------------------------------------------------

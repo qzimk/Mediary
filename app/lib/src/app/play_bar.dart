@@ -13,7 +13,7 @@ import '../ui/common.dart';
 /// 播放归常驻引擎（PlaybackEngine）后台进行，不进预览也能播、切歌、
 /// 看进度；预览与这里绑同一引擎，进度天然同步。视频/动图需要画面，
 /// 点到时才开预览。
-class PlayBar extends StatelessWidget {
+class PlayBar extends StatefulWidget {
   const PlayBar({super.key, required this.lib, required this.onOpen});
 
   final Library lib;
@@ -29,13 +29,24 @@ class PlayBar extends StatelessWidget {
       item.kind == MediaKind.audio ? '音频' : '视频';
 
   @override
+  State<PlayBar> createState() => _PlayBarState();
+}
+
+class _PlayBarState extends State<PlayBar> {
+  final _anim = Listenable.merge([PlayQueue.i, PlaybackEngine.i]);
+  bool _collapsed = false;
+  Library get lib => widget.lib;
+  void Function(MediaItem) get onOpen => widget.onOpen;
+
+  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([PlayQueue.i, PlaybackEngine.i]),
+      animation: _anim,
       builder: (context, _) {
         final q = PlayQueue.i;
         final engine = PlaybackEngine.i;
-        final cur = engine.current ?? q.current;
+        // 单一真相源：当前播放只认引擎，队列只管清单与当前位。
+        final cur = engine.current;
         if (cur == null) {
           return Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -48,10 +59,22 @@ class PlayBar extends StatelessWidget {
             ]),
           );
         }
+        if (_collapsed) {
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(color: Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+            child: Row(children: [
+              _Thumb(item: cur),
+              const SizedBox(width: 8),
+              Expanded(child: Text(PlayBar._titleOf(cur), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Pal.text))),
+              _BarIcon(icon: Icons.keyboard_arrow_up_rounded, tooltip: '展开', onTap: () => setState(() => _collapsed = false)),
+            ]),
+          );
+        }
         return Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
           decoration: BoxDecoration(color: Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+          child: Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
           Row(
             children: [
               _Thumb(item: cur),
@@ -62,7 +85,7 @@ class PlayBar extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      _titleOf(cur),
+                      PlayBar._titleOf(cur),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -74,7 +97,7 @@ class PlayBar extends StatelessWidget {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      '${_kindOf(cur)} · ${cur.name}',
+                      '${PlayBar._kindOf(cur)} · ${cur.name}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -91,24 +114,26 @@ class PlayBar extends StatelessWidget {
               child: Slider(value: engine.pos.clamp(0.0, engine.dur), max: engine.dur, onChanged: engine.seek),
             ),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            _BarIcon(icon: Icons.skip_previous_rounded, tooltip: '上一首', onTap: () { if (!engine.step(-1)) { final it = q.current; if (it != null) onOpen(it); } }),
-            const SizedBox(width: 6),
+            _BarIcon(icon: Icons.skip_previous_rounded, tooltip: '上一首', onTap: () => engine.step(-1)),
+            const SizedBox(width: 2),
             _BarIcon(
               icon: engine.playing && engine.current?.id == cur.id ? Icons.pause_rounded : Icons.play_arrow_rounded,
               tooltip: engine.playing ? '暂停' : '播放',
               primary: true,
               onTap: () {
-                if (cur.kind == MediaKind.audio) {
-                  if (engine.current?.id == cur.id) { engine.toggle(); } else { engine.playItem(cur); }
-                } else { onOpen(cur); }
+                if (engine.current?.id == cur.id) { engine.toggle(); } else { engine.playItem(cur); }
               },
             ),
-            const SizedBox(width: 6),
-            _BarIcon(icon: Icons.skip_next_rounded, tooltip: '下一首', onTap: () { if (!engine.step(1)) { final it = q.current; if (it != null) onOpen(it); } }),
-            const SizedBox(width: 12),
+            const SizedBox(width: 2),
+            _BarIcon(icon: Icons.skip_next_rounded, tooltip: '下一首', onTap: () => engine.step(1)),
+            const SizedBox(width: 2),
+            _BarIcon(icon: Icons.open_in_full_rounded, tooltip: '打开影幕', onTap: () => onOpen(cur)),
+            const SizedBox(width: 2),
             _queueMenu(context, q),
-            const SizedBox(width: 4),
-            _BarIcon(icon: Icons.close, tooltip: '停止并清空队列', onTap: () { engine.stop(); q.clear(); }),
+            const SizedBox(width: 2),
+            _trackMenu(context, q),
+            const SizedBox(width: 2),
+            _BarIcon(icon: Icons.keyboard_arrow_down_rounded, tooltip: '收起', onTap: () => setState(() => _collapsed = true)),
           ]),
           ]),
         );
@@ -116,7 +141,56 @@ class PlayBar extends StatelessWidget {
     );
   }
 
+
   Widget _queueMenu(BuildContext context, PlayQueue q) {
+    PlayQueueStore.i.load();
+    final queues = PlayQueueStore.i.queues;
+    return MenuAnchor(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        elevation: const WidgetStatePropertyAll(24),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
+      ),
+      menuChildren: [
+        if (queues.isEmpty)
+          Padding(padding: const EdgeInsets.fromLTRB(12, 6, 12, 6), child: Text('还没有保存的队列', style: Tx.faint)),
+        for (final queue in queues)
+          MenuItemButton(
+            style: menuItemStyle(),
+            onPressed: () {
+              final byId = {for (final e in lib.items) e.id: e};
+              final items = [for (final id in queue.itemIds) if (byId[id] != null) byId[id]!];
+              if (items.isEmpty) { lib.toast('队列「${queue.name}」里的文件在当前索引中找不到'); return; }
+              q.seed(items, items.first);
+              PlaybackEngine.i.playItem(items.first);
+            },
+            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
+            child: Text('${queue.name} · ${queue.itemIds.length} 项', style: Tx.body2),
+          ),
+        Divider(height: 9),
+        MenuItemButton(style: menuItemStyle(), onPressed: () => _createQueueDialog(context, q), leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3), child: Text('新建队列（用当前队列）', style: Tx.body2)),
+        MenuItemButton(style: menuItemStyle(), onPressed: () => _manageQueuesDialog(context), leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3), child: Text('管理队列', style: Tx.body2)),
+        MenuItemButton(style: menuItemStyle(), onPressed: q.clear, leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3), child: Text('清空队列', style: Tx.body2)),
+      ],
+      builder: (context, controller, child) => HoverBuilder(
+        builder: (context, hover) => Tooltip(
+          message: '队列',
+          child: GestureDetector(
+            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            child: Container(
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              decoration: BoxDecoration(color: hover ? Pal.veilStrong : Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+              child: Icon(Icons.queue_music, size: 14, color: Pal.text2),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _trackMenu(BuildContext context, PlayQueue q) {
     // 队列可能有几百条：菜单只铺前 30 条，剩下的用一句「还有 N 项」交代，
     // 不把浮层拉成一列几百行。
     const cap = 30;
@@ -135,8 +209,7 @@ class PlayBar extends StatelessWidget {
             style: menuItemStyle(),
             onPressed: () {
               q.jumpTo(i);
-              final item = q.items[i];
-              if (item.kind == MediaKind.audio) { PlaybackEngine.i.playItem(item); } else { onOpen(item); }
+              PlaybackEngine.i.playItem(q.items[i]);
             },
             child: SizedBox(
               width: 320,
@@ -150,7 +223,7 @@ class PlayBar extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      _titleOf(q.items[i]),
+                      PlayBar._titleOf(q.items[i]),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Tx.body2.copyWith(
@@ -158,7 +231,8 @@ class PlayBar extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(_kindOf(q.items[i]), style: Tx.faint),
+                  Text(PlayBar._kindOf(q.items[i]), style: Tx.faint),
+                  IconButton(icon: Icon(Icons.open_in_full_rounded, size: 13, color: Pal.text3), tooltip: '打开影幕', onPressed: () => onOpen(q.items[i])),
                 ],
               ),
             ),
@@ -168,19 +242,7 @@ class PlayBar extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Text('还有 ${q.length - shown} 项', style: Tx.faint),
           ),
-        const Divider(height: 9),
-        MenuItemButton(
-          style: menuItemStyle(),
-          onPressed: () => _createQueueDialog(context, q),
-          leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3),
-          child: Text('新建队列（用当前队列）', style: Tx.body2),
-        ),
-        MenuItemButton(
-          style: menuItemStyle(),
-          onPressed: () => _manageQueuesDialog(context),
-          leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-          child: Text('管理队列', style: Tx.body2),
-        ),
+        Divider(height: 9),
         MenuItemButton(
           style: menuItemStyle(),
           onPressed: q.clear,
@@ -190,12 +252,12 @@ class PlayBar extends StatelessWidget {
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
-          message: '播放队列',
+          message: '曲目',
           child: GestureDetector(
             onTap: () => controller.isOpen ? controller.close() : controller.open(),
             child: Container(
               height: 28,
-              padding: const EdgeInsets.symmetric(horizontal: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 5),
               decoration: BoxDecoration(
                 color: hover ? Pal.veilStrong : Pal.veil,
                 borderRadius: BorderRadius.circular(Radii.control),
@@ -203,8 +265,8 @@ class PlayBar extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.queue_music, size: 14, color: Pal.text2),
-                  const SizedBox(width: 6),
+                  Icon(Icons.music_note, size: 14, color: Pal.text2),
+                  const SizedBox(width: 2),
                   Text('${q.length}',
                       style: TextStyle(
                           fontSize: 11, height: 15 / 11, color: Pal.text2)),
@@ -285,7 +347,7 @@ Future<void> _manageQueuesDialog(BuildContext context) async {
                 if (items.isEmpty) { lib.toast('队列「${queue.name}」里的文件在当前索引中找不到'); return; }
                 PlayQueue.i.seed(items, items.first);
                 Navigator.pop(context);
-                if (items.first.kind == MediaKind.audio) { PlaybackEngine.i.playItem(items.first); } else { bar.onOpen(items.first); }
+                PlaybackEngine.i.playItem(items.first);
               }, child: const Text('播放')),
               IconButton(icon: Icon(Icons.delete_outline, size: 15, color: Pal.text3), tooltip: '删除队列', onPressed: () => PlayQueueStore.i.delete(queue.id)),
             ]),
@@ -372,8 +434,8 @@ class _BarIcon extends StatelessWidget {
           child: GestureDetector(
             onTap: onTap,
             child: Container(
-              width: 30,
-              height: 30,
+              width: 26,
+              height: 26,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: primary

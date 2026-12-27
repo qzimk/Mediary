@@ -38,8 +38,9 @@ extension on _TableViewState {
                   ],
                 ),
               ),
-              // 竖向滚动条在这条窄槽里，属于表格外框的一部分：外框向右多走了
-              // 这 12px，滑块不再压在最后一列的格子上，指针也不会被它截走。
+              // 滑轨：外框右侧 24px 槽，位置线内缩 6px 居中（线宽 12px），
+              // 指针命中仍是整槽。不画高亮底轨——外面已有分界线，再加一条
+              // 底色只会显脏（2026-12-27 业主定）。
               Container(
                 width: _kBarW,
                 decoration: BoxDecoration(
@@ -47,7 +48,26 @@ extension on _TableViewState {
                 ),
                 child: widget.controller == null
                     ? const SizedBox.shrink()
-                    : SlimScrollbar(controller: widget.controller!),
+                    : Stack(children: [
+                        Positioned.fill(
+                          left: 6,
+                          right: 6,
+                          child: IgnorePointer(
+                            child: ScrollLineIndicator(
+                              controller: widget.controller!,
+                              hot: _sbHot,
+                              drag: _sbDrag,
+                            ),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: SlimScrollbar(
+                            controller: widget.controller!,
+                            hot: _sbHot,
+                            drag: _sbDrag,
+                          ),
+                        ),
+                      ]),
               ),
             ],
           ),
@@ -288,8 +308,12 @@ extension on _TableViewState {
   _SelPainter _selPainter(double vOff, double hx) {
     final s = _sel;
     if (s == null) return const _SelPainter();
-    final x0 = _xOf(s.c0, hx);
+    // 选择框不覆盖文件名及其左边的锁定列（行号+文件名，冻结列）：
+    // 左缘钳到冻结列之后；选区全在冻结列内时不画框，活动格自有亮边。
+    if (s.c1 < 2) return const _SelPainter();
+    final x0 = math.max(_xOf(s.c0, hx), _kFrozenW);
     final x1 = _xOf(s.c1, hx) + _kCols[s.c1].width;
+    if (x1 <= x0) return const _SelPainter();
     final y0 = s.r0 * _kRowH - vOff;
     final y1 = (s.r1 + 1) * _kRowH - vOff;
     // 1px 内缩：2px 的边压在格子内缘，不压到隔壁那一列的第一个字。
@@ -313,9 +337,10 @@ extension on _TableViewState {
     final activeCol = (s != null && s.ar == index) ? s.ac : -1;
 
     // 横滚出去的列只留占位宽度：二十多列 × 每屏十几行全建，单帧 build 会到
-    // 150ms 以上（压测 S5 抓到的尖峰）。
+    // 150ms 以上（压测 S5 抓到的尖峰）。右侧预渲染多留几列（600px）：
+    // 横滚时最右边格子提前建好，不滚到才冒出来（2026-12-27 业主定）。
     final visL = hx - 120;
-    final visR = hx + viewport + 120;
+    final visR = hx + viewport + 600;
 
     return SizedBox(
       height: _kRowH,
@@ -451,9 +476,12 @@ extension on _TableViewState {
     final hover = hoverRow && _hoverCol == colIdx;
     final editing = _isEditing(item, colIdx);
 
-    var bg = col.tint ? _cReadonly : Colors.transparent;
+    // 不能改 vs 只是为空，按这一行这一格的可写性分，不按列一刀切：
+    // 只读格沉底（背景板），可编辑格透明底，空格另给可填占位（见下）。
+    final editable = _editSpec(item, col) != null;
+    var bg = editable ? Colors.transparent : _cReadonly;
     if (inSel) bg = active ? Pal.veilStrong : Pal.veilSoft;
-    if (hover && !inSel && !editing) bg = Pal.veilFaint;
+    if (hover && editable && !inSel && !editing) bg = Pal.veilFaint;
 
     if (editing) {
       final e = _edit!;
@@ -468,9 +496,14 @@ extension on _TableViewState {
         alignment: Alignment.centerLeft,
         child: Focus(
           onKeyEvent: (node, event) {
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.escape) {
+            if (event is! KeyDownEvent) return KeyEventResult.ignored;
+            if (event.logicalKey == LogicalKeyboardKey.escape) {
               _cancelEdit();
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.tab) {
+              final back = HardwareKeyboard.instance.isShiftPressed;
+              unawaited(_commitAndMove(0, back ? -1 : 1));
               return KeyEventResult.handled;
             }
             return KeyEventResult.ignored;
@@ -487,10 +520,11 @@ extension on _TableViewState {
               isDense: true,
               border: InputBorder.none,
               contentPadding: EdgeInsets.zero,
-              hintText: e.saving ? '写入中…' : null,
+              hintText: e.saving ? '写入中…' : '填写${e.spec.label}',
               hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
             ),
-            onSubmitted: (_) => _commitEdit(),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
             onTapOutside: (_) => _commitEdit(),
           ),
         ),
@@ -498,6 +532,8 @@ extension on _TableViewState {
     }
 
     final text = _valueOf(item, col);
+    // 空格一律一条横杠，不在格子里面加格子；可填/只读靠颜色区分。
+    final fillable = editable && text == '—';
     return Container(
       width: col.width,
       height: _kRowH,
@@ -505,21 +541,30 @@ extension on _TableViewState {
       alignment: col.right ? Alignment.centerRight : Alignment.centerLeft,
       decoration: BoxDecoration(
         color: bg,
-        // 活动格单独一圈 1px 亮边：选区是「一块」，活动格是「这一格」，
-        // 键盘删除只作用在它上面。
         border: active ? Border.all(color: Pal.accentLine) : null,
       ),
-      child: Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        textAlign: col.right ? TextAlign.right : TextAlign.left,
-        style: TextStyle(
-          fontSize: 12,
-          height: 18 / 12,
-          color: _toneOf(text, col),
-        ),
-      ),
+      child: fillable
+          ? Text(
+              '—',
+              maxLines: 1,
+              textAlign: col.right ? TextAlign.right : TextAlign.left,
+              style: TextStyle(
+                fontSize: 12,
+                height: 18 / 12,
+                color: (hover || active) ? Pal.accent : Pal.text2,
+              ),
+            )
+          : Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: col.right ? TextAlign.right : TextAlign.left,
+              style: TextStyle(
+                fontSize: 12,
+                height: 18 / 12,
+                color: editable ? _toneOf(text, col) : Pal.text3,
+              ),
+            ),
     );
   }
 

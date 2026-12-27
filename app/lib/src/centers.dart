@@ -13,7 +13,7 @@ import 'kinds.dart';
 enum MediaCenter {
   visual('视觉', '看缩略图'),
   audio('听觉', '试听片段'),
-  other('其它可预览', '看名与描述');
+  other('其它可打开', '看名与描述');
 
   const MediaCenter(this.label, this.hint);
   final String label;
@@ -152,7 +152,8 @@ enum MediaGroup {
   model('model', '三维模型', MediaCenter.visual),
   // 听觉中心
   audio('audio', '音频', MediaCenter.audio),
-  // 其它可预览
+  videoAudio('videoAudio', '视频', MediaCenter.audio),
+  // 其它可打开
   code('code', '代码', MediaCenter.other),
   prose('prose', '文稿', MediaCenter.other),
   data('data', '数据与表格', MediaCenter.other),

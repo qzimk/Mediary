@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../centers.dart';
 import '../design/tokens.dart';
-import '../design/shimmer.dart';
+import '../design/placeholder.dart';
 import '../imps/audition_player.dart';
 import '../models.dart';
 import '../plat/dom.dart';
@@ -89,13 +89,13 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
     }
     final vt = _viewType;
     if (vt == null) {
-      return const ColoredBox(
-        color: Color(0xFF11151B),
+      return ColoredBox(
+        color: Pal.bg1,
         child: Center(
           child: SizedBox(
             width: 14,
             height: 14,
-            child: CircularProgressIndicator(strokeWidth: 1.3, color: Color(0x33FFFFFF)),
+            child: CircularProgressIndicator(strokeWidth: 1.3, color: Pal.outline),
           ),
         ),
       );
@@ -127,12 +127,12 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                   decoration: BoxDecoration(
-                    color: const Color(0xCC101318),
+                    color: Pal.mediaWellSoft,
                     borderRadius: BorderRadius.circular(Radii.chip),
                   ),
-                  child: const Text(
+                  child: Text(
                     '网页 渲染结果',
-                    style: TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2),
+                    style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
                   ),
                 ),
               ),
@@ -167,13 +167,13 @@ class _AuditionButton extends StatelessWidget {
               width: size,
               height: size,
               decoration: BoxDecoration(
-                color: playing ? Pal.accent : const Color(0xB30A0C0F),
+                color: playing ? Pal.accent : Pal.mediaScrim,
                 shape: BoxShape.circle,
               ),
               child: Icon(
                 playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
                 size: dense ? 16 : 20,
-                color: playing ? const Color(0xFF1A1206) : const Color(0xE6FFFFFF),
+                color: playing ? Pal.onAccent : Pal.inkHigh,
               ),
             ),
           ),
@@ -199,15 +199,10 @@ class DescriptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hue = hueOf(item.name + item.ext);
     return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color.lerp(Pal.bg2, tintFor(hue, saturation: 0.2), 0.5)!, Pal.bg1],
-        ),
-      ),
+      // 中性面。原来这里按文件名哈希取色相做对角渐变：颜色和「这份文档是什么」
+      // 没有任何关系，一屏文档卡就是一块随机调色板。
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -265,12 +260,12 @@ class DescriptionCard extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0x66101318),
+                color: Pal.mediaWellFaint,
                 borderRadius: BorderRadius.circular(Radii.chip),
               ),
               child: Text(
                 item.ext.toUpperCase(),
-                style: const TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2),
+                style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
               ),
             ),
           ),
@@ -381,7 +376,7 @@ class _ContentThumbState extends State<ContentThumb> {
           Positioned(
             left: 8,
             top: 8,
-            child: _pill('PDF 首页', const Color(0xCC101318)),
+            child: _pill('PDF 首页', Pal.mediaWellSoft),
           ),
         ],
       );
@@ -392,15 +387,8 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     if (!item.isTextLike) return KindArtwork(item: item, dense: widget.dense);
 
-    final hue = hueOf(item.name + item.ext);
     return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color.lerp(Pal.bg2, tintFor(hue, saturation: 0.26), 0.55)!, Pal.bg1],
-        ),
-      ),
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -427,7 +415,7 @@ class _ContentThumbState extends State<ContentThumb> {
             bottom: 8,
             child: _pill(
               item.lineCount != null ? '${item.lineCount} 行' : (item.kind == MediaKind.html ? '可运行' : '文本'),
-              const Color(0x66101318),
+              Pal.mediaWellFaint,
             ),
           ),
         ],
@@ -437,11 +425,11 @@ class _ContentThumbState extends State<ContentThumb> {
 
   Widget _body(MediaItem item) {
     if (!_ready && item.textPeek == null) {
-      return const Shimmer();
+      return MediaPlaceholder(item: item);
     }
     final peek = item.textPeek;
     if (peek == null || peek.trim().isEmpty) {
-      return Center(child: Icon(item.kind.icon, size: 26, color: const Color(0x4DFFFFFF)));
+      return Center(child: Icon(item.kind.icon, size: 26, color: Pal.text4));
     }
     switch (item.kind) {
       case MediaKind.csv:
@@ -469,10 +457,10 @@ class _ContentThumbState extends State<ContentThumb> {
                 fontSize: widget.dense ? 7.5 : 8.5,
                 height: 1.55,
                 color: line.startsWith('#')
-                    ? Pal.accent2
+                    ? Pal.text
                     : line.startsWith('<')
-                        ? const Color(0xFF9CC7FF)
-                        : const Color(0xB8FFFFFF),
+                        ? Pal.text2
+                        : Pal.text3,
                 fontFamily: 'Consolas',
                 fontFamilyFallback: const ['NotoSansSC', 'monospace'],
               ),
@@ -492,7 +480,7 @@ class _ContentThumbState extends State<ContentThumb> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 2),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: Color(r == 0 ? 0x33E8B473 : 0x12FFFFFF))),
+              border: Border(bottom: BorderSide(color: r == 0 ? Pal.lineStrong : Pal.line)),
             ),
             child: Row(
               children: [
@@ -506,7 +494,7 @@ class _ContentThumbState extends State<ContentThumb> {
                         overflow: TextOverflow.ellipsis,
                         style: Tx.mono.copyWith(
                           fontSize: 7.5,
-                          color: r == 0 ? Pal.accent2 : const Color(0xB8FFFFFF),
+                          color: r == 0 ? Pal.text : Pal.text3,
                         ),
                       ),
                     ),
@@ -538,7 +526,7 @@ class _ContentThumbState extends State<ContentThumb> {
           overflow: TextOverflow.ellipsis,
           style: Tx.mono.copyWith(
             fontSize: 7.5,
-            color: isKey ? const Color(0xFF8FD3FF) : const Color(0xA6FFFFFF),
+            color: isKey ? Pal.text2 : Pal.text3,
             height: 1.5,
           ),
         ),
@@ -550,7 +538,7 @@ class _ContentThumbState extends State<ContentThumb> {
   Widget _pill(String text, Color bg) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.chip)),
-        child: Text(text, style: const TextStyle(fontSize: 8, color: Color(0xCCFFFFFF), height: 1.2)),
+        child: Text(text, style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2)),
       );
 
   /// Resample the decoded envelope down to the number of bars we draw.
@@ -598,22 +586,36 @@ class _ContentThumbState extends State<ContentThumb> {
     );
   }
 
+  /// 音频卡的文字层级：主位「标题」、次位「带后缀的文件名」、三级「作者」。
+  ///
+  /// 为什么主位不是文件名：一首歌的辨识点是它的 title 标签（「夜曲」），不是
+  /// 磁盘上的「01 - 夜曲.flac」。但文件名也不能丢——重名、翻录、标签缺失的
+  /// 时候，只有带后缀的文件名能对上磁盘。所以两级都写，主次分明。
+  ///
+  /// 以前这里会把后缀切掉再当标题用：既不是标签、也不是文件名，两头都不像。
   String _audioTitle(MediaItem item) {
-    final t = item.audio?.title;
-    if (t != null && t.trim().isNotEmpty) return t.trim();
-    final n = item.name;
-    final dot = n.lastIndexOf('.');
-    return dot > 0 ? n.substring(0, dot) : n;
+    final t = item.audio?.title?.trim();
+    if (t != null && t.isNotEmpty) return t;
+    return item.name;
   }
 
-  String? _audioSub(MediaItem item) {
+  /// 次位：只有主位真的换成了标签名时才出现，否则就是同一句话写两遍。
+  String? _audioFile(MediaItem item) {
+    final t = item.audio?.title?.trim();
+    if (t == null || t.isEmpty) return null;
+    return item.name;
+  }
+
+  /// 三级：作者元数据优先，没有就退到专辑；两者都没有时返回 null，
+  /// 由调用方决定要不要用「试听窗口 / 格式」这类其他可用信息补位。
+  String? _audioBy(MediaItem item) {
     final a = item.audio;
     if (a == null) return null;
-    final parts = <String>[
-      if (a.artist != null && a.artist!.trim().isNotEmpty) a.artist!.trim(),
-      if (a.album != null && a.album!.trim().isNotEmpty) a.album!.trim(),
-    ];
-    return parts.isEmpty ? null : parts.join(' · ');
+    final artist = a.artist?.trim();
+    if (artist != null && artist.isNotEmpty) return artist;
+    final album = a.album?.trim();
+    if (album != null && album.isNotEmpty) return album;
+    return null;
   }
 
   /// 包络条：真实波形优先（浏览器解出来的 / 索引里 WAV 算好的），
@@ -675,14 +677,13 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 方图优先用专辑封面；取不到就画一张按文件名色相生成的唱片——那不是占位图，
   /// 是一张稳定的「这张唱片长这样」，同一首歌每次都是同一个颜色。
   Widget _audioWide(MediaItem item, double w, double h) {
-    final hue = hueOf(item.name);
     // 行式瀑布流给的是 124 的定高，首页「今日」那种大模块给的是两三百的槽。
     // 同一套版式在两种槽里得换尺子：否则大卡里是一块 80 的小方图漂在中间，
     // 上下两百像素全是空。
     final big = h > 160;
     final side = (h - 22).clamp(28.0, big ? 148.0 : 80.0).toDouble();
-    final pad = big ? 14.0 : 10.0;
-    final gap = big ? 14.0 : 10.0;
+    final pad = big ? Insets.lg : Insets.md;
+    final gap = big ? Insets.lg : Insets.md;
     final titleSize = big ? 15.0 : 12.0;
     final subSize = big ? 11.0 : 9.5;
     final waveH = big ? 26.0 : 16.0;
@@ -693,14 +694,13 @@ class _ContentThumbState extends State<ContentThumb> {
     // 后者变成了麻将牌。宽度在这里本来就是时长刻度，纹理也得是同一把尺子。
     final avail = (w - pad * 2 - side - gap - edge).clamp(60.0, 1200.0);
     final bars = (avail / 4.2).round().clamp(24, 180);
+    final file = _audioFile(item);
+    final by = _audioBy(item);
     return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [tintFor(hue, saturation: 0.26, lightness: 0.17), Pal.bg1],
-        ),
-      ),
+      // 中性面色。以前是按文件名哈希出来的色相渐变——颜色不携带任何信息，
+      // 一屏二十首歌就是二十种渐变，这是「随机配色」最直白的来源。
+      // 卡与卡的区别由封面、标题、时长、波形承担，不由底色承担。
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         children: [
           Positioned.fill(
@@ -708,7 +708,7 @@ class _ContentThumbState extends State<ContentThumb> {
               padding: EdgeInsets.fromLTRB(pad, pad, pad, pad - 1),
               child: Row(
                 children: [
-                  _audioArt(item, side, hue),
+                  _audioArt(item, side),
                   SizedBox(width: gap),
                   Expanded(
                     child: Column(
@@ -717,22 +717,35 @@ class _ContentThumbState extends State<ContentThumb> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        // 主位：标签里的标题（没有标签就是完整文件名）。
                         Text(
                           _audioTitle(item),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: titleSize, height: 1.2, fontWeight: FontWeight.w600, color: Pal.text),
                         ),
-                        if (_audioSub(item) != null) ...[
+                        // 次位：带后缀的文件名。只在主位换成了标签名时出现。
+                        if (file != null) ...[
                           const SizedBox(height: 2),
                           Text(
-                            _audioSub(item)!,
+                            file,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: subSize, color: Pal.text3),
                           ),
                         ],
-                        SizedBox(height: big ? 12 : 8),
+                        // 三级：作者 / 专辑。两者都缺就留空——宁可不写，
+                        // 也不要拿「音频 · 1.2 MB」这类类型信息凑数。
+                        if (by != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            by,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: subSize, color: Pal.text4),
+                          ),
+                        ],
+                        SizedBox(height: big ? Insets.md : Insets.sm),
                         SizedBox(
                           height: waveH,
                           child: _wave(item, count: bars, dim: true),
@@ -772,7 +785,7 @@ class _ContentThumbState extends State<ContentThumb> {
 
   /// 左侧那块方图：有封面用封面，没有画唱片；正中盖一个播放键，
   /// 因为宽卡里没有别的地方适合放它，而「点一下听听」是这类卡的主操作。
-  Widget _audioArt(MediaItem item, double side, double hue) {
+  Widget _audioArt(MediaItem item, double side) {
     return SizedBox(
       width: side,
       height: side,
@@ -783,9 +796,16 @@ class _ContentThumbState extends State<ContentThumb> {
             child: item.hasCover
                 ? ClipRRect(
                     borderRadius: BorderRadius.circular(Radii.dot * 2),
-                    child: Image.memory(item.coverBytes!, fit: BoxFit.cover, gaplessPlayback: true),
+                    // 解码按方块边长来：封面大多是几千像素的原图，按全尺寸解
+                    // 一张就是十几 MB 纹理，几十张同帧铺开直接吃满 raster。
+                    child: Image.memory(
+                      item.coverBytes!,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      cacheWidth: (side * 2).round().clamp(64, 640),
+                    ),
                   )
-                : _disc(hue, side),
+                : _disc(side),
           ),
           _AuditionButton(item: item, dense: side < 96),
         ],
@@ -793,21 +813,21 @@ class _ContentThumbState extends State<ContentThumb> {
     );
   }
 
-  Widget _disc(double hue, double d) {
+  /// 没有封面时的唱片：两档中性面（外盘 + 中心孔）。
+  ///
+  /// 原来按文件名取色相画一张 SweepGradient 唱片。唱片是「没有封面」的替代
+  /// 物，它的职责是让这块方形不空着，不是让每首歌长出不同的颜色。
+  Widget _disc(double d) {
     return DecoratedBox(
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: SweepGradient(colors: [
-          tintFor(hue, saturation: 0.45, lightness: 0.30),
-          tintFor(hue, saturation: 0.45, lightness: 0.14),
-          tintFor(hue, saturation: 0.45, lightness: 0.30),
-        ]),
+        color: Pal.bg3,
       ),
       child: Center(
         child: Container(
           width: d * 0.22,
           height: d * 0.22,
-          decoration: const BoxDecoration(color: Pal.bg1, shape: BoxShape.circle),
+          decoration: BoxDecoration(color: Pal.bg1, shape: BoxShape.circle),
         ),
       ),
     );
@@ -818,38 +838,72 @@ class _ContentThumbState extends State<ContentThumb> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Image.memory(item.coverBytes!, fit: BoxFit.cover, gaplessPlayback: true),
+        Image.memory(
+          item.coverBytes!,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          cacheWidth: big ? 640 : 384,
+        ),
         // 底部渐变：黑到透明，只为让白字在任何封面上都读得出来，不额外开图层。
         Positioned(
           left: 0,
           right: 0,
           bottom: 0,
           height: big ? 88 : (compact ? 26 : 44),
-          child: const DecoratedBox(
+          child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.bottomCenter,
                 end: Alignment.topCenter,
-                colors: [Color(0xB3000000), Color(0x00000000)],
+                colors: [Pal.mediaScrim, Colors.transparent],
               ),
             ),
           ),
         ),
         if (!compact)
           Positioned(
-            left: big ? 14 : 9,
-            bottom: big ? 12 : 7,
+            left: big ? Insets.lg : Insets.sm,
+            bottom: big ? Insets.md : 7,
             right: big ? 62 : 44,
-            child: Text(
-              _audioTitle(item),
-              maxLines: big ? 2 : 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: big ? 15 : 11,
-                height: 1.2,
-                fontWeight: FontWeight.w600,
-                color: const Color(0xF2FFFFFF),
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _audioTitle(item),
+                  maxLines: big ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: big ? 15 : 11,
+                    height: 1.2,
+                    fontWeight: FontWeight.w600,
+                    color: Pal.inkMax,
+                  ),
+                ),
+                // 方图给不出三行：主位 + 次位两级，再往下就压住封面本身了。
+                if (_audioFile(item) != null)
+                  Text(
+                    _audioFile(item)!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: big ? 10 : 8.5,
+                      height: 1.3,
+                      color: Pal.ink,
+                    ),
+                  ),
+                if (big && _audioBy(item) != null)
+                  Text(
+                    _audioBy(item)!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.3,
+                      color: Pal.inkSoft,
+                    ),
+                  ),
+              ],
             ),
           ),
         // 26 高的行内小图上放不下读数：数字会和封面糊成一团，时长交给列表的「类型」列。
@@ -862,7 +916,7 @@ class _ContentThumbState extends State<ContentThumb> {
               style: TextStyle(
                 fontSize: big ? 12 : 10,
                 height: 1.2,
-                color: const Color(0xD9FFFFFF),
+                color: Pal.inkHigh,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
@@ -878,7 +932,6 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 否则同一屏里一半卡有字、一半卡没字。`showTitle` 给矮槽（列表行、
   /// 文件夹行）关掉——那里只有二十几像素，字进去就是噪音。
   Widget _audioWave(MediaItem item, {bool showTitle = true}) {
-    final hue = hueOf(item.name);
     final duration = item.duration ?? 0;
     final aStart = item.auditionStart;
     final aEnd = item.auditionEnd;
@@ -895,22 +948,24 @@ class _ContentThumbState extends State<ContentThumb> {
             : aStart < 1.0
                 ? '试听 开头'
                 : '试听 ${fmtDur(aStart)} 起');
+    // 第三级：作者元数据优先；没有作者就把「试听窗口」这类其他可用信息接上去。
+    // 两者都有时写成一行（作者 · 试听 开头），不为第四行再加高度。
+    final by = _audioBy(item);
+    final third = <String>[
+      if (by != null) by,
+      if (auditionText != null) auditionText,
+    ].join(' · ');
 
     return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [tintFor(hue, saturation: 0.28, lightness: 0.18), Pal.bg1],
-        ),
-      ),
+      // 与宽卡同一档中性面：无封面不等于换个颜色，只是没有画面可放。
+      decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
         fit: StackFit.expand,
         children: [
           Positioned.fill(
             child: Padding(
               // 底部让出标题带：波形压在字上比压在留白上难看得多。
-              padding: EdgeInsets.fromLTRB(12, widget.dense ? 20 : 26, 12, showTitle ? 48 : 24),
+              padding: EdgeInsets.fromLTRB(Insets.md, widget.dense ? 20 : 26, Insets.md, showTitle ? 56 : 24),
               child: _wave(item, count: widget.dense ? 20 : 34),
             ),
           ),
@@ -923,10 +978,10 @@ class _ContentThumbState extends State<ContentThumb> {
               bottom: 8,
               child: Text(
                 fmtDur(item.duration!),
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10,
                   height: 1.2,
-                  color: Color(0xD9FFFFFF),
+                  color: Pal.inkHigh,
                   fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
@@ -938,12 +993,12 @@ class _ContentThumbState extends State<ContentThumb> {
               bottom: 0,
               child: IgnorePointer(
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(10, 30, 46, 9),
-                  decoration: const BoxDecoration(
+                  padding: const EdgeInsets.fromLTRB(Insets.sm + 2, 30, 46, 9),
+                  decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0xBB000000)],
+                      colors: [Colors.transparent, Pal.shadowHeavy],
                     ),
                   ),
                   child: Column(
@@ -954,27 +1009,27 @@ class _ContentThumbState extends State<ContentThumb> {
                         _audioTitle(item),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Color(0xF2FFFFFF)),
+                        style: TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Pal.inkMax),
                       ),
-                      if (_audioSub(item) != null)
+                      if (_audioFile(item) != null)
                         Text(
-                          _audioSub(item)!,
+                          _audioFile(item)!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 8.5, height: 1.35, color: Color(0x99FFFFFF)),
+                          style: TextStyle(fontSize: 9, height: 1.35, color: Pal.ink),
                         ),
-                      if (auditionText != null)
+                      if (third.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
-                            auditionText,
+                            third,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 8.5,
                               height: 1.3,
-                              letterSpacing: 0.3,
-                              color: Pal.accent.withValues(alpha: 0.9),
+                              letterSpacing: 0.2,
+                              color: Pal.ink,
                             ),
                           ),
                         ),

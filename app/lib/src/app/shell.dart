@@ -127,6 +127,7 @@ class _ShellState extends State<Shell> {
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
   /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
+  double _sidebarWidth = 272;
 
   /// 预览的开关与翻页只改这个 notifier。
   ///
@@ -532,10 +533,10 @@ class _ShellState extends State<Shell> {
     _focus = TaskScheduler.instance.beginFocus('preview');
     _previewPartial = widget.lib.previewPartial;
     _preview.value = session;
-    // 队列是应用级的：打开任何音频 / 视频，都把当前视图里能播的那一串交给
-    // 它，并停在当前这条。关掉灯箱、换页，底部那条播放条还在。
+    // 队列是应用级的：打开音频 / 视频只把这一条纳进队列（不把同视图
+    // 全部塞进来）；已在队列里则只跟随当前位，保留用户已建的队列。
     if (item.kind == MediaKind.audio || item.kind == MediaKind.video) {
-      PlayQueue.i.seed(session.list, item);
+      PlayQueue.i.seedOne(item);
     }
     _rootFocus.requestFocus();
   }
@@ -608,6 +609,8 @@ class _ShellState extends State<Shell> {
 
     if (_previewOpen) {
       if (key == LogicalKeyboardKey.escape) {
+        // 应用内全屏中 Esc 先退出全屏，不关影幕。
+        if (PreviewOverlay.onEscapeKey?.call() ?? false) return true;
         _closePreview();
         return true;
       }
@@ -700,18 +703,23 @@ class _ShellState extends State<Shell> {
   /// 标「未接入」，不会假装连上。
   Future<void> _addStorageSourceDialog() async {
     final lib = widget.lib;
-    await lib.refreshDriveStates();
-    final letters = <String>{
+    // 先出弹窗后填数据：refreshDriveStates 要等服务探盘，await 在弹窗前
+    // 就是点完半天没反应。后台刷新，AnimatedBuilder 收到通知自动补行。
+    unawaited(lib.refreshDriveStates());
+    List<String> lettersOf() => <String>{
       ...lib.driveOnline.keys,
       ...lib.driveIndexedLetters,
       ...lib.driveKinds.keys,
       ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
     }.where((e) => e.isNotEmpty).toList()
       ..sort();
-    if (!mounted) return;
     final picked = await showDialog<StorageSource>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => AnimatedBuilder(
+        animation: lib,
+        builder: (context, _) {
+          final letters = lettersOf();
+          return AlertDialog(
         backgroundColor: Pal.bg2,
         title: Row(
           mainAxisSize: MainAxisSize.min,
@@ -770,6 +778,8 @@ class _ShellState extends State<Shell> {
           TextButton(
               onPressed: () => Navigator.pop(context), child: const Text('取消')),
         ],
+          );
+        },
       ),
     );
     if (picked == null || !mounted) return;
@@ -916,7 +926,7 @@ class _ShellState extends State<Shell> {
                               AnimatedContainer(
                                 duration: Motion.layout,
                                 curve: Motion.standard,
-                                width: _sidebarCollapsed ? 56 : 236,
+                                width: _sidebarCollapsed ? 56 : _sidebarWidth,
                                 child: Sidebar(
                                   lib: lib,
                                   collapsed: _sidebarCollapsed,
@@ -932,6 +942,17 @@ class _ShellState extends State<Shell> {
                                   onOpenItem: _openPreview,
                                 ),
                               ),
+                              if (!_sidebarCollapsed)
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.resizeColumn,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragUpdate: (d) => setState(() {
+                                      _sidebarWidth = (_sidebarWidth + d.delta.dx).clamp(260.0, 420.0);
+                                    }),
+                                    child: const SizedBox(width: 6, height: double.infinity),
+                                  ),
+                                ),
                               Expanded(
                                 child: Column(
                                   children: [

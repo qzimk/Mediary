@@ -45,10 +45,11 @@ class TaskScheduler {
   final Map<TaskTier, int> limits = <TaskTier, int>{
     TaskTier.focus: 1,
     TaskTier.interactive: 3,
-    // 预取 1 + 在屏 1：门禁 RSS 420MB 的硬线下，同时最多两张原图在解。
-    // 在屏档回到旧版并发；「快」主要靠预取提前备好成品 + 缓存命中走快车道。
-    TaskTier.prefetch: 1,
-    TaskTier.visible: 1,
+    // 预取 2 + 在屏 3（2026-12-27 视口出图慢）：冷解码在 isolate/引擎侧，
+    // 单路时一屏 40 张要串行等十几秒。重型条目仍由 _HeavyGate 限 1 路，
+    // 内存压力时 visible 降回 1（见 limitOf）。RSS 门禁明天手测复核。
+    TaskTier.prefetch: 2,
+    TaskTier.visible: 3,
     TaskTier.bulk: 1,
   };
 
