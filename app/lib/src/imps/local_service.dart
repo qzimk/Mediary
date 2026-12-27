@@ -348,6 +348,8 @@ class LocalDrive {
     this.scannedAt,
     this.stale = false,
     this.scanning = false,
+    this.volumeType = '',
+    this.label = '',
   });
 
   final String letter;
@@ -355,6 +357,13 @@ class LocalDrive {
   final bool online;
   final int indexed;
   final String? scannedAt;
+
+  /// 卷类型：`fixed` / `removable` / `remote` / `cdrom` / `ramdisk` / `unknown`。
+  /// 老版本服务不报这个字段时为空串，上层按固定盘处理。
+  final String volumeType;
+
+  /// 卷标（用户给盘起的名字），没有就是空串。
+  final String label;
 
   /// 服务端的变更通知溢出过：整盘都脏了，需要一次整盘增量（重活，要许可）。
   final bool stale;
@@ -373,6 +382,8 @@ class LocalDrive {
         scannedAt: m['scannedAt'] as String?,
         stale: m['stale'] == true,
         scanning: m['scanning'] == true,
+        volumeType: (m['type'] as String?) ?? '',
+        label: (m['label'] as String?) ?? '',
       );
 }
 

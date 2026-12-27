@@ -157,14 +157,6 @@ class GalleryView extends StatelessWidget {
           onOpen: onOpen,
           controller: c));
     }
-    if (lib.view == LibraryView.folder) {
-      return scrolled((context, c) => FolderView(
-          lib: lib,
-          thumbs: thumbs,
-          items: allItems,
-          onOpen: onOpen,
-          controller: c));
-    }
 
     final directGrouping = lib.page.startsWith('center:')
         ? null

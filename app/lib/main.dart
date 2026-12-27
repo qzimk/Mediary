@@ -11,6 +11,7 @@ import 'src/design/palette.dart';
 import 'src/design/theme_controller.dart';
 import 'src/design/tokens.dart';
 import 'src/library.dart';
+import 'src/core/library/storage_source.dart';
 import 'src/meta/edit.dart';
 import 'src/models.dart';
 import 'src/imps/local_service.dart';
@@ -28,6 +29,7 @@ import 'src/plat/shot.dart';
 import 'src/plat/trace.dart';
 import 'src/plat/tray.dart';
 import 'src/ui/common.dart';
+import 'src/ui/context_menu.dart';
 import 'src/ui/file_panel.dart';
 import 'src/ui/gallery.dart';
 import 'src/ui/inspector.dart';
@@ -347,7 +349,7 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 取图用：载入示例库并直接切到「示例库」这页。截图要对着同一批素材，
           // 不受本机索引内容与修改时间排序影响。
           unawaited(lib.loadDemo().then((_) {
-            // 注意是 sources 不是 folderSources：后者把示例库排除了。
+            // 注意是 sources 不是存储源清单：这里要的正是示例库那个来源。
             for (final s in lib.sources) {
               if (s.isDemo) {
                 final p = 'source:${s.id}';
@@ -540,10 +542,6 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 表格视图：按 `行0,列0,行1,列1` 框选一个矩形。拖拽是鼠标手势，
           // 坐标随窗口漂移；截图要证明的是「选区与批量栏长什么样」。
           TableView.debugSelectCell?.call(line.substring(6).trim());
-        } else if (line.startsWith('fold=')) {
-          // 文件夹视图：按序号折叠 / 展开第 n 段（点标题是鼠标事件，同理）。
-          FolderView.debugToggleIndex
-              ?.call(int.tryParse(line.substring(5).trim()) ?? 0);
         } else if (line.startsWith('tl=')) {
           // 时间轴的「点开年月选择器 / 切到单日」没法用鼠标注入复现，
           // 走一条只在这个调试通道里存在的命令。

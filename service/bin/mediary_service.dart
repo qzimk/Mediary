@@ -837,6 +837,95 @@ bool driveOnline(String letter) {
   return ServiceConfig._safeIsDir('$letter:/');
 }
 
+/* ------------------------------------------------------------------ */
+/* 卷类型与卷标（Windows）                                              */
+/* ------------------------------------------------------------------ */
+
+DynamicLibrary? _kernel32;
+DynamicLibrary? _msvcrt;
+
+/// 一块盘是哪一类载体：`fixed` / `removable` / `remote` / `cdrom` /
+/// `ramdisk` / `unknown`。
+///
+/// 界面靠它区分「本机磁盘 / U 盘 / 映射网络盘」，而不是把所有盘符都画成
+/// 同一个图标。非 Windows 一律报 `fixed`（挂载点语义由上层再细分）。
+String volumeTypeOf(String letter) {
+  if (!Platform.isWindows || letter.length != 1) return 'fixed';
+  try {
+    final kernel = _kernel32 ??= DynamicLibrary.open('kernel32.dll');
+    final crt = _msvcrt ??= DynamicLibrary.open('msvcrt.dll');
+    final getDriveType = kernel.lookupFunction<Uint32 Function(Pointer<Uint16>),
+        int Function(Pointer<Uint16>)>('GetDriveTypeW');
+    final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
+        Pointer<Uint8> Function(int)>('malloc');
+    final free = crt.lookupFunction<Void Function(Pointer<Uint8>),
+        void Function(Pointer<Uint8>)>('free');
+    final p = malloc(8).cast<Uint16>();
+    p[0] = letter.codeUnitAt(0);
+    p[1] = 0x3A; // :
+    p[2] = 0x5C; // backslash
+    p[3] = 0;
+    final type = getDriveType(p);
+    free(p.cast<Uint8>());
+    return switch (type) {
+      2 => 'removable',
+      3 => 'fixed',
+      4 => 'remote',
+      5 => 'cdrom',
+      6 => 'ramdisk',
+      _ => 'unknown',
+    };
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
+/// 卷标（用户在资源管理器里给盘起的名字）。取不到就是空串，不编造。
+String volumeLabelOf(String letter) {
+  if (!Platform.isWindows || letter.length != 1) return '';
+  try {
+    final kernel = _kernel32 ??= DynamicLibrary.open('kernel32.dll');
+    final crt = _msvcrt ??= DynamicLibrary.open('msvcrt.dll');
+    final getInfo = kernel.lookupFunction<
+        Int32 Function(Pointer<Uint16>, Pointer<Uint16>, Uint32, Pointer<Uint32>,
+            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, Uint32),
+        int Function(Pointer<Uint16>, Pointer<Uint16>, int, Pointer<Uint32>,
+            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, int)>(
+        'GetVolumeInformationW');
+    final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
+        Pointer<Uint8> Function(int)>('malloc');
+    final free = crt.lookupFunction<Void Function(Pointer<Uint8>),
+        void Function(Pointer<Uint8>)>('free');
+
+    final root = malloc(8).cast<Uint16>();
+    root[0] = letter.codeUnitAt(0);
+    root[1] = 0x3A;
+    root[2] = 0x5C;
+    root[3] = 0;
+    const labelChars = 256;
+    final label = malloc(labelChars * 2).cast<Uint16>();
+    final fsName = malloc(64 * 2).cast<Uint16>();
+    final ok = getInfo(root, label, labelChars, nullptr, nullptr, nullptr,
+        fsName, 64);
+    var out = '';
+    if (ok != 0) {
+      final buf = StringBuffer();
+      for (var i = 0; i < labelChars; i++) {
+        final c = label[i];
+        if (c == 0) break;
+        buf.writeCharCode(c);
+      }
+      out = buf.toString().trim();
+    }
+    free(root.cast<Uint8>());
+    free(label.cast<Uint8>());
+    free(fsName.cast<Uint8>());
+    return out;
+  } catch (_) {
+    return '';
+  }
+}
+
 /// 变更通知溢出（或目录句柄失效）后「整盘都脏了」的盘。服务不会自动跑整盘
 /// 增量——那是重活，得由界面上的许可条发起，跑完再清掉这个标记。
 final Set<String> kStaleDrives = <String>{};
@@ -2162,6 +2251,13 @@ class ApiServer {
       'scannedAt': at?.toIso8601String(),
       'stale': kStaleDrives.contains(d),
       'scanning': scanner.running && store.state.drive == d,
+      // 卷类型 / 卷标：界面用它把「本机磁盘 / U 盘 / 映射网络盘」分开，
+      // 而不是把所有盘符都画成同一个图标。
+      //
+      // 只对在线盘问：拔掉的盘 / 空光驱去查卷信息会卡在系统调用上，
+      // 而 `/api/drives` 是每 12 秒都要回的轻量接口。
+      'type': online ? volumeTypeOf(d) : 'unknown',
+      'label': online ? volumeLabelOf(d) : '',
     };
   }
 

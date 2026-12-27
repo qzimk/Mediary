@@ -232,6 +232,8 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
+    // 首页空态 / 设置页 / 文件夹视图都要能拉起同一个「添加存储源」对话框。
+    widget.lib.onAddStorageSource = _addStorageSourceDialog;
     // 取证通道：外部写一行 `openvideo` 就能把预览打到第一条视频上，
     // 不必注入鼠标点击（PostMessage 点击在本机坐标漂移，点不准卡片）。
     if (traceEnabled) {
@@ -364,6 +366,9 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    if (widget.lib.onAddStorageSource == _addStorageSourceDialog) {
+      widget.lib.onAddStorageSource = null;
+    }
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     widget.lib.removeListener(_onLibraryChanged);
     _searchCtrl.dispose();
@@ -687,49 +692,78 @@ class _ShellState extends State<Shell> {
     lsSet('mediary.ui.inspector.w', w.round().toString());
   }
 
-  /// 「添加盘符」：scope 的单位是盘，所以这里列的是盘，不是文件夹。
+  /// 「添加存储源」。
   ///
-  /// 候选＝服务报的盘 ∪ 索引里出现过的盘 ∪ 已添加的盘。前两者合起来保证
-  /// 「插上就能看见」，第三者保证「拔掉的盘还留在列表里、只是标成离线」。
-  Future<void> _addDriveDialog() async {
+  /// 存储源是存储空间的逻辑分隔单位：一块盘、一个 U 盘、一个映射网络盘都是。
+  /// 候选＝服务报的盘 ∪ 索引里出现过的盘 ∪ 已登记的盘，保证「插上就能看见」；
+  /// iCloud / 云盘 / 存储桶 / NAS / S3 / FTP 这些远程载体本轮只给入口，明确
+  /// 标「未接入」，不会假装连上。
+  Future<void> _addStorageSourceDialog() async {
     final lib = widget.lib;
     await lib.refreshDriveStates();
     final letters = <String>{
-      ...lib.scopeDrives,
-      ...lib.driveIndexedLetters,
       ...lib.driveOnline.keys,
+      ...lib.driveIndexedLetters,
+      ...lib.driveKinds.keys,
+      ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
     }.where((e) => e.isNotEmpty).toList()
       ..sort();
     if (!mounted) return;
-    final picked = await showDialog<String>(
+    final picked = await showDialog<StorageSource>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Pal.bg2,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('添加盘符', style: TextStyle(fontSize: 15, color: Pal.text)),
+            Text('添加存储源', style: TextStyle(fontSize: 15, color: Pal.text)),
             const SizedBox(width: Insets.inline),
-            // 解释与「连上再试」并成一颗 i 标：原来它独占对话框正文第一行，
-            // 下面再跟一句状态，两段之间还夹着 10px 空当。
             const InfoDot(
-                text: '索引以「盘」为单位：一个盘要么完整就绪再呈现，要么就是加载态。'
-                    '索引服务连上后会报回盘符，再试一次即可。'),
+                text: '存储源 = 存储空间的逻辑分隔单位。一块盘、一个 U 盘、'
+                    '一个映射网络盘各是一个；同一台机器可以同时接多个。'),
           ],
         ),
         content: SizedBox(
-          width: 380,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (letters.isEmpty)
-                Text('索引服务还没报回任何盘符',
-                    style: TextStyle(fontSize: 12, color: Pal.text3))
-              else
-                for (final d in letters)
-                  _driveCandidateRow(lib, d, () => Navigator.pop(context, d)),
-            ],
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('本机与网络卷', style: Tx.body2),
+                ),
+                if (letters.isEmpty)
+                  Text('索引服务还没报回任何磁盘',
+                      style: TextStyle(fontSize: 12, color: Pal.text3))
+                else
+                  for (final d in letters)
+                    _storageCandidateRow(lib, d,
+                        () => Navigator.pop(context, _sourceForLetter(lib, d))),
+                const SizedBox(height: 12),
+                Divider(height: 1, color: Pal.line),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
+                  child: Row(
+                    children: [
+                      Text('其它载体', style: Tx.body2),
+                      const SizedBox(width: Insets.inline),
+                      Text('当前版本未接入', style: Tx.faint.copyWith(fontSize: 10)),
+                    ],
+                  ),
+                ),
+                for (final kind in const [
+                  StorageSourceKind.iCloud,
+                  StorageSourceKind.cloudDrive,
+                  StorageSourceKind.objectBucket,
+                  StorageSourceKind.s3,
+                  StorageSourceKind.nas,
+                  StorageSourceKind.ftp,
+                ])
+                  _remoteCarrierRow(kind),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -739,32 +773,52 @@ class _ShellState extends State<Shell> {
       ),
     );
     if (picked == null || !mounted) return;
-    lib.addScopeDrive(picked);
-    lib.setPage('drive:$picked');
+    lib.addStorageSource(picked);
   }
 
-  Widget _driveCandidateRow(Library lib, String d, VoidCallback onTap) {
-    final added = lib.scopeDrives.contains(d);
+  StorageSource _sourceForLetter(Library lib, String letter) {
+    final kind = StorageSourceKind.fromVolumeType(lib.driveKinds[letter]);
+    return StorageSource.local(
+      letter: letter,
+      kind: kind,
+      label: lib.driveLabels[letter],
+    );
+  }
+
+  Widget _storageCandidateRow(Library lib, String d, VoidCallback onTap) {
+    final added = lib.storageSourceForLetter(d) != null;
     final online = lib.isDriveOnline(d);
     final count = lib.driveCounts[d] ?? 0;
     final scanned = lib.driveScannedAt[d] != null;
+    final kind = StorageSourceKind.fromVolumeType(lib.driveKinds[d]);
+    final label = lib.driveLabels[d] ?? '';
     return InkWell(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
-            Icon(online ? Icons.storage_rounded : Icons.cloud_off_outlined,
+            Icon(_sourceIcon(kind),
                 size: 15, color: online ? Pal.text3 : Pal.text4),
             const SizedBox(width: 8),
             Text('$d 盘', style: TextStyle(fontSize: 12, color: Pal.text)),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                online ? (scanned ? '$count 个条目' : '尚未索引') : '离线',
-                style: TextStyle(fontSize: 10, color: Pal.text4),
+            const SizedBox(width: 6),
+            Text(kind.label, style: Tx.faint.copyWith(fontSize: 10)),
+            if (label.isNotEmpty) ...[
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Tx.faint.copyWith(fontSize: 10)),
               ),
+            ],
+            const Spacer(),
+            Text(
+              online ? (scanned ? '$count 个条目' : '尚未索引') : '离线',
+              style: TextStyle(fontSize: 10, color: Pal.text4),
             ),
+            const SizedBox(width: 8),
             if (added)
               Text('已添加', style: TextStyle(fontSize: 10, color: Pal.text4))
             else
@@ -774,6 +828,34 @@ class _ShellState extends State<Shell> {
       ),
     );
   }
+
+  Widget _remoteCarrierRow(StorageSourceKind kind) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          children: [
+            Icon(_sourceIcon(kind), size: 15, color: Pal.text4),
+            const SizedBox(width: 8),
+            Text(kind.label,
+                style: TextStyle(fontSize: 12, color: Pal.text4)),
+            const Spacer(),
+            Text('未接入',
+                style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+          ],
+        ),
+      );
+
+  IconData _sourceIcon(StorageSourceKind kind) => switch (kind) {
+        StorageSourceKind.localDisk => Icons.storage_rounded,
+        StorageSourceKind.removable => Icons.usb,
+        StorageSourceKind.networkShare => Icons.cloud_queue,
+        StorageSourceKind.nas => Icons.dns_outlined,
+        StorageSourceKind.iCloud ||
+        StorageSourceKind.cloudDrive ||
+        StorageSourceKind.objectBucket ||
+        StorageSourceKind.s3 ||
+        StorageSourceKind.ftp =>
+          Icons.cloud_outlined,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -843,7 +925,7 @@ class _ShellState extends State<Shell> {
                                             ? 'collapsed'
                                             : 'expanded');
                                   }),
-                                  onAddDrive: _addDriveDialog,
+                                  onAddStorageSource: _addStorageSourceDialog,
                                 ),
                               ),
                               Expanded(

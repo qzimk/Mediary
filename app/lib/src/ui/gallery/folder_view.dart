@@ -1,120 +1,11 @@
-/// 文件夹视图、空态与按钮
+/// 文件板块空态与按钮。
+///
+/// 原来的「文件夹视图」（按目录分段的手风琴）已经移除：左栏的存储源目录树
+/// 能逐层展开到任意深度，还能右键决定某个文件夹是否进入文件板块，再在文件
+/// 板块里重复一份目录分段，只会让人两处找同一个东西。
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../gallery.dart';
-
-/// ------------------------------------------------------------
-/// folder: group by directory
-/// ------------------------------------------------------------
-///
-/// 每个文件夹是一段，标题栏可以点开 / 收起（Windows 资源管理器的「手风琴」
-/// 那套手感）。收起的段把 items 清空后交给网格：布局里它只占一行标题的高度，
-/// 但标题必须留着——不然收起来就再也没有能点开的东西。
-class FolderView extends StatefulWidget {
-  const FolderView({
-    super.key,
-    required this.lib,
-    required this.thumbs,
-    required this.items,
-    required this.onOpen,
-    this.controller,
-  });
-
-  /// 取证通道：按序号折叠 / 展开第 n 个文件夹。
-  ///
-  /// 「点标题收起」是鼠标事件，注入坐标会随侧栏宽度与 DPI 漂移；这条通道
-  /// 让回归脚本能直接验证「收起之后内容真的不在了、标题还在」。
-  static void Function(int index)? debugToggleIndex;
-
-  final Library lib;
-  final ThumbEngine thumbs;
-  final List<MediaItem> items;
-  final void Function(MediaItem) onOpen;
-  final ScrollController? controller;
-
-  @override
-  State<FolderView> createState() => _FolderViewState();
-}
-
-class _FolderViewState extends State<FolderView> {
-  final Set<String> _collapsed = <String>{};
-
-  List<GallerySection>? _sections;
-  List<MediaItem> _flattened = const [];
-  List<MediaItem>? _source;
-  int _stateRev = 0;
-  int _builtRev = -1;
-
-  @override
-  void initState() {
-    super.initState();
-    FolderView.debugToggleIndex = _debugToggleIndex;
-  }
-
-  @override
-  void dispose() {
-    FolderView.debugToggleIndex = null;
-    super.dispose();
-  }
-
-  void _debugToggleIndex(int index) {
-    final sections = _sections;
-    if (sections == null || index < 0 || index >= sections.length) return;
-    _toggle(sections[index].label);
-  }
-
-  void _toggle(String label) {
-    setState(() {
-      if (!_collapsed.remove(label)) _collapsed.add(label);
-      _stateRev++;
-    });
-  }
-
-  /// 按目录分组。排序口径与之前后台分组（galleryGroupingFolder）一致：
-  /// 目录名升序，组内保持传入顺序——换实现不能让用户看到的顺序变一次。
-  void _plan() {
-    if (identical(_source, widget.items) && _builtRev == _stateRev) return;
-    final map = <String, List<MediaItem>>{};
-    for (final item in widget.items) {
-      final key = item.dir.isEmpty ? '根目录' : item.dir;
-      (map[key] ??= <MediaItem>[]).add(item);
-    }
-    final keys = map.keys.toList()..sort((a, b) => a.compareTo(b));
-    final sections = <GallerySection>[];
-    final flat = <MediaItem>[];
-    for (final k in keys) {
-      final group = map[k]!;
-      final collapsed = _collapsed.contains(k);
-      sections.add(GallerySection(
-        'folder',
-        k,
-        collapsed ? const <MediaItem>[] : group,
-        collapsed: collapsed,
-        total: group.length,
-      ));
-      if (!collapsed) flat.addAll(group);
-    }
-    _sections = sections;
-    _flattened = flat;
-    _source = widget.items;
-    _builtRev = _stateRev;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    _plan();
-    return VirtualGrid(
-      lib: widget.lib,
-      thumbs: widget.thumbs,
-      sections: _sections,
-      items: _flattened,
-      onOpen: widget.onOpen,
-      mode: GridMode.rows,
-      controller: widget.controller,
-      onToggleSection: _toggle,
-    );
-  }
-}
 
 /// ------------------------------------------------------------
 /// empty state
@@ -127,6 +18,9 @@ class EmptyLibrary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final noFiles = !hasLibrary;
+    // 当前这一页正好是被右键隐藏的文件夹：这不是「没有内容」，是用户的
+    // 显式选择。空态要如实说明，并给一条恢复路径。
+    final hiddenHere = lib.scopeFolderHidden;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 40),
@@ -154,7 +48,10 @@ class EmptyLibrary extends StatelessWidget {
                       offset: Offset(0, 16))
                 ],
               ),
-              child: Icon(noFiles ? Icons.layers_outlined : Icons.search,
+              child: Icon(
+                  hiddenHere
+                      ? Icons.visibility_off_outlined
+                      : (noFiles ? Icons.layers_outlined : Icons.search),
                   size: 38, color: Pal.accent.withValues(alpha: 0.85)),
             ),
             const SizedBox(height: 22),
@@ -164,8 +61,12 @@ class EmptyLibrary extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(noFiles ? '还没有接入任何驱动器' : '这里还没有内容', style: Tx.h1),
-                if (!noFiles && lib.hiddenTypes.isNotEmpty) ...[
+                Text(
+                    hiddenHere
+                        ? '此文件夹已从文件板块隐藏'
+                        : (noFiles ? '还没有接入任何存储源' : '这里还没有内容'),
+                    style: Tx.h1),
+                if (!noFiles && !hiddenHere && lib.hiddenTypes.isNotEmpty) ...[
                   const SizedBox(width: Insets.inline),
                   // 被隐藏的类型：直出那句和这颗 i 标说的是同一件事，只留 i 标，
                   // 并且跟着标题走，不再单独占一行。
@@ -181,22 +82,29 @@ class EmptyLibrary extends StatelessWidget {
               alignment: WrapAlignment.center,
               children: [
                 _PrimaryButton(
-                  icon: Icons.folder_open,
-                  label: '添加驱动器',
-                  onTap: lib.scanning ? null : () => lib.importFolder(),
+                  icon: hiddenHere
+                      ? Icons.visibility_outlined
+                      : Icons.storage_rounded,
+                  label: hiddenHere ? '恢复显示' : '添加存储源',
+                  onTap: lib.scanning
+                      ? null
+                      : hiddenHere
+                          ? () => lib.toggleFolderHidden(lib.page.substring(5))
+                          : () => lib.requestAddStorageSource(),
                 ),
-                _GhostButton(
-                  icon: Icons.auto_awesome,
-                  label: '载入示例库',
-                  onTap: lib.scanning ? null : () => lib.loadDemo(),
-                ),
-                if (!noFiles)
+                if (!hiddenHere)
+                  _GhostButton(
+                    icon: Icons.auto_awesome,
+                    label: '载入示例库',
+                    onTap: lib.scanning ? null : () => lib.loadDemo(),
+                  ),
+                if (!noFiles && !hiddenHere)
                   _GhostButton(
                     icon: Icons.filter_alt_off,
                     label: '清空筛选',
                     onTap: lib.clearFilters,
                   ),
-                if (!noFiles && lib.hiddenTypes.isNotEmpty)
+                if (!noFiles && !hiddenHere && lib.hiddenTypes.isNotEmpty)
                   _GhostButton(
                     icon: Icons.visibility_outlined,
                     label: '显示被隐藏的类型',

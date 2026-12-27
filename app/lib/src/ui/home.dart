@@ -1595,7 +1595,9 @@ class _EmptyHome extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _MiniButton(label: '添加文件夹', onTap: () => lib.importFolder()),
+              _MiniButton(
+                  label: '添加存储源',
+                  onTap: () => lib.requestAddStorageSource()),
               const SizedBox(width: 8),
               _MiniButton(label: '载入示例库', onTap: () => lib.loadDemo()),
             ],

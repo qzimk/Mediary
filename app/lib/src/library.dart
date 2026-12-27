@@ -11,9 +11,9 @@ import 'centers.dart';
 import 'classify.dart';
 import 'core/sort/natural.dart';
 import 'core/collections_job.dart';
+import 'core/library/storage_source.dart';
 import 'core/view_job.dart';
 import 'core/view_worker.dart';
-import 'imps/file_access.dart';
 import 'imps/local_service.dart';
 import 'imps/pipeline.dart';
 import 'models.dart';
@@ -154,6 +154,13 @@ class Library extends ChangeNotifier {
   /// 文件类型显隐（收纳但默认不展示层）：默认隐藏 Markdown / 纯文本 / 日志，
   /// 用户可在 设置 → 文件类型 逐个打开。只影响展示，不影响收纳与索引。
   Set<String> hiddenTypes = Set<String>.from(kDefaultHiddenDisplayExts);
+
+  /// 被用户从「文件板块」隐藏的文件夹（规范化绝对路径）。
+  ///
+  /// 隐藏的是这个文件夹**连同整棵子树**：索引与文件本身都不动，只是不在
+  /// 文件板块（画廊、计数、集合、搜索）里铺开。侧栏里它仍然在，标「已隐藏」，
+  /// 右键可以随时恢复。这是「导入颗粒度是卷、操作颗粒度是文件夹」的落点。
+  Set<String> hiddenFolders = <String>{};
 
   /// 每个视图自己的类型显隐（种类级，如「时间轴里不显示文档」）。
   /// 与全局 `hiddenTypes` 取并集：全局管「这类文件根本不铺开」，
@@ -731,8 +738,6 @@ class Library extends ChangeNotifier {
 
   bool scanning = false;
   String scanNote = '';
-  int scanCount = 0;
-  bool _lastIncremental = false;
 
   // ---- local index service (desktop File Access Layer) ----
   bool localOnline = false;
@@ -781,14 +786,16 @@ class Library extends ChangeNotifier {
     return (n != null && n > 0) ? n : 5000;
   }
 
-  /* ---------------- 盘 = scope ----------------
-     索引的单位是「盘」。启动只做两件事：读落盘的索引、校验盘符是否还在。
-     条目载入后一趟按盘分区（[_byDrive]），侧栏每个盘的数字直接拿这一份的数。
-     构视图不吃分区：它把整库送给后台、按页面规则（`drive:C` / `path:C:/…`）
-     过滤——分区与它版本相同却大小不同，交给同一个镜子会下标错位。 */
+  /* ---------------- 存储源 = scope ----------------
+     索引的单位是「存储源」：一块盘、一个 U 盘、一个映射网络盘，将来还有
+     iCloud / 云盘 / 存储桶 / NAS / S3 / FTP。启动只做两件事：读落盘的索引、
+     校验存储源是否还在。条目载入后一趟按盘分区（[_byDrive]），侧栏每个
+     存储源的数字直接拿这一份的数。构视图不吃分区：它把整库送给后台、按
+     页面规则（`drive:C` / `path:C:/…`）过滤——分区与它版本相同却大小不同，
+     交给同一个镜子会下标错位。 */
 
-  /// 用户添加过的盘符（大写，字母序）。侧栏「磁盘」这一栏的唯一来源。
-  List<String> scopeDrives = [];
+  /// 用户登记过的存储源。侧栏「存储源」这一栏的唯一来源。
+  List<StorageSource> storageSources = [];
 
   /// 每个盘此刻是否在线。启动校验一次，之后低频轮询刷新（插盘 / 拔盘）。
   Map<String, bool> driveOnline = {};
@@ -801,6 +808,12 @@ class Library extends ChangeNotifier {
 
   /// 索引里出现过的盘符（可以添加的候选）。
   Set<String> driveIndexedLetters = {};
+
+  /// 服务报的卷类型（`fixed` / `removable` / `remote` …），盘符 → 类型。
+  Map<String, String> driveKinds = {};
+
+  /// 服务报的卷标，盘符 → 卷标。
+  Map<String, String> driveLabels = {};
 
   /// 全库条目按盘分好的一份。侧栏的每盘数字用它，数据版本不变直接复用。
   Map<String, List<MediaItem>> _byDrive = const {};
@@ -820,6 +833,18 @@ class Library extends ChangeNotifier {
     return null;
   }
 
+  /// 某个盘符对应的存储源（没有登记过就是 null）。
+  StorageSource? storageSourceForLetter(String letter) {
+    final d = letter.toUpperCase();
+    for (final s in storageSources) {
+      if (s.isLocal && s.letter == d) return s;
+    }
+    return null;
+  }
+
+  /// 某个盘此刻在不在线（没探过按在线，别把没探过的盘先判死）。
+  bool isDriveOnline(String letter) => driveOnline[letter.toUpperCase()] ?? true;
+
   /// 按盘分区的结果：数据版本不变就直接复用。
   Map<String, List<MediaItem>> get drivePartitions {
     if (_byDriveVersion == _version) return _byDrive;
@@ -834,14 +859,23 @@ class Library extends ChangeNotifier {
     return map;
   }
 
-  /// 某个盘此刻在不在线（没探过按在线，别把没探过的盘先判死）。
-  bool isDriveOnline(String letter) => driveOnline[letter.toUpperCase()] ?? true;
+  /// 一个存储源此刻能不能读。本地载体看盘是否在线；远程载体看是否已接通。
+  bool isSourceOnline(StorageSource s) {
+    if (!s.isLocal) return s.connected;
+    if (s.letter.isEmpty) return false;
+    return isDriveOnline(s.letter);
+  }
 
   /// 当前 scope 是否离线。离线要如实呈现，不是「空库」，更不是加载态。
   bool get scopeOffline {
     final d = scopeDrive;
     return d != null && !isDriveOnline(d);
   }
+
+  /// 添加存储源的入口由 Shell 注入（对话框需要 BuildContext）。
+  /// 首页空态、设置页、文件夹视图都通过 [requestAddStorageSource] 调它。
+  VoidCallback? onAddStorageSource;
+  void requestAddStorageSource() => onAddStorageSource?.call();
 
   /// 索引还在载入（应用刚起 / 刚重连）。这是除「切 scope」之外唯一还会出
   /// 加载态的时刻——数据还没完整就绪，说什么都只能先说「在整理」。
@@ -1206,6 +1240,11 @@ class Library extends ChangeNotifier {
           hiddenTypes =
               hiddenTypesRaw.cast<String>().map((e) => e.toLowerCase()).toSet();
         }
+        final hiddenFoldersRaw = map['hiddenFolders'] as List?;
+        if (hiddenFoldersRaw != null) {
+          hiddenFolders =
+              hiddenFoldersRaw.cast<String>().map(normalizeDir).toSet();
+        }
         final viewKindsRaw = map['viewKinds'] as Map<String, dynamic>?;
         if (viewKindsRaw != null) {
           viewHiddenKinds = viewKindsRaw.map((k, v) {
@@ -1250,15 +1289,33 @@ class Library extends ChangeNotifier {
           muteRules = parsed;
         }
         muteSink = (map['muteSink'] as bool?) ?? true;
-        final scopesRaw = map['scopes'] as List?;
-        if (scopesRaw != null) {
-          scopeDrives = scopesRaw
-              .map((e) => '$e'.toUpperCase())
-              .where((e) => e.isNotEmpty)
-              .toList()
-            ..sort();
-          // 存过清单（哪怕是空的）就以用户的选择为准，不再自动收编索引里的盘。
-          _scopeSeeded = true;
+        final sourcesRaw = map['storageSources'] as List?;
+        if (sourcesRaw != null) {
+          final parsed = <StorageSource>[];
+          for (final e in sourcesRaw) {
+            if (e is Map) {
+              final s = StorageSource.fromJson(e);
+              if (s != null) parsed.add(s);
+            }
+          }
+          storageSources = parsed;
+          _sourcesSeeded = true;
+        } else {
+          // 旧存档只有盘符清单（`scopes`）：迁移成「本机磁盘」存储源，
+          // 具体是固定盘 / U 盘 / 网络位置，等索引服务报回卷类型后再校正。
+          final scopesRaw = map['scopes'] as List?;
+          if (scopesRaw != null) {
+            storageSources = [
+              for (final e in scopesRaw)
+                if ('$e'.trim().isNotEmpty)
+                  StorageSource.local(
+                    letter: '$e',
+                    kind: StorageSourceKind.localDisk,
+                  ),
+            ]..sort((a, b) => a.letter.compareTo(b.letter));
+            // 存过清单（哪怕是空的）就以用户的选择为准，不再自动收编索引里的盘。
+            _sourcesSeeded = true;
+          }
         }
       } catch (_) {}
     }
@@ -1349,6 +1406,7 @@ class Library extends ChangeNotifier {
         'moduleHidden': moduleHidden,
         'moduleOrder': moduleOrder,
         'hiddenTypes': hiddenTypes.toList()..sort(),
+        'hiddenFolders': hiddenFolders.toList()..sort(),
         'viewKinds':
             viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
         'recentMode': recentMode,
@@ -1361,7 +1419,7 @@ class Library extends ChangeNotifier {
         'attnAsked': attentionAsked.toList()..sort(),
         'muteRules': muteRules.map((r) => r.toJson()).toList(),
         'muteSink': muteSink,
-        'scopes': scopeDrives,
+        'storageSources': storageSources.map((s) => s.toJson()).toList(),
       }),
     );
   }
@@ -1396,44 +1454,6 @@ class Library extends ChangeNotifier {
   void _persistTags() => lsSet(_tagsKey, jsonEncode(tags));
   void _persistRecent() => lsSet(_recentKey, jsonEncode(recent));
   void _persistDetailSeen() => lsSet(_detailKey, jsonEncode(detailSeen));
-
-  /* ---------------- ingest ---------------- */
-  Future<void> importFolder() async {
-    if (scanning) return;
-    final snapshot = await discoverFolder();
-    if (snapshot == null) return;
-    LibrarySource? existing;
-    for (final s in sources) {
-      if (!s.isDemo && s.name == snapshot.rootName) {
-        existing = s;
-        break;
-      }
-    }
-    await _ingest(snapshot, target: existing);
-  }
-
-  /// PRD 2.1 §5.2: rescan the same folder without rebuilding the whole library.
-  /// The browser picker is the only way to regain access after a page reload;
-  /// adding the same folder name also goes through the incremental path.
-  Future<void> refreshSource(String id) async {
-    if (scanning) return;
-    LibrarySource? target;
-    for (final s in sources) {
-      if (s.id == id) target = s;
-    }
-    if (target == null) return;
-    if (target.isDemo) {
-      toast('示例库无需重新扫描');
-      return;
-    }
-    final snapshot = await discoverFolder();
-    if (snapshot == null) return;
-    if (snapshot.rootName != target.name) {
-      toast('请选择「${target.name}」文件夹');
-      return;
-    }
-    await _ingest(snapshot, target: target);
-  }
 
   /* ---------------- local index service ---------------- */
 
@@ -1511,6 +1531,9 @@ class Library extends ChangeNotifier {
       // 0 个视频/PDF/音频，压测 S7/S12 就会红。
       final before = page.files.length;
       final filtered = page.files.where((f) {
+        // 用户右键隐藏的文件夹：整棵子树不进文件板块。索引仍在，
+        // 恢复时下一次读取会重新合并回来。
+        if (_pathUnderHidden(f.path)) return false;
         // 统一斜杠：API 返回 / 或 \ 都能命中
         final p = f.path.toLowerCase().replaceAll('\\', '/');
         // 用 '/' 包围段名，防止 "xxxthumbxxx" 这种子串误命中
@@ -1602,13 +1625,16 @@ class Library extends ChangeNotifier {
     }
   }
 
-  /* ---------------- 盘符清单与在线校验 ---------------- */
+  /* ---------------- 存储源清单与在线校验 ---------------- */
 
-  /// 盘符清单是否已经从存档里读出来过（`false` = 首次运行，需要按索引迁移）。
-  bool _scopeSeeded = false;
+  /// 存储源清单是否已经从存档里读出来过（`false` = 首次运行，需要按索引迁移）。
+  bool _sourcesSeeded = false;
 
-  /// 把盘符清单与「索引里出现过的盘」对齐。第一次运行（存档里没有 scopes）
-  /// 时把已有的盘一次性收进来——这就是旧行为，用户不用手动补一遍。
+  /// 把存储源清单与「索引 / 服务报回来的盘」对齐。
+  ///
+  /// 首次运行（存档里没有 storageSources / scopes）时，只把**固定盘**自动收进
+  /// 存储源——U 盘、移动硬盘、映射网络盘只作为候选，等用户明确添加。这样既
+  /// 保留「启动就有内容」，又不会把临时插上的卷默默全量扫一遍。
   void _afterIndexLoaded() {
     final letters = <String>{};
     for (final i in items) {
@@ -1616,34 +1642,87 @@ class Library extends ChangeNotifier {
       if (d != null) letters.add(d);
     }
     driveIndexedLetters = letters;
-    if (_scopeSeeded) return;
-    _scopeSeeded = true;
-    if (scopeDrives.isEmpty) {
-      scopeDrives = letters.toList()..sort();
-      _persistPrefs();
+    if (_sourcesSeeded) return;
+    _sourcesSeeded = true;
+    final fixed = <String>{};
+    if (driveKinds.isNotEmpty) {
+      for (final e in driveKinds.entries) {
+        if (StorageSourceKind.fromVolumeType(e.value).isFixedDisk) {
+          fixed.add(e.key);
+        }
+      }
+    }
+    // 服务没报类型时，退回「索引里出现过的盘」——否则老服务下会一个源都没有。
+    if (driveKinds.isEmpty) fixed.addAll(letters);
+    if (fixed.isEmpty) return;
+    storageSources = [
+      for (final l in fixed.toList()..sort())
+        StorageSource.local(letter: l, kind: StorageSourceKind.localDisk),
+    ];
+    _persistPrefs();
+  }
+
+  /// 添加一个存储源（用户在「添加存储源」里点了一块盘 / 一个载体）。
+  void addStorageSource(StorageSource source) {
+    if (storageSources.any((s) => s.id == source.id)) {
+      setPage(source.pageId);
+      return;
+    }
+    storageSources = [...storageSources, source]..sort(_compareSources);
+    _persistPrefs();
+    notifyListeners();
+    if (!source.isLocal) {
+      // 远程载体本轮只登记入口，不发起连接、也不索引。
+      toast('已登记存储源「${source.name}」（当前版本未接入）');
+      return;
+    }
+    toast('已添加存储源「${source.name}」');
+    setPage('drive:${source.letter}');
+    final d = source.letter;
+    if (localOnline &&
+        isDriveOnline(d) &&
+        driveScannedAt[d] == null &&
+        pendingHeavy == null &&
+        !heavyRunning) {
+      offerDriveIndex(d);
     }
   }
 
-  /// 添加一个盘符（用户点「添加盘符」）。
-  void addScopeDrive(String letter) {
-    final d = letter.toUpperCase();
-    if (d.isEmpty || scopeDrives.contains(d)) return;
-    scopeDrives = [...scopeDrives, d]..sort();
+  /// 把一个存储源从列表里移掉。只影响「看什么」，不删磁盘上的任何东西。
+  void removeStorageSource(String id) {
+    final index = storageSources.indexWhere((s) => s.id == id);
+    if (index < 0) return;
+    final gone = storageSources[index];
+    storageSources = [...storageSources]..removeAt(index);
     _persistPrefs();
-    toast('已添加 $d 盘');
+    final onGonePage = page == gone.pageId ||
+        (gone.isLocal &&
+            gone.letter.isNotEmpty &&
+            page.startsWith('path:${gone.letter}:/'));
+    if (onGonePage) setPage('all');
     notifyListeners();
+    toast('已移除存储源「${gone.name}」（不会删除磁盘上的任何文件）');
   }
 
-  /// 把一个盘从清单里移掉。只影响「看什么」，不删磁盘上的任何东西。
-  void removeScopeDrive(String letter) {
-    final d = letter.toUpperCase();
-    if (!scopeDrives.remove(d)) return;
-    _persistPrefs();
-    if (page == 'drive:$d') setPage('all');
-    notifyListeners();
+  /// 重扫一个存储源。本地载体走许可条 + 服务端按盘扫描；远程载体本轮不可扫。
+  Future<void> rescanStorageSource(StorageSource source) async {
+    if (!source.isLocal || source.letter.isEmpty) {
+      toast('「${source.kind.label}」当前版本未接入，无法扫描');
+      return;
+    }
+    offerDriveIndex(source.letter);
+    await startHeavy();
   }
 
-  /// 刷新每盘状态：在线 / 已索引多少 / 上次索引时间 / 是否整盘脏。
+  static int _compareSources(StorageSource a, StorageSource b) {
+    // 本地载体按盘符排在前，远程载体按名字排在后面。
+    if (a.isLocal != b.isLocal) return a.isLocal ? -1 : 1;
+    if (a.isLocal) return a.letter.compareTo(b.letter);
+    final k = a.kind.index.compareTo(b.kind.index);
+    return k != 0 ? k : a.name.compareTo(b.name);
+  }
+
+  /// 刷新每盘状态：在线 / 已索引多少 / 上次索引时间 / 是否整盘脏 / 卷类型。
   ///
   /// 低频（默认 12 秒一次）轮询就够了——拔盘、断连不是需要毫秒级响应的事，
   /// 而高频轮询会把一个本来安静的界面变成一直在做 IO 的界面。
@@ -1660,20 +1739,47 @@ class Library extends ChangeNotifier {
     final online = <String, bool>{};
     final scannedAt = <String, String?>{};
     final stale = <String>{};
+    final kinds = <String, String>{};
+    final labels = <String, String>{};
     for (final d in info.drives) {
       online[d.letter] = d.online;
       scannedAt[d.letter] = d.scannedAt;
       if (d.stale) stale.add(d.letter);
+      if (d.volumeType.isNotEmpty) kinds[d.letter] = d.volumeType;
+      if (d.label.isNotEmpty) labels[d.letter] = d.label;
     }
     // 清单里有、服务端没报的盘（比如服务端的 roots 里没有它）：按「不在线」
     // 处理，而不是让它凭空消失。
-    for (final d in scopeDrives) {
-      online.putIfAbsent(d, () => false);
+    for (final s in storageSources) {
+      if (s.isLocal && s.letter.isNotEmpty) {
+        online.putIfAbsent(s.letter, () => false);
+      }
     }
     driveOnline = online;
     driveScannedAt = scannedAt;
     driveStale = stale;
+    driveKinds = kinds;
+    driveLabels = labels;
     localPaused = info.paused;
+    // 迁移过来的老存档没有卷类型：服务报回来之后把「本机磁盘」校正成
+    // 可移动盘 / 网络位置；只改类型，不改用户加的先后顺序。
+    var kindChanged = false;
+    final corrected = <StorageSource>[];
+    for (final s in storageSources) {
+      if (s.isLocal && s.letter.isNotEmpty && kinds.containsKey(s.letter)) {
+        final want = StorageSourceKind.fromVolumeType(kinds[s.letter]);
+        if (want != s.kind) {
+          corrected.add(s.copyWith(kind: want));
+          kindChanged = true;
+          continue;
+        }
+      }
+      corrected.add(s);
+    }
+    if (kindChanged) {
+      storageSources = corrected;
+      _persistPrefs();
+    }
     if (scopeOffline) pendingHeavy = null; // 盘都没了，别再问「要不要索引」
     notifyListeners();
   }
@@ -1894,8 +2000,15 @@ class Library extends ChangeNotifier {
       await connectLocal(announce: true);
       return;
     }
-    final target = scopeDrive ??
-        (scopeDrives.isNotEmpty ? scopeDrives.first : '');
+    var target = scopeDrive ?? '';
+    if (target.isEmpty) {
+      for (final s in storageSources) {
+        if (s.isLocal && s.letter.isNotEmpty) {
+          target = s.letter;
+          break;
+        }
+      }
+    }
     if (target.isEmpty) {
       pendingHeavy = const PendingHeavy(
         kind: 'rebuild',
@@ -1926,102 +2039,6 @@ class Library extends ChangeNotifier {
     _invalidateCaches();
     notifyListeners();
     toast('已断开本机索引');
-  }
-
-  Future<void> _ingest(FolderSnapshot snapshot, {LibrarySource? target}) async {
-    scanning = true;
-    scanCount = 0;
-    scanNote = '正在更新媒体库…';
-    notifyListeners();
-
-    final stopwatch = Stopwatch()..start();
-    try {
-      final source = target ??
-          LibrarySource(
-            id: 'src_${DateTime.now().microsecondsSinceEpoch}',
-            name: snapshot.rootName,
-            addedAt: DateTime.now(),
-            ephemeral: true,
-          );
-      if (target == null) sources.add(source);
-
-      final existingItems =
-          items.where((i) => i.sourceId == source.id).toList();
-      final byRel = {for (final i in existingItems) i.rel: i};
-      final previous = <String, FileFingerprint>{
-        for (final i in existingItems)
-          i.rel: fingerprintOf(rel: i.rel, size: i.size, modified: i.when),
-      };
-      final incoming = <String, FileFingerprint>{
-        for (final f in snapshot.files)
-          f.rel: fingerprintOf(rel: f.rel, size: f.size, modified: f.modified),
-      };
-      final plan = imps.plan(source.id, incoming, previousOverride: previous);
-      final picked = snapshot.byRel;
-
-      // Removed files leave the index and their derived thumbnails.
-      for (final rel in plan.removed) {
-        final old = byRel[rel];
-        if (old == null) continue;
-        selected.remove(old.id);
-        _selectedItems.remove(old.id);
-        thumbs.invalidate(old);
-        items.removeWhere((i) => i.id == old.id);
-      }
-
-      final added = <MediaItem>[];
-      for (final entry in picked.entries) {
-        final rel = entry.key;
-        final file = entry.value;
-        if (!isCollectedExt(extOf(file.name))) continue;
-        final old = byRel[rel];
-        if (plan.unchanged.contains(rel)) {
-          // Renew the browser file reference without rerunning analysis.
-          old?.file = file.file;
-          continue;
-        }
-        if (plan.changed.contains(rel) && old != null) {
-          thumbs.invalidate(old);
-          old.rebind(file.file, size: file.size, modified: file.modified);
-          continue;
-        }
-        added.add(MediaItem(
-          sourceId: source.id,
-          rel: rel,
-          name: file.name,
-          dir: file.dir,
-          kind: kindForName(file.name),
-          size: file.size,
-          modified: file.modified,
-          createdAt: file.modified,
-          file: file.file,
-        ));
-      }
-
-      items.addAll(added);
-      source.count = items.where((i) => i.sourceId == source.id).length;
-      imps.commit(source.id, incoming, duration: stopwatch.elapsed);
-      _invalidateCaches();
-
-      scanCount = snapshot.files.length;
-      _lastIncremental = target != null;
-      scanNote = '';
-      scanning = false;
-      notifyListeners();
-      if (target == null) {
-        toast('已索引 ${added.length} 个文件');
-      } else if (plan.isNoop) {
-        toast('检查 ${snapshot.files.length} 个文件，没有检测到变化');
-      } else {
-        toast('检查 ${snapshot.files.length} 个文件：${plan.summary}');
-      }
-    } catch (e) {
-      imps.failCurrentStage(PipelineStage.identification);
-      scanning = false;
-      scanNote = '';
-      notifyListeners();
-      toast('导入失败：$e');
-    }
   }
 
   Future<void> loadDemo() async {
@@ -2091,7 +2108,6 @@ class Library extends ChangeNotifier {
     selected.clear();
     _selectedItems.clear();
     imps.clear();
-    _lastIncremental = false;
     localLoaded = 0;
     localNote = '';
     _invalidateCaches();
@@ -2123,7 +2139,9 @@ class Library extends ChangeNotifier {
       return s.name;
     }
     if (page.startsWith('drive:')) {
-      return '${page.substring(6).toUpperCase()} 盘';
+      final d = page.substring(6).toUpperCase();
+      final source = storageSourceForLetter(d);
+      return source?.name ?? '$d 盘';
     }
     if (page.startsWith('col:')) {
       final view = collectionById(page.substring(4));
@@ -2188,66 +2206,8 @@ class Library extends ChangeNotifier {
     return _driveLetters[c - 0x41];
   }
 
-  /// 侧栏用的盘符清单：按字母序，附带该盘可见条目数。
-  ///
-  /// 候选盘符只从索引里来（索引里出现过的盘才有内容可看），可用性用一次
-  /// `existsSync` 判定并按会话缓存。**这里不再起进程、不再扫 24 个盘符**：
-  /// 之前为 C..Z 每个盘符各跑一次 `Process.runSync('powershell')`，实测单次
-  /// 0.39–0.5s，一次 getter 就是 9.6–11.6s；而它挂在 `Sidebar.build` 上，
-  /// 于是每一次 Shell 重建（任何一次点击）都把 UI 线程按住十秒——
-  /// `_trace.log` 里就是连续的 `STALL 9791ms / 10159ms`。
-  List<({String letter, int count})> get drives {
-    final candidates =
-        _driveCounts.isEmpty ? _indexDriveLetters() : _driveCounts.keys;
-    final real = <String>[for (final l in candidates) if (_driveUsable(l)) l]
-      ..sort();
-    if (_driveCounts.isEmpty) {
-      return [for (final k in real) (letter: k, count: 0)];
-    }
-    return [for (final k in real) (letter: k, count: _driveCounts[k] ?? 0)];
-  }
-
-  /// 盘符可用性缓存：一次会话里每盘只探一次。
-  final Map<String, bool> _driveProbe = <String, bool>{};
-
-  /// 某个盘符此刻是否可读。
-  ///
-  /// `Directory('D:/').existsSync()` 在「设备未就绪」的盘上会抛
-  /// `FileSystemException`（实测 0ms 抛，不阻塞），权限不足同理——两种都按
-  /// 「不可用」处理：跳过这个盘，别让它把整面导航拖下水。
-  bool _driveUsable(String letter) {
-    final hit = _driveProbe[letter];
-    if (hit != null) return hit;
-    var ok = false;
-    try {
-      ok = Directory('$letter:/').existsSync();
-    } catch (_) {
-      ok = false;
-    }
-    _driveProbe[letter] = ok;
-    return ok;
-  }
-
-  /// 索引里出现过的盘符（`_driveCounts` 还没算完时才用）。按数据版本缓存，
-  /// 19 万条只在数据真变了之后扫一次。
-  int? _indexDriveLettersFor;
-  Set<String>? _indexDriveLettersCache;
-
-  Set<String> _indexDriveLetters() {
-    if (_indexDriveLettersFor == _version && _indexDriveLettersCache != null) {
-      return _indexDriveLettersCache!;
-    }
-    final s = <String>{};
-    for (final i in items) {
-      final d = driveOf(i);
-      if (d != null) s.add(d);
-    }
-    _indexDriveLettersFor = _version;
-    return _indexDriveLettersCache = s;
-  }
-
-  /* ---------------- 侧栏文件夹树：逐层懒加载，build 只读缓存 ----------------
-     侧栏「磁盘」下面是可逐层展开的真实目录树：展开盘 → 顶层目录 → 再往下。
+  /* ---------------- 侧栏目录树：逐层懒加载，build 只读缓存 ----------------
+     侧栏每个存储源下面是可逐层展开的真实目录树：展开盘 → 顶层目录 → 再往下。
      每层的子目录都在后台枚举、按目录缓存；没缓存时 build 只拿到 null（界面
      显示「载入中」）并排一次后台枚举，枚举完回填 + 通知重建。
 
@@ -2305,6 +2265,75 @@ class Library extends ChangeNotifier {
   /// （再减去被「关注度」隐去的部分）。
   int fileCountInDir(String path) => _dirFileCounts[normalizeDir(path)] ?? 0;
 
+  /// 这个文件夹是否被隐藏（含「上级被隐藏」：整棵子树都不在文件板块铺开）。
+  bool isFolderHidden(String path) {
+    final key = normalizeDir(path);
+    for (final h in hiddenFolders) {
+      final prefix = h.endsWith('/') ? h : '$h/';
+      if (key == h || key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  /// 只判断这一层自己有没有被点过「隐藏」。侧栏用它区分「我藏的」和
+  /// 「上级藏的」：后者恢复自己没有用，文案不能骗人。
+  bool isFolderSelfHidden(String path) =>
+      hiddenFolders.contains(normalizeDir(path));
+
+  /// 当前页是不是一个被隐藏的文件夹。空态要如实说明，而不是说「没有内容」。
+  bool get scopeFolderHidden =>
+      page.startsWith('path:') && isFolderHidden(page.substring(5));
+
+  bool _pathUnderHidden(String path) {
+    final key = normalizeDir(path);
+    for (final h in hiddenFolders) {
+      final prefix = h.endsWith('/') ? h : '$h/';
+      if (key == h || key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  /// 右键文件夹：决定这个文件夹出不出现在「文件板块」里。
+  ///
+  /// 隐藏只是把条目从内存视图里移走（连带子树），索引和磁盘都不动；
+  /// 恢复时从索引重新取回，不会触发重新扫描。
+  void toggleFolderHidden(String path) {
+    final key = normalizeDir(path);
+    // 盘根就是存储源：要它消失应该「移除存储源」，不是在这里藏。
+    if (key.length <= 3) return;
+    final wasHidden = hiddenFolders.remove(key);
+    if (!wasHidden) hiddenFolders.add(key);
+    _persistPrefs();
+    if (!wasHidden) {
+      final removedIds = <String>{};
+      items.removeWhere((i) {
+        if (!_pathUnderHidden(i.rel)) return false;
+        removedIds.add(i.id);
+        return true;
+      });
+      selected.removeAll(removedIds);
+      for (final id in removedIds) {
+        _selectedItems.remove(id);
+      }
+      _invalidateCaches();
+      notifyListeners();
+      toast('已从文件板块隐藏「${dirLabel(path)}」');
+      return;
+    }
+    _invalidateCaches();
+    notifyListeners();
+    if (_pathUnderHidden(key)) {
+      // 上级还藏着：这一层恢复也不会出现。保留它自己的隐藏标记，
+      // 免得以后恢复上级时把用户明确藏过的这一层顺手放出来。
+      hiddenFolders.add(key);
+      _persistPrefs();
+      toast('「${dirLabel(path)}」的上级文件夹仍被隐藏');
+      return;
+    }
+    toast('已恢复显示「${dirLabel(path)}」');
+    unawaited(refreshLocal());
+  }
+
   /// 某个目录的子目录：只读缓存。
   ///
   /// 返回 null 表示这一层还没枚举过（已经在后台排队），调用方显示「载入中」。
@@ -2327,7 +2356,7 @@ class Library extends ChangeNotifier {
       try {
         // 盘根先确认盘还在：无盘光驱/已拔掉的盘直接当空，不去碰 IO。
         final isDriveRoot = key.length == 3 && key.endsWith(':/');
-        if (!isDriveRoot || _driveUsable(key[0].toUpperCase())) {
+        if (!isDriveRoot || isDriveOnline(key[0].toUpperCase())) {
           final found = <Directory>[];
           final stream = Directory(displayPath)
               .list(followLinks: false)
@@ -2353,9 +2382,14 @@ class Library extends ChangeNotifier {
     }());
   }
 
+  /// 只跳过系统自己的元数据目录：它们不是用户的文件夹，列出来只会制造噪音。
+  /// 其余目录（包括 Windows、Program Files 这类）都要如实出现在左侧树上——
+  /// 导入颗粒度是卷，但用户操作和判断的层级是文件夹。
   static const Set<String> _skipTopFolderNames = {
-    'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData',
-    r'$Recycle.Bin', 'System Volume Information', 'PerfLogs', 'Recovery', 'Tempos',
+    r'$Recycle.Bin',
+    'System Volume Information',
+    'PerfLogs',
+    'Recovery',
   };
 
   void toggleTypeVisibility(String ext) {
@@ -2383,36 +2417,17 @@ class Library extends ChangeNotifier {
     toast('已恢复默认隐藏字符流文件（Markdown、文本、日志、字幕）');
   }
 
-  /// 「这台电脑」：整机入口。
+  /// 「这台电脑」：所有存储源的汇总入口。
   ///
-  /// 以前侧栏把盘符直接挂在「设备」这个标题下面，等于把「设备」和「磁盘」
-  /// 混成一件事；而「文件夹」里列的又是「本机」这个整机来源——三层关系全
-  /// 错位。现在页面口径跟着层级走：`device` = 整机，`drive:C` = 某个盘，
-  /// `source:*` = 用户添加的文件夹。
+  /// 页面口径跟着存储源走：`device` = 全部存储源，`drive:C` = 某一块本地
+  /// 载体（盘 / U 盘 / 映射网络盘），`path:C:/…` = 它里面的某个目录。
   static const String devicePage = 'device';
 
   /// 按盘、按来源的**同一口径**可见计数（随 `counts()` 一起刷新）。
-  /// 侧栏三层都用它，父节点才不会比子节点少。
   Map<String, int> get driveCounts => _driveCounts;
   Map<String, int> get sourceCounts => _sourceCounts;
   Map<String, int> _driveCounts = const {};
   Map<String, int> _sourceCounts = const {};
-
-  /// 用户手动添加、且不是「本机 / 示例库」的来源＝真正的文件夹。
-  List<LibrarySource> get folderSources =>
-      sources.where((s) => !s.isMachine && !s.isDemo).toList();
-
-  /// 某个盘下面挂着的文件夹（路径以 `X:\` 开头的那批来源）。
-  ///
-  /// 来源模型里没有存绝对路径（桌面端统一由本机索引服务喂数据，浏览器端只有
-  /// 文件夹名），所以这里只按「来源本身是否声明过盘符」来判断，判不出就
-  /// 留在「文件夹」这一层的顶层，不硬塞进某个盘。
-  List<LibrarySource> foldersOfDrive(String letter) {
-    final up = letter.toUpperCase();
-    return folderSources
-        .where((s) => s.id.toUpperCase().startsWith('$up:'))
-        .toList();
-  }
 
 
   List<MediaItem> filtered() => traceCalc('filtered', () {
@@ -3217,9 +3232,7 @@ class Library extends ChangeNotifier {
     _countsEpoch = epoch;
     _driveCounts = byDrive;
     _sourceCounts = bySource;
-    // 索引换了一版：盘符可用性与顶层目录都要重新探一次（新插的盘、拔掉的盘
-    // 都在这时对上）。旧条目先清掉，下一屏 build 会读空缓存并排一次后台枚举。
-    _driveProbe.clear();
+    // 索引换了一版：顶层目录缓存要重新枚举（新插的盘、拔掉的盘都在这时对上）。
     _dirChildren.clear();
     // 递归口径：把每个目录的直接计数沿祖先链累加上去。`fileCountInDir` 拿到
     // 的才是「这个目录连同所有子目录里的文件数」，和 path: 页的过滤口径一致。
@@ -3586,6 +3599,7 @@ class Library extends ChangeNotifier {
     var added = 0;
     for (final file in page.files) {
       if (!isCollectedExt(extOf(file.name))) continue;
+      if (_pathUnderHidden(file.path)) continue;
       if (!known.add(file.path)) continue;
       items.add(MediaItem(
         sourceId: source.id,
@@ -3635,7 +3649,6 @@ class Library extends ChangeNotifier {
           LibraryView.masonry,
           LibraryView.grid,
           LibraryView.timeline,
-          LibraryView.folder,
           LibraryView.list,
           LibraryView.table,
         ]
@@ -3671,8 +3684,8 @@ class Library extends ChangeNotifier {
   /// 当前视图到底吃不吃密度。
   ///
   /// 只有「一屏铺多少张」是密度能改的东西：瀑布流与网格改列宽，列表改行高。
-  /// 文件夹是树、时间轴是月格，两者都不读 [density]——它们的尺寸由层级和
-  /// 日历格子决定，塞一个密度档只会让按钮点了没反应，所以工具栏直接不给这个钮。
+  /// 时间轴是月格，尺寸由日历格子决定，塞一个密度档只会让按钮点了没反应，
+  /// 所以工具栏直接不给这个钮。
   bool get viewSupportsDensity => switch (view) {
         LibraryView.waterfall ||
         LibraryView.masonry ||
@@ -3681,7 +3694,7 @@ class Library extends ChangeNotifier {
           true,
         // 表格行高由「一格里放得下几个字」决定，不由「一屏铺几张」决定；
         // 给它挂一个密度档只会让单元格高度忽高忽低。
-        LibraryView.timeline || LibraryView.folder || LibraryView.table => false,
+        LibraryView.timeline || LibraryView.table => false,
       };
 
   void setCollectionRows(bool rows) {
@@ -4993,9 +5006,6 @@ class Library extends ChangeNotifier {
   }
 
   double get cacheHitRate => thumbs.cacheHitRate;
-  FileChangeSet? get lastChangeSet => imps.lastRun?.changes;
-  Duration? get lastIngestDuration => imps.lastDuration;
-  bool get lastIngestWasIncremental => _lastIncremental;
 
   Map<String, int> get kindStats {
     final m = <String, int>{};

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../library.dart';
+import '../core/library/storage_source.dart';
 import '../design/palette.dart';
 import '../design/theme_controller.dart';
 import '../design/tokens.dart';
@@ -13,6 +14,20 @@ import '../plat/perms.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'common.dart';
+
+/// 存储源按载体类型取图标。
+IconData _storageIcon(StorageSourceKind kind) => switch (kind) {
+      StorageSourceKind.localDisk => Icons.storage_rounded,
+      StorageSourceKind.removable => Icons.usb,
+      StorageSourceKind.networkShare => Icons.cloud_queue,
+      StorageSourceKind.nas => Icons.dns_outlined,
+      StorageSourceKind.iCloud ||
+      StorageSourceKind.cloudDrive ||
+      StorageSourceKind.objectBucket ||
+      StorageSourceKind.s3 ||
+      StorageSourceKind.ftp =>
+        Icons.cloud_outlined,
+    };
 
 /// Settings (PRD 2.1 §8): indexing, presentation, automation and privacy are
 /// separate groups; users control outcomes, not engine internals.
@@ -75,7 +90,7 @@ class SettingsPage extends StatelessWidget {
               subtitle: lib.localOnline
                   ? '${lib.localNote.isEmpty ? '等待索引…' : lib.localNote}${lib.localTotal > 0 ? ' · 已载入 ${lib.localLoaded} 个' : ''}'
                       '${lib.localTotal > lib.localLoaded ? '（搜索可覆盖全部）' : ''}'
-                  : '启动 Mediary 时若扫描服务未运行，可点右侧按钮重试；也可以继续用下方的「添加文件夹」。',
+                  : '启动 Mediary 时若扫描服务未运行，可点右侧按钮重试；也可以继续用下方的「添加存储源」。',
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -101,52 +116,48 @@ class SettingsPage extends StatelessWidget {
         ),
         _PermGroup(lib: lib),
         _Group(
-          title: '索引与文件夹',
-          info: '文件只在本地读取；索引属于当前会话，偏好和纠错保存在本机。',
+          title: '存储源',
+          info: '存储源 = 存储空间的逻辑分隔单位。本机磁盘、U 盘、映射网络盘各自是一个；'
+              '同一台机器可以同时接多个。移出存储源只影响显示，不删除磁盘上的文件。',
           children: [
-            for (final s in lib.sources)
+            for (final s in lib.storageSources)
               _Row(
-                icon: s.isDemo
-                    ? Icons.science_outlined
-                    : s.isMachine
-                        ? Icons.computer
-                        : Icons.folder_outlined,
+                icon: _storageIcon(s.kind),
                 title: s.name,
-                subtitle:
-                    '${lib.items.where((i) => i.sourceId == s.id).length} 个文件 · ${humanSize(lib.items.where((i) => i.sourceId == s.id).fold(0, (sum, i) => sum + i.size))}',
+                subtitle: s.isLocal
+                    ? '${lib.driveCounts[s.letter] ?? 0} 个文件 · '
+                        '${humanSize(lib.items.where((i) => Library.driveOf(i) == s.letter).fold(0, (sum, i) => sum + i.size))}'
+                        '${lib.isSourceOnline(s) ? '' : ' · 离线'}'
+                    : '${s.kind.label} · 当前版本未接入',
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                        s.isDemo
-                            ? '示例'
-                            : s.isMachine
-                                ? '全盘'
-                                : '本地',
-                        style: Tx.faint),
-                    if (!s.isDemo && !s.isMachine) ...[
+                    Text(s.isLocal ? s.kind.label : '未接入', style: Tx.faint),
+                    if (s.isLocal) ...[
                       const SizedBox(width: 8),
                       _Button(
-                          label: '重新扫描', onTap: () => lib.refreshSource(s.id)),
-                    ],
-                    if (s.isMachine) ...[
-                      const SizedBox(width: 8),
-                      _Button(
-                        label: lib.localScanning ? '扫描中…' : '刷新索引',
-                        onTap: lib.localScanning
+                        label: lib.heavyRunning ? '扫描中…' : '重新扫描',
+                        onTap: lib.heavyRunning
                             ? null
-                            : () => lib.refreshLocal(announce: true),
+                            : () => lib.rescanStorageSource(s),
                       ),
                     ],
+                    const SizedBox(width: 8),
+                    _Button(
+                      label: '移除',
+                      onTap: () => lib.removeStorageSource(s.id),
+                    ),
                   ],
                 ),
               ),
-            if (lib.sources.isEmpty)
-              Text('还没有文件夹', style: Tx.faint.copyWith(height: 1.6)),
+            if (lib.storageSources.isEmpty)
+              Text('还没有存储源', style: Tx.faint.copyWith(height: 1.6)),
             const SizedBox(height: 8),
             Row(
               children: [
-                _Button(label: '添加文件夹', onTap: () => lib.importFolder()),
+                _Button(
+                    label: '添加存储源',
+                    onTap: () => lib.requestAddStorageSource()),
                 const SizedBox(width: 8),
                 _Button(label: '载入示例库', onTap: () => lib.loadDemo()),
                 const SizedBox(width: 8),
@@ -165,20 +176,6 @@ class SettingsPage extends StatelessWidget {
                   '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
               trailing:
                   Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
-            ),
-            _Row(
-              icon: Icons.refresh,
-              title: '增量更新',
-              info: lib.lastChangeSet == null
-                  ? '再次添加同一文件夹时会先比对文件指纹，未变化的文件不重新分析。'
-                  : null,
-              subtitle: lib.lastChangeSet == null
-                  ? null
-                  : '上次检查 ${lib.lastChangeSet!.total} 个文件 · ${lib.lastChangeSet!.summary}',
-              trailing: Text(
-                lib.lastChangeSet == null ? '按需触发' : '只处理变化部分',
-                style: Tx.faint,
-              ),
             ),
           ],
         ),
@@ -209,7 +206,6 @@ class SettingsPage extends StatelessWidget {
                         LibraryView.masonry => '行式瀑布流',
                         LibraryView.grid => '网格',
                         LibraryView.timeline => '时间轴',
-                        LibraryView.folder => '文件夹',
                         LibraryView.list => '列表',
                         LibraryView.table => '表格',
                       },

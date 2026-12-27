@@ -42,7 +42,7 @@ void main() {
               child: Sidebar(
                 lib: lib,
                 collapsed: collapsed,
-                onAddDrive: () {},
+                onAddStorageSource: () {},
                 onToggleCollapsed: () {},
               ),
             ),
@@ -145,7 +145,7 @@ void main() {
           child: Sidebar(
             lib: lib,
             collapsed: true,
-            onAddDrive: () {},
+            onAddStorageSource: () {},
             onToggleCollapsed: () => toggled++,
           ),
         ),

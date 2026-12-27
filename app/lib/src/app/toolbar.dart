@@ -314,7 +314,6 @@ class Toolbar extends StatelessWidget {
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.waterfallRow, active: lib.view == LibraryView.masonry), active: lib.view == LibraryView.masonry, onTap: () => lib.setView(LibraryView.masonry), tooltip: '行式瀑布流'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.grid, active: lib.view == LibraryView.grid), active: lib.view == LibraryView.grid, onTap: () => lib.setView(LibraryView.grid), tooltip: '整齐网格'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.timeline, active: lib.view == LibraryView.timeline), active: lib.view == LibraryView.timeline, onTap: () => lib.setView(LibraryView.timeline), tooltip: '时间轴'),
-                _ViewButton(icon: _ViewGlyph(ViewGlyph.folder, active: lib.view == LibraryView.folder), active: lib.view == LibraryView.folder, onTap: () => lib.setView(LibraryView.folder), tooltip: '文件夹'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.list, active: lib.view == LibraryView.list), active: lib.view == LibraryView.list, onTap: () => lib.setView(LibraryView.list), tooltip: '列表'),
                 _ViewButton(icon: _ViewGlyph(ViewGlyph.table, active: lib.view == LibraryView.table), active: lib.view == LibraryView.table, onTap: () => lib.setView(LibraryView.table), tooltip: '表格'),
               ],
@@ -325,8 +324,8 @@ class Toolbar extends StatelessWidget {
           // 不展开成下拉：它只有三个值，而工具栏右侧已经没有空位再塞一个
           // 带文字的控件了；三根条的形态本身就在说明「一屏放几张」。
           //
-          // 只在吃密度的视图上出现：文件夹是树、时间轴是月格，两者的尺寸
-          // 由层级和日历格子决定，摆一个点了没反应的按钮比不摆更糟。
+          // 只在吃密度的视图上出现：时间轴的尺寸由月格决定，摆一个点了
+          // 没反应的按钮比不摆更糟。
           if (lib.viewSupportsDensity) _DensityButton(lib: lib),
             ],
           ),
@@ -466,14 +465,13 @@ class _ViewButtonState extends State<_ViewButton> {
   }
 }
 
-/// 视图图标的几何种类。七个图标全部手绘，不再混用 Material 图标。
+/// 视图图标的几何种类。六个图标全部手绘，不再混用 Material 图标。
 class ViewGlyph {
   const ViewGlyph._();
   static const waterfallCol = 0;
   static const waterfallRow = 1;
   static const grid = 2;
   static const timeline = 3;
-  static const folder = 4;
   static const list = 5;
   static const table = 6;
 }
@@ -583,18 +581,6 @@ class _ViewGlyph extends StatelessWidget {
                 const SizedBox(width: 1.5),
                 b(4.0, 3.5),
               ]),
-            ],
-          ),
-        );
-
-      // 文件夹：标签页 + 主体，两个圆角块叠出轮廓。宽度顶满、比别的矮一点点，
-      // 这是文件夹本身的形状，视觉面积与其余图标对齐。
-      case ViewGlyph.folder:
-        return canvas(
-          child: Stack(
-            children: [
-              Positioned(left: 0, top: 1.4, child: b(7.2, 3.0)),
-              Positioned(left: 0, top: 3.2, child: b(15, 10.2)),
             ],
           ),
         );

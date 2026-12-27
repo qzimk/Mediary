@@ -97,7 +97,7 @@ final List<SortOption> kSorts = [
 /// PRD 2.0 §10: All Files exposes stable layouts; Home decides adaptively.
 /// masonry = 行式（高度一致，Google 相册风）；waterfall = 列式（宽度一致，
 /// 竖图友好，小红书 / Pinterest 风）。
-enum LibraryView { masonry, waterfall, grid, timeline, list, folder, table }
+enum LibraryView { masonry, waterfall, grid, timeline, list, table }
 
 /// 视图的中文名：类型过滤、空态提示都要说人话。
 extension LibraryViewLabel on LibraryView {
@@ -107,7 +107,6 @@ extension LibraryViewLabel on LibraryView {
         LibraryView.grid => '整齐网格',
         LibraryView.timeline => '时间轴',
         LibraryView.list => '列表',
-        LibraryView.folder => '文件夹',
         LibraryView.table => '表格',
       };
 }

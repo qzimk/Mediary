@@ -15,8 +15,8 @@ import 'dart:typed_data';
 abstract class PickedFile {
   String get name;
 
-  /// 相对所在根目录的路径，永远用 `/` 分隔，首段是根目录名。
-  /// （与浏览器 `webkitRelativePath` 同形，`discoverFolder` 依赖这个形状。）
+  /// 相对所在根目录的路径，永远用 `/` 分隔，首段是根目录名
+  /// （与浏览器 `webkitRelativePath` 同形）。
   String get relativePath;
 
   int get size;
