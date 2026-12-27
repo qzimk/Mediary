@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../library.dart';
 import '../design/tokens.dart';
 import '../models.dart';
+import '../perf/frames.dart' show buildSpan;
 import '../theme.dart';
 import '../thumbs.dart';
 import 'collections.dart' show CoverMosaic;
@@ -29,10 +30,33 @@ class HomeFeed extends StatefulWidget {
 
 class _HomeFeedState extends State<HomeFeed> {
   final Set<String> _collapsed = {};
-  final Set<String> _why = {};
+
+  /// 首屏分帧铺开：当前允许铺几个模块。
+  ///
+  /// 一次进来要同时建 6 个模块，每个模块下面是一整条缩略图带，实测进页
+  /// p99 450–513ms（上限 400，`B3-智能首页`），其中 build 56–94ms、下一帧
+  /// 还要接着等 70–145ms——是「一帧把整页建完」的典型样子。
+  /// 模块之间是纵向顺序排列，先铺上面几个、下一帧再补下面的，不会推动已经
+  /// 画出来的内容（补进来的都在下方），用户看到的是「下面陆续到」，不是跳版。
+  static const int _revealStep = 2;
+  int _revealLimit = _revealStep;
+
+  void _revealMore(int total) {
+    if (!mounted || _revealLimit >= total) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _revealLimit >= total) return;
+      final next = _revealLimit + _revealStep;
+      setState(() => _revealLimit = next > total ? total : next);
+      _revealMore(total);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('home', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final lib = widget.lib;
     final modules = lib.homeModules();
     final hour = DateTime.now().hour;
@@ -53,14 +77,7 @@ class _HomeFeedState extends State<HomeFeed> {
     /// 所以离开首页再回来还是同一档。
     final view = lib.homeView;
 
-    final children = <Widget>[
-      _WelcomeLine(
-          lib: lib,
-          greet: greet,
-          previewable: previewable,
-          view: view,
-          onView: lib.setHomeView),
-    ];
+    final children = <Widget>[];
     if (view != 'modules') {
       children.add(const SizedBox(height: 40));
       children.add(_BrowseBody(
@@ -74,7 +91,8 @@ class _HomeFeedState extends State<HomeFeed> {
     } else if (modules.isEmpty) {
       children.add(_EmptyHome(lib: lib));
     } else {
-      for (var i = 0; i < modules.length; i++) {
+      final shown = _revealLimit < modules.length ? _revealLimit : modules.length;
+      for (var i = 0; i < shown; i++) {
         final module = modules[i];
         children.add(_ModuleCard(
           key: ValueKey(module.id),
@@ -82,12 +100,8 @@ class _HomeFeedState extends State<HomeFeed> {
           lib: lib,
           thumbs: widget.thumbs,
           collapsed: _collapsed.contains(module.id),
-          whyOpen: _why.contains(module.id),
           onToggleCollapse: () => setState(() {
             if (!_collapsed.remove(module.id)) _collapsed.add(module.id);
-          }),
-          onToggleWhy: () => setState(() {
-            if (!_why.remove(module.id)) _why.add(module.id);
           }),
           onHide: () => lib.setModuleHidden(module.id, true),
           onOpen: widget.onOpen,
@@ -97,22 +111,45 @@ class _HomeFeedState extends State<HomeFeed> {
         // 一整屏同密度的格子。只在第一块之后插一次，不跟每个模块重复。
         if (i == 0) children.add(_HomeSplit(lib: lib, onOpen: widget.onOpen));
       }
-      children.add(_StatusModule(lib: lib));
+      // 还没铺完就先不建底部状态条：它排在最后，跟着下一帧一起补，
+      // 免得「一帧建整页」又把这一帧撑起来。
+      if (shown >= modules.length) children.add(_StatusModule(lib: lib));
+      _revealMore(modules.length);
     }
 
-    return ScrollMemory(
-      lib: lib,
-      // 首页是模块墙，不是文件流：不做渐进载入。
-      progressive: false,
-      builder: (context, controller) => SingleChildScrollView(
-        controller: controller,
-        // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带（24）。
-        padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: children,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 顶部栏固定：日期、搜索入口、视图切换都不参与滚动。
+        // 首页往下翻三五屏之后，仍然要能一眼换视图、跳去搜索，所以它是这一页
+        // 的常驻顶层，不是第一段内容——跟着模块墙一起滚走，用户就得先滚回顶端。
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Insets.xl),
+          child: _WelcomeLine(
+              lib: lib,
+              greet: greet,
+              previewable: previewable,
+              view: view,
+              onView: lib.setHomeView),
         ),
-      ),
+        Expanded(
+          child: ScrollMemory(
+            lib: lib,
+            // 首页是模块墙，不是文件流：不做渐进载入。
+            progressive: false,
+            builder: (context, controller) => SingleChildScrollView(
+              controller: controller,
+              // 照原型 `.page`：左右 20、底 64；顶部留白由 welcome-line 自己带。
+              padding:
+                  const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x6l),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: children,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -141,53 +178,34 @@ class _WelcomeLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = lib.items.length;
-    final pct = total == 0 ? 0 : (previewable / total * 100).round();
     final now = DateTime.now();
     final date = '${now.year} / ${_two(now.month)} / ${_two(now.day)}';
     return Padding(
-      padding: const EdgeInsets.only(top: 24, bottom: 40),
+      // 欢迎块现在只剩一行日期：原来这里还有 24px 的招呼语和一行统计，
+      // 上 24 / 下 40 是照着那三行的重心留的。只剩一行时，40 就成了
+      // 首页顶部一块没人用的空白，收到 24（模块之间仍是 40）。
+      padding: const EdgeInsets.only(top: Insets.xl, bottom: Insets.x2l),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        // 左边一行日期、右边一颗搜索胶囊和一个视图切换，高度差一倍；
+        // 顶端对齐时日期会飘在上面，居中对齐才是同一条基线。
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$date · 本地索引已就绪',
+                  date,
                   style: Tx.faint.copyWith(
                     fontSize: 10,
                     letterSpacing: 0.8,
                     color: Pal.text4,
                   ),
                 ),
-                const SizedBox(height: 8),
-                // 24px / 500 / -0.02em：和原型 `.welcome-title` 同一档。
-                // 它是这一页唯一的标题，往下所有 section 名都回到 13px。
-                Text(
-                  '$greet，继续进入你的内容。',
-                  style: const TextStyle(
-                    fontSize: 24,
-                    height: 1.25,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: -0.48,
-                    color: Pal.text,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '$total 项内容 · $pct% 可直接预览 · ${lib.buildCollections().length} 个集合 · ${lib.sources.length} 个文件夹',
-                  style: Tx.faint.copyWith(color: Pal.text3, height: 1.5),
-                ),
               ],
             ),
           ),
           const SizedBox(width: 16),
-          // 搜索入口：Figma 首页顶上永远有一格搜索。这里不自造输入框，
-          // 点下去进「全部文件」——那边才有完整的结果页、过滤器与键盘流。
-          _HomeSearchPill(onTap: () => lib.setPage('all')),
-          const SizedBox(width: 10),
           // 三档视图：模块是「机器挑给我的」，网格/列表是「我自己翻」。
           _HomeViewSwitch(view: view, onView: onView),
         ],
@@ -203,9 +221,7 @@ class _ModuleCard extends StatelessWidget {
     required this.lib,
     required this.thumbs,
     required this.collapsed,
-    required this.whyOpen,
     required this.onToggleCollapse,
-    required this.onToggleWhy,
     required this.onHide,
     required this.onOpen,
   });
@@ -214,9 +230,7 @@ class _ModuleCard extends StatelessWidget {
   final Library lib;
   final ThumbEngine thumbs;
   final bool collapsed;
-  final bool whyOpen;
   final VoidCallback onToggleCollapse;
-  final VoidCallback onToggleWhy;
   final VoidCallback onHide;
   final void Function(MediaItem) onOpen;
 
@@ -234,7 +248,7 @@ class _ModuleCard extends StatelessWidget {
           child: Row(
             children: [
               Text(module.title,
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontSize: 13,
                       height: 1.1,
                       fontWeight: FontWeight.w500,
@@ -243,15 +257,7 @@ class _ModuleCard extends StatelessWidget {
               Text(module.caption, style: Tx.faint),
               const Spacer(),
               if (module.reason != null)
-                Tooltip(
-                  message: '为什么看到这些',
-                  child: SoftIconButton(
-                    icon: whyOpen ? Icons.info : Icons.info_outline,
-                    size: 24,
-                    active: whyOpen,
-                    onTap: onToggleWhy,
-                  ),
-                ),
+                InfoDot(text: '为什么看到这些：${module.reason!}'),
               SoftIconButton(
                 icon: collapsed ? Icons.expand_more : Icons.expand_less,
                 size: 24,
@@ -268,25 +274,6 @@ class _ModuleCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (whyOpen && module.reason != null)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: const Color(0x0FFFFFFF),
-              borderRadius: BorderRadius.circular(Radii.field),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.account_tree_outlined,
-                    size: 12, color: Pal.accent),
-                const SizedBox(width: 7),
-                Expanded(
-                    child: Text(module.reason!,
-                        style: Tx.faint.copyWith(height: 1.5))),
-              ],
-            ),
-          ),
         if (!collapsed) _body(),
       ],
     );
@@ -407,7 +394,7 @@ class _HomeSplit extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _splitLabel('最近试听', '预览过的音频'),
+                _splitLabel('最近试听'),
                 if (audios.isEmpty)
                   Text('还没有试听过音频', style: Tx.faint)
                 else
@@ -422,7 +409,7 @@ class _HomeSplit extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _splitLabel('继续阅读', '文档与文本'),
+                _splitLabel('继续阅读'),
                 if (docs.isEmpty)
                   Text('还没有打开过文档', style: Tx.faint)
                 else
@@ -436,19 +423,21 @@ class _HomeSplit extends StatelessWidget {
     );
   }
 
-  Widget _splitLabel(String name, String meta) {
+  Widget _splitLabel(String name, [String? meta]) {
     return SizedBox(
       height: 28,
       child: Row(
         children: [
           Text(name,
-              style: const TextStyle(
+              style: TextStyle(
                   fontSize: 13,
                   height: 1.1,
                   fontWeight: FontWeight.w500,
                   color: Pal.text)),
-          const SizedBox(width: 8),
-          Text(meta, style: Tx.faint),
+          if (meta != null) ...[
+            const SizedBox(width: 8),
+            Text(meta, style: Tx.faint),
+          ],
         ],
       ),
     );
@@ -486,7 +475,7 @@ class _AudioLine extends StatelessWidget {
                 borderRadius: BorderRadius.circular(Radii.pill),
                 border: Border.all(color: Pal.line, width: Strokes.hairline),
               ),
-              child: const Icon(Icons.play_arrow_rounded,
+              child: Icon(Icons.play_arrow_rounded,
                   size: 16, color: Pal.text2),
             ),
             const SizedBox(width: 12),
@@ -498,7 +487,7 @@ class _AudioLine extends StatelessWidget {
                   Text(item.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                           fontSize: 13, height: 1.3, color: Pal.text)),
                   const SizedBox(height: 2),
                   Text(item.dir,
@@ -593,7 +582,7 @@ class _ReadingCard extends StatelessWidget {
             Text(item.name,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                     fontSize: 17,
                     height: 1.35,
                     fontWeight: FontWeight.w500,
@@ -604,7 +593,7 @@ class _ReadingCard extends StatelessWidget {
             const SizedBox(height: 14),
             Row(
               children: [
-                const Icon(Icons.arrow_forward, size: 12, color: Pal.text3),
+                Icon(Icons.arrow_forward, size: 12, color: Pal.text3),
                 const SizedBox(width: 6),
                 Text('继续阅读', style: Tx.faint.copyWith(color: Pal.text3)),
               ],
@@ -616,103 +605,114 @@ class _ReadingCard extends StatelessWidget {
   }
 }
 
-/// 媒体带：左边一张大的，右边四张小的（2.2fr + 4×1fr，统一 218 高）。
-///
-/// 原来是 8 张等宽等高的小卡——八张一样大，就没有一张是「主角」，眼睛
-/// 不知道先落哪儿。Figma 那份首页靠一块大图立住版面，其余四张做陪衬，
-/// 一屏之内就有「主—次」的层次；顺带好处是同样宽度下每张图都更大。
-/// 首页右上角的三档视图切换。形态照 Figma 首页那排分段控件：一条 26 高的
-/// 胶囊底，选中项是一块略亮的实心片。放在标题行右侧的固定位置，不随内容滚动。
-/// 首页的搜索入口：一格「搜索内容」，点了进全部文件页。
-class _HomeSearchPill extends StatelessWidget {
-  const _HomeSearchPill({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return HoverBuilder(builder: (context, hover) {
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: hover ? const Color(0x14FFFFFF) : const Color(0x0AFFFFFF),
-              borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(color: Pal.line, width: Strokes.hairline),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.search,
-                    size: 13, color: hover ? Pal.text2 : Pal.text3),
-                const SizedBox(width: 6),
-                Text('搜索内容',
-                    style: Tx.faint
-                        .copyWith(color: hover ? Pal.text2 : Pal.text3)),
-              ],
-            ),
-          ),
-        ),
-      );
-    });
-  }
-}
-
+/// 首页右上角的三档视图切换。形态照 Figma 首页那排分段控件：一条 32 高的
+/// 槽，选中项是一块略亮的实心片。放在标题行右侧的固定位置，不随内容滚动。
 class _HomeViewSwitch extends StatelessWidget {
   const _HomeViewSwitch({required this.view, required this.onView});
   final String view;
   final void Function(String) onView;
 
   static const _items = <(String, String, IconData)>[
-    ('modules', '模块', Icons.auto_awesome),
+    ('modules', '模块', Icons.auto_awesome_rounded),
     ('grid', '网格', Icons.grid_view_rounded),
     ('list', '列表', Icons.view_list_rounded),
   ];
 
+  /// 槽高与内衬：和工具栏那排视图切换同一套几何（32 的槽、3 的内衬、
+  /// 里面 26 高的选中片），两处的分段控件读起来才是一家人。
+  static const double _slotH = 32;
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 26,
-      padding: const EdgeInsets.all(2),
+      height: _slotH,
+      padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: const Color(0x0AFFFFFF),
-        borderRadius: BorderRadius.circular(Radii.control),
-        border: Border.all(color: Pal.line, width: Strokes.hairline),
+        // 分段控件本身就是一条「浅槽」，槽和里面的钮靠填充深浅分层；
+        // 再围一条 1px 只会变成「槽外面还有一个盒子」。
+        color: Pal.bg1,
+        borderRadius: BorderRadius.circular(Radii.field),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final e in _items)
-            MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: () => onView(e.$1),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  decoration: BoxDecoration(
-                    color: view == e.$1
-                        ? const Color(0x1FFFFFFF)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(Radii.chip),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(e.$3,
-                          size: 12, color: view == e.$1 ? Pal.text : Pal.text4),
-                      const SizedBox(width: 5),
-                      Text(e.$2,
-                          style: TextStyle(
-                              fontSize: 11,
-                              color: view == e.$1 ? Pal.text : Pal.text3)),
-                    ],
-                  ),
+        children: [for (final e in _items) _seg(e)],
+      ),
+    );
+  }
+
+  Widget _seg((String, String, IconData) e) {
+    final active = view == e.$1;
+    return _SwitchSeg(
+      icon: e.$3,
+      label: e.$2,
+      active: active,
+      onTap: () => onView(e.$1),
+    );
+  }
+}
+
+/// 分段里的一颗：选中是实心浅面，悬停是更淡的一层，静止透明。
+///
+/// 原来这里没有悬停态——三颗等宽并排、只有选中那颗有底，鼠标扫过去毫无
+/// 回应，读起来像三个标签而不是三个按钮。
+class _SwitchSeg extends StatefulWidget {
+  const _SwitchSeg({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  State<_SwitchSeg> createState() => _SwitchSegState();
+}
+
+class _SwitchSegState extends State<_SwitchSeg> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.active;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: Motion.hoverOut,
+          curve: Motion.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active
+                ? Pal.bg3
+                : (_hover ? Pal.veilHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(Radii.control - 2),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon,
+                  size: 13, color: active ? Pal.text : Pal.text4),
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.2,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? Pal.text : Pal.text3,
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -794,7 +794,7 @@ class _BrowseBody extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text('全部内容',
+            Text('全部内容',
                 style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -824,11 +824,13 @@ class _BrowseBody extends StatelessWidget {
         if (base.length > shown.length)
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Text(
-              mutedNote > 0
-                  ? '这里只铺前 $_cap 项，不关注目录的 $mutedNote 项排在末尾；完整列表在「全部文件」。'
-                  : '这里只铺前 $_cap 项；完整列表与筛选在「全部文件」。',
-              style: Tx.faint,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: InfoDot(
+                text: mutedNote > 0
+                    ? '这里只铺前 $_cap 项，不关注目录的 $mutedNote 项排在末尾；完整列表在「全部文件」'
+                    : '这里只铺前 $_cap 项；完整列表与筛选在「全部文件」',
+              ),
             ),
           ),
       ],
@@ -858,13 +860,13 @@ class _TypeChip extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9),
             alignment: Alignment.center,
             decoration: BoxDecoration(
+              // 状态只靠填充表达：选中是一层浅面，未选中是透明的。
+              // 以前两颗胶囊都戴着描边（未选还带一条常态 Pal.line），一排小胶囊
+              // 变成一排线框，鼠标扫过时描边和填充一起变，看着像廉价的高亮。
               color: active
-                  ? const Color(0x1FFFFFFF)
-                  : (hover ? const Color(0x12FFFFFF) : Colors.transparent),
+                  ? Pal.veilPress
+                  : (hover ? Pal.line : Colors.transparent),
               borderRadius: BorderRadius.circular(Radii.pill),
-              border: Border.all(
-                  color: active ? const Color(0x26FFFFFF) : Pal.line,
-                  width: Strokes.hairline),
             ),
             child: Text(
               label,
@@ -1053,7 +1055,7 @@ class _BrowseRow extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 1),
             padding: const EdgeInsets.symmetric(horizontal: 6),
             decoration: BoxDecoration(
-              color: hover ? const Color(0x08FFFFFF) : Colors.transparent,
+              color: hover ? Pal.veilSoft : Colors.transparent,
               borderRadius: BorderRadius.circular(Radii.control),
             ),
             child: Row(
@@ -1212,7 +1214,7 @@ class _ListBody extends StatelessWidget {
                 margin: const EdgeInsets.only(bottom: 2),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                 decoration: BoxDecoration(
-                  color: hover ? const Color(0x08FFFFFF) : Colors.transparent,
+                  color: hover ? Pal.veilSoft : Colors.transparent,
                   borderRadius: BorderRadius.circular(Radii.control),
                 ),
                 child: Row(
@@ -1277,10 +1279,10 @@ class _CollectionsRow extends StatelessWidget {
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
                     decoration: BoxDecoration(
+                      // 封面卡是「贴在画布上的一块面」：hover 只压深一层遮罩
+                      // （见下面那个 AnimatedOpacity），不再额外描一圈白边。
                       borderRadius: BorderRadius.circular(Radii.card),
-                      border: Border.all(
-                          color: hover ? Pal.accentLine : Colors.transparent),
-                      color: Pal.bg2,
+                      color: hover ? Pal.bg3 : Pal.bg2,
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: Stack(
@@ -1291,12 +1293,12 @@ class _CollectionsRow extends StatelessWidget {
                             opacity: 0.62,
                             child: CoverMosaic(view: view, thumbs: lib.thumbs),
                           ),
-                        const DecoratedBox(
+                        DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: [Color(0x0D0B0D10), Color(0xF20B0D10)],
+                              colors: [Pal.mediaVeil, Pal.mediaScrimStrong],
                             ),
                           ),
                         ),
@@ -1318,7 +1320,7 @@ class _CollectionsRow extends StatelessWidget {
                                   ),
                                   const Spacer(),
                                   Text('${view.count}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w600,
                                           color: Pal.text)),
@@ -1417,10 +1419,10 @@ class _HomeTileState extends State<HomeTile> {
                       child: Container(
                         width: 30,
                         height: 30,
-                        decoration: const BoxDecoration(
-                            color: Color(0x99080A0D), shape: BoxShape.circle),
-                        child: const Icon(Icons.play_arrow_rounded,
-                            size: 18, color: Color(0xE6FFFFFF)),
+                        decoration: BoxDecoration(
+                            color: Pal.mediaScrimSoft, shape: BoxShape.circle),
+                        child: Icon(Icons.play_arrow_rounded,
+                            size: 18, color: Pal.inkHigh),
                       ),
                     ),
                   // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
@@ -1432,11 +1434,11 @@ class _HomeTileState extends State<HomeTile> {
                       bottom: 0,
                       child: Container(
                         padding: const EdgeInsets.fromLTRB(8, 18, 8, 6),
-                        decoration: const BoxDecoration(
+                        decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Color(0x00000000), Color(0xD9000000)],
+                            colors: [Colors.transparent, Pal.shadowHeavy],
                           ),
                         ),
                         child: Column(
@@ -1452,8 +1454,8 @@ class _HomeTileState extends State<HomeTile> {
                                 '${item.kind.label} · ${fmtDate(item.when)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 8.5, color: Color(0x99FFFFFF)),
+                                style: TextStyle(
+                                    fontSize: 8.5, color: Pal.ink),
                               ),
                           ],
                         ),
@@ -1478,10 +1480,10 @@ class _HomeTileState extends State<HomeTile> {
                           height: 18,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                              color: const Color(0xCC0A0C0F),
+                              color: Pal.mediaWellSoft,
                               borderRadius: BorderRadius.circular(Radii.chip)),
-                          child: const Icon(Icons.more_horiz_rounded,
-                              size: 14, color: Color(0xE6FFFFFF)),
+                          child: Icon(Icons.more_horiz_rounded,
+                              size: 14, color: Pal.inkHigh),
                         ),
                       ),
                     )
@@ -1495,11 +1497,11 @@ class _HomeTileState extends State<HomeTile> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 4, vertical: 1.5),
                         decoration: BoxDecoration(
-                            color: const Color(0xB30A0C0F),
+                            color: Pal.mediaScrim,
                             borderRadius: BorderRadius.circular(Radii.chip)),
                         child: Text(fmtDur(item.duration!),
-                            style: const TextStyle(
-                                fontSize: 8.5, color: Color(0xE6FFFFFF))),
+                            style: TextStyle(
+                                fontSize: 8.5, color: Pal.inkHigh)),
                       ),
                     ),
                 ],
@@ -1522,13 +1524,13 @@ class _StatusModule extends StatelessWidget {
     final unavailable = lib.unavailableCount;
     final rows = [
       ('已进入媒体库', '${lib.items.length}', Icons.inventory_2_outlined),
-      ('预览已就绪', '$ready', Icons.visibility_outlined),
+      ('缩略图已就绪', '$ready', Icons.visibility_outlined),
       ('部分暂不可用', '$unavailable', Icons.hourglass_empty),
     ];
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: const Color(0x08FFFFFF),
+        color: Pal.veilSoft,
         borderRadius: BorderRadius.circular(Radii.panel),
       ),
       child: Column(
@@ -1536,13 +1538,13 @@ class _StatusModule extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.monitor_heart_outlined,
+              Icon(Icons.monitor_heart_outlined,
                   size: 13, color: Pal.text3),
               const SizedBox(width: 7),
-              const Text('内容状态',
+              Text('内容状态',
                   style: TextStyle(fontSize: 12, color: Pal.text2)),
               const Spacer(),
-              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览',
+              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接打开',
                   style: Tx.faint),
             ],
           ),
@@ -1584,19 +1586,18 @@ class _EmptyHome extends StatelessWidget {
       ),
       child: Column(
         children: [
-          const Icon(Icons.auto_awesome, size: 26, color: Pal.accent),
+          Icon(Icons.auto_awesome, size: 26, color: Pal.accent),
           const SizedBox(height: 10),
-          const Text('还没有可以编排的内容',
+          Text('还没有可以编排的内容',
               style: TextStyle(
                   fontSize: 15, color: Pal.text, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 6),
-          Text('添加一个文件夹，或载入示例库，首页会按时间、目录和内容类别自动生成模块。',
-              style: Tx.dim.copyWith(color: Pal.text3)),
           const SizedBox(height: 14),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _MiniButton(label: '添加文件夹', onTap: () => lib.importFolder()),
+              _MiniButton(
+                  label: '添加存储源',
+                  onTap: () => lib.requestAddStorageSource()),
               const SizedBox(width: 8),
               _MiniButton(label: '载入示例库', onTap: () => lib.loadDemo()),
             ],
@@ -1619,12 +1620,14 @@ class _MiniButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          color: const Color(0x1FE8B473),
+          // 换 zinc 之前那版是暖琥珀，一屏中性灰里只有它是黄的；
+          // 同时它又戴着一条 accent 描边，「填充 + 描边」两套状态表达叠在一起。
+          // 收敛成：浅白面 + 无描边。
+          color: Pal.accentSoft,
           borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: Pal.accentLine),
         ),
         child: Text(label,
-            style: const TextStyle(fontSize: 12, color: Pal.accent2)),
+            style: TextStyle(fontSize: 12, color: Pal.accent2)),
       ),
     );
   }

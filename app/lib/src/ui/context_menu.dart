@@ -107,7 +107,7 @@ Future<void> showFileMenu(
 }) {
   final fav = lib.isFav(item);
   return showItemMenu(context, [
-    ItemMenuItem('打开预览', Icons.open_in_full, () => onOpen?.call()),
+    ItemMenuItem('打开', Icons.open_in_full, () => onOpen?.call()),
     ItemMenuItem('复制文件名', Icons.content_copy, () async {
       await Clipboard.setData(ClipboardData(text: item.name));
       lib.toast('已复制文件名');
@@ -201,9 +201,9 @@ class _MenuLayerState extends State<_MenuLayer> {
                 color: Pal.bg2,
                 borderRadius: BorderRadius.circular(Radii.panel),
                 border: Border.all(color: Pal.line),
-                boxShadow: const [
+                boxShadow: [
                   BoxShadow(
-                      color: Color(0x99000000),
+                      color: Pal.shadowStrong,
                       blurRadius: 24,
                       offset: Offset(0, 10)),
                 ],
@@ -257,7 +257,7 @@ class _MenuRowState extends State<_MenuRow> {
           margin: const EdgeInsets.symmetric(horizontal: 4),
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
-            color: _hover ? const Color(0x0FFFFFFF) : Colors.transparent,
+            color: _hover ? Pal.veilHover : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
