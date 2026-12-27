@@ -16,9 +16,11 @@ fi
 
 tmp=$(mktemp 2>/dev/null || echo "/tmp/mediary-prepush.$$")
 cat > "$tmp"
+# PowerShell 不认 Git Bash 的 /tmp/...，转成 Windows 路径再传。
+tmp_win=$(cygpath -w "$tmp" 2>/dev/null || echo "$tmp")
 
 echo "[Mediary] pre-push: 隐私过滤扫描 test/private_scan.ps1 ..."
-"$PS_BIN" $PS_ARGS -File "$root/test/private_scan.ps1" -RangeFile "$tmp"
+"$PS_BIN" $PS_ARGS -File "$root/test/private_scan.ps1" -RangeFile "$tmp_win"
 scan=$?
 if [ $scan -ne 0 ]; then
   rm -f "$tmp"
@@ -30,7 +32,7 @@ echo "[Mediary] pre-push: 跑全量门禁 test/gate.ps1 -Push ..."
 "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Push
 code=$?
 
-"$PS_BIN" $PS_ARGS -File "$root/test/gate_note.ps1" -RecordPush -ExitCode "$code" -RangeFile "$tmp"
+"$PS_BIN" $PS_ARGS -File "$root/test/gate_note.ps1" -RecordPush -ExitCode "$code" -RangeFile "$tmp_win"
 rm -f "$tmp"
 
 if [ $code -ne 0 ]; then

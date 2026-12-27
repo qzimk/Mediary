@@ -26,6 +26,9 @@ function Invoke-Git([string[]]$a) { & git -C $root -c core.quotepath=false @a 2>
 
 # ---- 1. 收集要扫的范围 ----
 $revs = New-Object System.Collections.Generic.List[string]
+if ($RangeFile -and -not (Test-Path -LiteralPath $RangeFile)) {
+  Write-Host "[private-scan] 范围文件不可见（$RangeFile），回退到 $Range" -ForegroundColor DarkYellow
+}
 if ($RangeFile -and (Test-Path -LiteralPath $RangeFile)) {
   foreach ($line in Get-Content -LiteralPath $RangeFile) {
     $parts = @($line -split '\s+' | Where-Object { $_ -ne '' })
@@ -89,16 +92,16 @@ foreach ($f in $scanFiles) {
 
     # 2.1 带真实用户名的绝对路径（Windows / macOS / Linux）。
     foreach ($m in [regex]::Matches($ln, '(?i)([A-Z]:[\\/]+Users[\\/]+)([^\\/\s"''<>]+)')) {
-      $name = $m.Groups[2].Value
-      if ($allowUsers -notcontains $name.ToLowerInvariant() -and $name -notmatch '^[%<]') {
-        $hits.Add("${f}:$lineNo 本机用户路径：$($m.Value)")
+      $name = ($m.Groups[2].Value -replace '[^\w.-]+$', '')
+      if ($name -and $allowUsers -notcontains $name.ToLowerInvariant() -and $name -notmatch '^[%<]') {
+        $hits.Add("${f}:$lineNo 本机用户路径：$($m.Groups[1].Value)$name")
         $pathHit = $true
       }
     }
-    foreach ($m in [regex]::Matches($ln, '(?i)(/(?:home|Users)/)([^/\s"''<>]+)')) {
-      $name = $m.Groups[2].Value
-      if ($allowUsers -notcontains $name.ToLowerInvariant() -and $name -notmatch '^[%<]' -and $name -ne 'Shared') {
-        $hits.Add("${f}:$lineNo 本机用户路径：$($m.Value)")
+    foreach ($m in [regex]::Matches($ln, '(?i)(?<![A-Za-z]:)(/(?:home|Users)/)([^/\s"''<>]+)')) {
+      $name = ($m.Groups[2].Value -replace '[^\w.-]+$', '')
+      if ($name -and $allowUsers -notcontains $name.ToLowerInvariant() -and $name -notmatch '^[%<]' -and $name -ne 'Shared') {
+        $hits.Add("${f}:$lineNo 本机用户路径：$($m.Groups[1].Value)$name")
         $pathHit = $true
       }
     }
