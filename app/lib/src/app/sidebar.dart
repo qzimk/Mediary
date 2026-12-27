@@ -7,18 +7,28 @@ class Sidebar extends StatelessWidget {
   const Sidebar({
     super.key,
     required this.lib,
-    required this.onAddFolder,
+    required this.onAddStorageSource,
+    required this.onOpenItem,
     this.collapsed = false,
     this.onToggleCollapsed,
   });
   final Library lib;
-  final VoidCallback onAddFolder;
+
+  /// 添加一个存储源（一块盘 / 一个 U 盘 / 一个网络位置，或其它载体入口）。
+  final VoidCallback onAddStorageSource;
+
+  /// 播放模块里点到视频/动图时开预览（音频走常驻引擎，不进预览）。
+  final void Function(MediaItem item) onOpenItem;
   /// 双形态：折叠后只留图标（64 宽），把横向空间让给内容。
   final bool collapsed;
   final VoidCallback? onToggleCollapsed;
 
   @override
   Widget build(BuildContext context) {
+    return buildSpan('sidebar', () => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final counts = lib.counts();
     // 侧栏只认「钉固」：没钉过的集合一律不出现在导航里，避免侧栏被
     // 二三十个自动集合淹没。钉固读取实时状态，不依赖集合重算。
@@ -34,7 +44,7 @@ class Sidebar extends StatelessWidget {
       decoration: BoxDecoration(
         color: Pal.bg,
         border: Border(
-            right: BorderSide(color: collapsed ? const Color(0x0AFFFFFF) : Pal.line)),
+            right: BorderSide(color: collapsed ? Pal.veil : Pal.line)),
       ),
       child: collapsed
           ? _collapsedBody(counts, pinnedCollections)
@@ -66,7 +76,7 @@ class Sidebar extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Mediary',
+                      Text('Mediary',
                           style: TextStyle(
                               fontSize: 15,
                               height: 1.1,
@@ -109,67 +119,60 @@ class Sidebar extends StatelessWidget {
                   onTap: () => lib.setPage(page.id),
                 ),
               const SizedBox(height: 14),
-              // 设备 → 磁盘 → 文件夹，是三层关系，不能摊成三个并列标题。
-              //
-              // 以前这里是「设备」标题下面直接列 C 盘 / E 盘，而「文件夹」那
-              // 一组列的是「本机」——一个整机来源。结果三层被搅成两锅粥：
-              // 设备这一栏里全是磁盘，磁盘这一层根本不存在，文件夹里放着的
-              // 却是设备本身。现在按真实层级排：整机是父节点，盘挂在它下面，
-              // 用户添加的文件夹再挂在盘下面，缩进一级一级退。
-              _sectionHeader('设备'),
+              // 「存储源」是这一栏唯一的载体分组。板块顶端平行排着各个存储源：
+              // 「本机」是其中一个（它自己的固定盘缩进排在它下面），后面加进来
+              // 的 U 盘 / 映射网络盘 / iCloud / 云盘 / 存储桶 / NAS / S3 / FTP
+              // 与「本机」同层，不挂在本机底下。这里不再有「添加文件夹」：用户
+              // 登记的是「哪块存储接进来」，而不是「挑哪个目录」。
+              _sectionHeader('存储源',
+                  trailing: SoftIconButton(
+                      icon: Icons.add,
+                      size: 22,
+                      onTap: onAddStorageSource,
+                      tooltip: '添加存储源')),
               _NavItem(
                 icon: Icons.computer_outlined,
-                label: '这台电脑',
+                label: '本机',
                 count: counts['all'],
                 active: lib.page == Library.devicePage,
                 onTap: () => lib.setPage(Library.devicePage),
               ),
-              _sectionHeader('磁盘', indent: Insets.lg),
-              if (lib.drives.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(9 + Insets.lg, 2, 9, 8),
-                  child: Text('还没有盘符\n先让本机索引服务跑完一轮', style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
-                )
-              else
-                for (final d in lib.drives) ...[
-                  _NavItem(
-                    icon: Icons.storage_rounded,
-                    label: '${d.letter} 盘',
-                    count: d.count,
-                    indent: Insets.lg,
-                    active: lib.page == 'drive:${d.letter}',
-                    onTap: () => lib.setPage('drive:${d.letter}'),
+              if (lib.storageSources.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(9, 2, 9, 8),
+                  child: GestureDetector(
+                    onTap: onAddStorageSource,
+                    child: Text('还没有存储源 · 点 ＋ 添加本机磁盘或其它存储',
+                        style: TextStyle(
+                            fontSize: 10, color: Pal.text4, height: 1.7)),
                   ),
-                  for (final dir in lib.realTopFoldersOfDrive(d.letter))
-                    _NavItem(
-                      icon: Icons.folder_outlined,
-                      label: dir.path.replaceAll('\\', '/').split('/').last,
-                      indent: Insets.x3l,
-                      active: lib.page == 'path:${dir.path}',
-                      onTap: () => lib.setPage('path:${dir.path}'),
+                )
+              else ...[
+                // 本机的固定盘：缩进一层，挂在「本机」下面。
+                for (final source in lib.storageSources)
+                  if (source.kind.isFixedDisk && source.letter.isNotEmpty)
+                    _FolderNode(
+                      lib: lib,
+                      path: '${source.letter}:/',
+                      indent: Insets.lg,
+                      isDrive: true,
+                      offline: !lib.isDriveOnline(source.letter),
+                      count: lib.driveCounts[source.letter] ?? 0,
                     ),
-                ],
-              _sectionHeader('文件夹',
-                  indent: Insets.x3l,
-                  trailing: SoftIconButton(
-                      icon: Icons.add, size: 22, onTap: onAddFolder, tooltip: '添加文件夹')),
-              if (lib.folderSources.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(9 + Insets.x3l, 2, 9, 8),
-                  child: Text('还没有添加文件夹\n整机文件已经在上面两层的索引里',
-                      style: TextStyle(fontSize: 10, color: Pal.text4, height: 1.7)),
-                )
-              else
-                for (final source in lib.folderSources)
-                  _SourceItem(
-                    lib: lib,
-                    id: source.id,
-                    name: source.name,
-                    count: lib.sourceCounts[source.id] ?? 0,
-                    active: lib.page == 'source:${source.id}',
-                    isDemo: source.isDemo,
-                    indent: Insets.x3l,
-                  ),
+                // 后加的存储源：与「本机」平行，同在板块顶端这一层。
+                for (final source in lib.storageSources)
+                  if (!source.kind.isFixedDisk)
+                    if (source.isLocal && source.letter.isNotEmpty)
+                      _FolderNode(
+                        lib: lib,
+                        path: '${source.letter}:/',
+                        isDrive: true,
+                        offline: !lib.isDriveOnline(source.letter),
+                        count: lib.driveCounts[source.letter] ?? 0,
+                      )
+                    else
+                      _RemoteSourceRow(lib: lib, source: source),
+              ],
               for (final page in kCenterPages)
                 _NavItem(
                   icon: page.icon,
@@ -195,15 +198,15 @@ class Sidebar extends StatelessWidget {
                     margin: const EdgeInsets.fromLTRB(4, 2, 4, 2),
                     padding: const EdgeInsets.fromLTRB(8, 8, 8, 9),
                     decoration: BoxDecoration(
-                      color: const Color(0x06FFFFFF),
+                      color: Pal.veilFaint,
                       borderRadius: BorderRadius.circular(Radii.control),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
+                        Icon(Icons.push_pin_outlined, size: 12, color: Pal.text4),
                         const SizedBox(width: 6),
                         Expanded(
-                          child: Text('还没有钉固的集合\n在内容集合卡片的「⋯」里钉固',
+                          child: Text('还没有钉固的集合',
                               style: Tx.faint.copyWith(fontSize: 10, height: 1.55)),
                         ),
                       ],
@@ -234,41 +237,23 @@ class Sidebar extends StatelessWidget {
         ),
         Container(
           padding: const EdgeInsets.all(12),
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             border: Border(top: BorderSide(color: Pal.line)),
-            color: Color(0x05FFFFFF),
+            color: Pal.veilFaint,
           ),
           child: Column(
             children: [
-              GestureDetector(
-                onTap: lib.scanning ? null : onAddFolder,
-                child: Container(
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: const Color(0x1FE8B473),
-                    borderRadius: BorderRadius.circular(Radii.control),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // 这里以前是一颗 13px 的 `CircularProgressIndicator`。它一出现
-                      // 就是无限循环动画：只要它在树上，引擎就按刷新率出整窗帧（这台
-                      // 165 Hz 机器实测 1.6 个核）。而这颗星星点亮的时长并不固定——
-                      // 读 8000 条的索引、导入一个几万文件的文件夹、或者应用挂在后台
-                      // 等一轮全盘扫描收尾，都能是几十秒到几分钟，用户看到的就是
-                      // 「一直在转，整个应用跟着卡」。改静态同步图标 + 同一句文案：
-                      // 信息一点没少，代价是零帧。符合《设计系统》第 6 条——转圈只
-                      // 留给「单点、明确知道在等某个具体结果」的位置，不用于批量任务。
-                      if (lib.scanning)
-                        const Icon(Icons.sync, size: 14, color: Pal.accent2)
-                      else
-                        const Icon(Icons.folder_open, size: 14, color: Pal.accent2),
-                      const SizedBox(width: 7),
-                      Text(lib.scanning ? '正在更新…' : '添加文件夹', style: const TextStyle(fontSize: 12, color: Pal.accent2)),
-                    ],
-                  ),
-                ),
-              ),
+              // 常驻播放模块替掉原「添加存储源」按钮（添加入口在存储源板块
+              // 标题的 ＋ 上）。索引进行中在模块下方一行交代，不占按钮位。
+              PlayBar(lib: lib, onOpen: onOpenItem),
+              if (lib.heavyRunning) ...[
+                const SizedBox(height: 6),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(Icons.sync, size: 12, color: Pal.text3),
+                  const SizedBox(width: 6),
+                  Text('正在索引…', style: TextStyle(fontSize: 11, color: Pal.text3)),
+                ]),
+              ],
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -278,7 +263,7 @@ class Sidebar extends StatelessWidget {
                     '视觉 ${lib.centerCount(MediaCenter.visual)} · 听觉 ${lib.centerCount(MediaCenter.audio)}',
                     style: Tx.faint.copyWith(fontSize: 10),
                   ),
-                  Text('其它可预览 ${lib.centerCount(MediaCenter.other)}',
+                  Text('其它可打开 ${lib.centerCount(MediaCenter.other)}',
                       style: Tx.faint.copyWith(fontSize: 10)),
                 ],
               ),
@@ -300,16 +285,29 @@ class Sidebar extends StatelessWidget {
             child: Tooltip(
               message: '展开侧栏',
               waitDuration: const Duration(milliseconds: 300),
-              child: GestureDetector(
-                onTap: onToggleCollapsed,
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  alignment: Alignment.center,
-                  // 图形品牌位：Figma 原型那枚 M 字标（见 MediaryMark）。
-                  // 展开态在字标左边是同一枚，20px；折叠轨这一枚 20px 居中，
-                  // 因为 56 的轨道上左右各 12，32 的热区里再居中就对得上网格。
-                  child: const MediaryMark(size: 20),
+              child: HoverBuilder(
+                // 光标保持默认：这是「字标 + 展开」的复合位，形状本身已经读得出
+                // 是控件，再叠一个手型只是噪音（和轨道里那些纯图标项不同）。
+                // 但悬停必须有反馈——用和导航项同一套填充（0x0AFFFFFF 圆角面），
+                // 不加描边、不改色相、不加粗边。
+                cursor: SystemMouseCursors.basic,
+                builder: (BuildContext context, bool hovering) => GestureDetector(
+                  onTap: onToggleCollapsed,
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: hovering
+                          ? Pal.veil
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(Radii.control),
+                    ),
+                    // 图形品牌位：Figma 原型那枚 M 字标（见 MediaryMark）。
+                    // 展开态在字标左边是同一枚，20px；折叠轨这一枚 20px 居中，
+                    // 和下面那列图标同一个中心线（56 / 2 = 28）。
+                    child: const MediaryMark(size: 20),
+                  ),
                 ),
               ),
             ),
@@ -353,28 +351,31 @@ class Sidebar extends StatelessWidget {
                   },
                 ),
               _GapRule(),
-              // 折叠态同样按「设备 → 磁盘 → 文件夹」排：整机一枚、盘符若干、
-              // 用户添加的文件夹跟在后面。这里只有图标，层级靠分隔线表达。
+              // 折叠态同样按「存储源」排：「本机」一枚、它的固定盘若干、后加的
+              // 存储源与本机平行跟在后面。这里只有图标，载体类型靠形状表达。
               _NavIcon(
                 icon: Icons.computer_outlined,
-                label: '这台电脑',
+                label: '本机',
                 active: lib.page == Library.devicePage,
                 onTap: () => lib.setPage(Library.devicePage),
               ),
-              for (final d in lib.drives)
-                _NavIcon(
-                  icon: Icons.storage_rounded,
-                  label: '${d.letter} 盘',
-                  active: lib.page == 'drive:${d.letter}',
-                  onTap: () => lib.setPage('drive:${d.letter}'),
-                ),
-              if (lib.folderSources.isNotEmpty)
-                for (final source in lib.folderSources)
+              // 折叠态同样能到目录：56 宽的轨道放不下树，点存储源弹出一块
+              // 同样由 `folderChildren` 驱动的小面板（见 _DriveRailItem），
+              // 折叠/展开两个形态吃到的是同一份目录缓存。
+              for (final source in lib.storageSources)
+                if (source.isLocal && source.letter.isNotEmpty)
+                  _DriveRailItem(
+                    lib: lib,
+                    letter: source.letter,
+                    offline: !lib.isDriveOnline(source.letter),
+                  )
+                else
                   _NavIcon(
-                    icon: Icons.folder_outlined,
-                    label: source.name,
-                    active: lib.page == 'source:${source.id}',
-                    onTap: () => lib.setPage('source:${source.id}'),
+                    icon: Icons.cloud_off_outlined,
+                    label: '${source.name} · 未接入',
+                    active: false,
+                    onTap: () =>
+                        lib.toast('「${source.kind.label}」当前版本未接入'),
                   ),
             ],
           ),
@@ -382,11 +383,14 @@ class Sidebar extends StatelessWidget {
         Container(
           padding: const EdgeInsets.only(bottom: 10),
           child: Center(
-            child: _NavIcon(
-              icon: lib.scanning ? Icons.hourglass_top : Icons.create_new_folder_outlined,
-              label: lib.scanning ? '正在更新…' : '添加文件夹',
-              active: false,
-              onTap: lib.scanning ? null : onAddFolder,
+            child: AnimatedBuilder(
+              animation: PlaybackEngine.i,
+              builder: (context, _) => _NavIcon(
+                icon: PlaybackEngine.i.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                label: PlaybackEngine.i.current == null ? '播放队列（空）' : (PlaybackEngine.i.playing ? '暂停' : '播放'),
+                active: PlaybackEngine.i.playing,
+                onTap: PlaybackEngine.i.current == null ? null : PlaybackEngine.i.toggle,
+              ),
             ),
           ),
         ),
@@ -402,7 +406,7 @@ class Sidebar extends StatelessWidget {
 /// 标签——正是「AI 生成的界面」最好认的一处排版。Figma 的 section-name 是
 /// 12px medium，读起来是目录项，不是装饰。
 TextStyle _sectionStyle() =>
-    const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
+    TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Pal.text3, height: 1.2);
 
 /// 分组头：固定 28 高、上边距 16、下边距 4。
 ///
@@ -470,34 +474,43 @@ class _NavIconState extends State<_NavIcon> {
           // 几乎分不出来；一条贴着栏左沿的白条，扫一眼就知道「现在在哪」。
           child: SizedBox(
             height: 34,
-            child: Row(
+            child: Stack(
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  width: 2,
-                  height: active ? 14 : 0,
-                  margin: const EdgeInsets.only(left: 5, right: 1),
-                  decoration: BoxDecoration(
-                    color: Pal.text,
-                    borderRadius: BorderRadius.circular(Radii.pill),
+                // 32 的圆角面在整条轨道里**几何居中**（56 / 2 = 28）。选中的左缘
+                // 竖条只是装饰：绝对贴左沿，不参与布局。以前它靠
+                // `margin: left 5, right 1` 占掉 8px，Expanded 从 8 起排，
+                // 于是所有图标中心落在 32 而不是 28；字标用 Center 居中在 28，
+                // 两者差 4px —— 收起态「字标不居中」就是这么来的。
+                Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
+                      // 图标从灰转白。颜色只有明度，没有色相。
+                      color: active
+                          ? Pal.bg3
+                          : (_hover ? Pal.veil : Colors.transparent),
+                      borderRadius: BorderRadius.circular(Radii.control),
+                    ),
+                    child: Icon(widget.icon,
+                        size: 17, color: active ? Pal.text : Pal.text3),
                   ),
                 ),
-                Expanded(
+                Positioned(
+                  left: 5,
+                  top: 0,
+                  bottom: 0,
                   child: Center(
                     child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 140),
-                      width: 32,
-                      height: 32,
+                      duration: const Duration(milliseconds: 160),
+                      width: 2,
+                      height: active ? 14 : 0,
                       decoration: BoxDecoration(
-                        // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
-                        // 图标从灰转白。颜色只有明度，没有色相。
-                        color: active
-                            ? Pal.bg3
-                            : (_hover ? const Color(0x0AFFFFFF) : Colors.transparent),
-                        borderRadius: BorderRadius.circular(Radii.control),
+                        color: Pal.text,
+                        borderRadius: BorderRadius.circular(Radii.pill),
                       ),
-                      child: Icon(widget.icon,
-                          size: 17, color: active ? Pal.text : Pal.text3),
                     ),
                   ),
                 ),
@@ -527,7 +540,7 @@ class _RecentModes extends StatelessWidget {
           margin: const EdgeInsets.only(right: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: active ? Pal.accentSoft : const Color(0x0AFFFFFF),
+            color: active ? Pal.accentSoft : Pal.veil,
             borderRadius: BorderRadius.circular(Radii.pill),
           ),
           child: Text('$label $n', style: Tx.dim.copyWith(color: active ? Pal.accent2 : Pal.text3)),
@@ -540,10 +553,9 @@ class _RecentModes extends StatelessWidget {
       child: Row(
         children: [
           chip('viewed', '最近查看', lib.recentViewedCount),
-          chip('previewed', '最近预览', lib.recentPreviewedCount),
+          chip('previewed', '最近打开', lib.recentPreviewedCount),
           const Spacer(),
-          Text('查看 = 打开过详情（信息面板）· 预览 = 打开过大图',
-              style: Tx.faint.copyWith(fontSize: 10)),
+          const InfoDot(text: '查看 = 打开过详情（信息面板）· 打开 = 在影幕里呈现过'),
         ],
       ),
     );
@@ -616,10 +628,18 @@ class _AttentionPanelState extends State<_AttentionPanel> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('「${lib.view.label}」的关注度', style: Tx.body2.copyWith(color: Pal.text)),
-            const SizedBox(height: 3),
-            Text('分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。',
-                style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
+            Row(
+              children: [
+                Flexible(
+                    child: Text('「${lib.view.label}」的关注度',
+                        style: Tx.body2.copyWith(color: Pal.text))),
+                const SizedBox(width: Insets.inline),
+                // 说明句收进 i 标：原来这行讲口径的话常驻在标题下面，
+                // 标题与滑块之间因此多出一整行。
+                const InfoDot(
+                    text: '分数由路径、体积、尺寸、同目录文件数和你的查看行为算出，只影响展示。'),
+              ],
+            ),
             const SizedBox(height: 10),
             Row(
               children: [
@@ -649,11 +669,17 @@ class _AttentionPanelState extends State<_AttentionPanel> {
                 ),
               ],
             ),
+            // 两种阈值状态各说一句，同一行高度：0 是状态（不隐藏，只改排序），
+            // 大于 0 是后果（这一档以下看不见）。之前 0 的那句收成了一颗孤零零
+            // 的 i 标，既没有线索说能点，也在滑块下面留出一条 14px 的空行。
             Text(
               cutValue == 0
                   ? '不隐藏：低关注度只排到每组末尾'
                   : '关注度低于 $cutValue 的文件在本视图里看不见（等于隐藏）',
-              style: Tx.faint.copyWith(fontSize: 10, height: 1.5, color: cutValue > 0 ? Pal.accent2 : Pal.text4),
+              style: Tx.faint.copyWith(
+                  fontSize: 10,
+                  height: 1.5,
+                  color: cutValue > 0 ? Pal.accent2 : Pal.text4),
             ),
             const SizedBox(height: 8),
             GestureDetector(
@@ -695,7 +721,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
             ),
             // 排序统一走工具栏的「排序」菜单：关注度面板只负责阈值与降权规则。
             // 这里原来还有一条「按关注度排序 · 高→低」，与排序菜单重复，已去掉。
-            const Divider(height: 12, color: Pal.line),
+            Divider(height: 12, color: Pal.line),
             Row(
               children: [
                 GestureDetector(
@@ -732,13 +758,16 @@ class AttentionOfferCard extends StatelessWidget {
     );
     final n = lib.lowAttentionInView;
     return Container(
-      width: 520,
+      // 宽度跟着提示通道走（上限见 shell.dart 的 kNoticeMaxWidth），不再写死
+      // 520：窄窗口下写死的卡会比通道宽，直接溢出。
+      constraints: const BoxConstraints(maxWidth: kNoticeMaxWidth),
       padding: const EdgeInsets.fromLTRB(16, 13, 14, 12),
       decoration: BoxDecoration(
-        color: const Color(0xF214181E),
+        // 0xF214181E 是换 zinc 之前的冷蓝残渣，浮在内容上会看出来偏蓝。
+        color: Pal.bg2,
         borderRadius: BorderRadius.circular(Radii.card),
-        border: Border.all(color: Pal.accentLine),
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))],
+        border: Border.all(color: Pal.lineStrong),
+        boxShadow: [BoxShadow(color: Pal.shadow, blurRadius: 24, offset: Offset(0, 8))],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -746,14 +775,18 @@ class AttentionOfferCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.auto_awesome, size: 14, color: Pal.accent),
+              Icon(Icons.auto_awesome, size: 14, color: Pal.accent),
               const SizedBox(width: 7),
-              Text('「${view.label}」里有 $n 个文件关注度很低', style: Tx.body2.copyWith(color: Pal.text)),
+              Flexible(
+                  child: Text('「${view.label}」里有 $n 个文件关注度很低',
+                      style: Tx.body2.copyWith(color: Pal.text))),
+              const SizedBox(width: Insets.inline),
+              // 解释跟着标题走。原来它是正文里单独一颗 i 标，上下各留 5 / 11，
+              // 读完标题会先遇到一小片什么都没有的空白。
+              const InfoDot(
+                  text: '多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。'),
             ],
           ),
-          const SizedBox(height: 5),
-          Text('多半是应用缓存、图标素材、构建产物。默认只把它们排到末尾，不隐藏。',
-              style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
           const SizedBox(height: 11),
           Row(
             children: [
@@ -773,7 +806,6 @@ class AttentionOfferCard extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              Text('可在「关注度」里随时改', style: Tx.faint.copyWith(fontSize: 10)),
             ],
           ),
         ],
@@ -795,7 +827,7 @@ class _OfferButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: filled ? Pal.accentSoft : const Color(0x0AFFFFFF),
+          color: filled ? Pal.accentSoft : Pal.veil,
           borderRadius: BorderRadius.circular(Radii.pill),
         ),
         child: Text(label, style: Tx.dim.copyWith(color: filled ? Pal.accent2 : Pal.text3, fontSize: 10)),
@@ -830,8 +862,7 @@ class _TypeMenu extends StatelessWidget {
               children: [
                 Text('「${view.label}」只看这些类型', style: Tx.body2.copyWith(color: Pal.text)),
                 const SizedBox(height: 3),
-                Text('只作用于当前视图，不动全局设置；文件仍在索引里。',
-                    style: Tx.faint.copyWith(fontSize: 10, height: 1.5)),
+                const InfoDot(text: '只作用于当前视图，不动全局设置；文件仍在索引里。'),
               ],
             ),
           ),
@@ -867,7 +898,7 @@ class _TypeMenu extends StatelessWidget {
               ),
             ),
           ),
-        const Divider(height: 12, color: Pal.line),
+        Divider(height: 12, color: Pal.line),
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: Row(
@@ -938,7 +969,7 @@ class _NavItemState extends State<_NavItem> {
           height: 31,
           padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
           decoration: BoxDecoration(
-            color: active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
+            color: active ? Pal.accentSoft : (_hover ? Pal.veilSoft : Colors.transparent),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
@@ -950,7 +981,7 @@ class _NavItemState extends State<_NavItem> {
                   widget.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: active ? Colors.white : Pal.text2),
+                  style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text2),
                 ),
               ),
               if (widget.count != null && widget.count! > 0)
@@ -963,96 +994,363 @@ class _NavItemState extends State<_NavItem> {
   }
 }
 
-class _SourceItem extends StatefulWidget {
-  const _SourceItem({
+/// 尚未接通的远程存储源（iCloud / 云盘 / 存储桶 / NAS / S3 / FTP）。
+///
+/// 它出现在列表里是因为「入口先就位」：模型与 UI 已经把它当作一种存储源，
+/// 但本轮不会发起连接、也不会索引。点一下只说明状态，不伪造成功。
+class _RemoteSourceRow extends StatelessWidget {
+  const _RemoteSourceRow({
     required this.lib,
-    required this.id,
-    required this.name,
-    required this.count,
-    required this.active,
-    this.isDemo = false,
+    required this.source,
     this.indent = 0,
   });
   final Library lib;
-  final String id;
-  final String name;
-  final int count;
-  final bool active;
-  final bool isDemo;
+  final StorageSource source;
   final double indent;
 
   @override
-  State<_SourceItem> createState() => _SourceItemState();
-}
-
-class _SourceItemState extends State<_SourceItem> {
-  bool _hover = false;
-
-  Future<void> _confirmRemove() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Pal.bg2,
-        title: const Text('移出这个文件夹？', style: TextStyle(fontSize: 15, color: Pal.text)),
-        content: Text('只会从媒体库移除索引，不会删除或修改「${widget.name}」中的任何文件。', style: Tx.dim),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('移除', style: TextStyle(color: Pal.accent))),
-        ],
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => lib.toast('「${source.kind.label}」当前版本未接入，接入后会出现在这里'),
+      child: SizedBox(
+        height: 31,
+        child: Padding(
+          padding: EdgeInsets.only(left: 9 + indent, right: 9),
+          child: Row(
+            children: [
+              Icon(Icons.cloud_off_outlined, size: 15, color: Pal.text4),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  source.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Pal.text4),
+                ),
+              ),
+              Text('未接入',
+                  style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+            ],
+          ),
+        ),
       ),
     );
-    if (confirmed == true) widget.lib.removeSource(widget.id);
+  }
+}
+
+/* ------------------------------------------------------------
+   文件夹树：盘 → 目录 → 子目录，逐层懒加载
+------------------------------------------------------------ */
+
+/// 树上的一行：箭头负责展开/收起，行本身负责「只看这一层的文件」。
+///
+/// 子目录一律来自 [Library.folderChildren]（后台异步枚举 + 按目录缓存），
+/// 没缓存时这一层只显示「载入中」，build 里绝不同步读盘；枚举完成时
+/// Library 会 notify，节点自身保留展开状态，子层原地长出来。
+class _FolderNode extends StatefulWidget {
+  const _FolderNode({
+    required this.lib,
+    required this.path,
+    this.indent = 0,
+    this.isDrive = false,
+    this.count,
+    this.onNavigated,
+    this.offline = false,
+  });
+
+  final Library lib;
+
+  /// 目录路径，`displayDir` 口径：`C:/`、`%USERPROFILE%`。
+  final String path;
+  final double indent;
+  final bool isDrive;
+
+  /// 盘离线（U 盘拔了 / 移动硬盘拿走 / 远程盘断连）。
+  ///
+  /// 离线**不是消失**：行还在、上次索引的条数还在，只是标成离线。它也不
+  /// 会去碰文件系统——在离线盘上调 `list()` 只会得到一次超时。
+  final bool offline;
+
+  /// 盘节点传全盘计数；目录节点不传，按「这一棵子树里有多少文件」自己算
+  /// （递归口径，与点进去看到的数量一致）。
+  final int? count;
+
+  /// 折叠态那块弹出面板要在点完目录后自己关掉。
+  final VoidCallback? onNavigated;
+
+  @override
+  State<_FolderNode> createState() => _FolderNodeState();
+}
+
+class _FolderNodeState extends State<_FolderNode> {
+  bool _hover = false;
+  bool _open = false;
+
+  String get _path => Library.displayDir(widget.path);
+
+  @override
+  void initState() {
+    super.initState();
+    // 导入颗粒度是存储源（卷），但用户操作的层级必须是文件夹：存储源节点
+    // 默认展开，把它的第一层文件夹直接摆出来，不用先点箭头猜里面有什么。
+    // 更深的层级仍然按需枚举，避免一开机遍历整块盘的目录树。
+    final page = widget.lib.page;
+    var inside = false;
+    if (page.startsWith('path:')) {
+      final cur = Library.normalizeDir(page.substring(5));
+      final self = Library.normalizeDir(_path);
+      final prefix = self.endsWith('/') ? self : '$self/';
+      inside = cur == self || cur.startsWith(prefix);
+    }
+    _open = widget.isDrive || inside;
+  }
+
+  void _toggle() {
+    setState(() => _open = !_open);
+    // 展开即取：有缓存直接命中，没有就排一次后台枚举。
+    if (_open) widget.lib.folderChildren(_path);
+  }
+
+  void _openPage() {
+    widget.lib.setPage('path:$_path');
+    widget.onNavigated?.call();
+  }
+
+  /// 右键文件夹：决定它出不出现在「文件板块」里。
+  Future<void> _showFolderMenu(Offset at) async {
+    // 存储源（盘根）不是文件夹：要不要它出现，用「移除存储源」，
+    // 不在这里给一个点了也没反应的菜单。
+    if (widget.isDrive) return;
+    final lib = widget.lib;
+    final hidden = lib.isFolderHidden(_path);
+    await showItemMenu(context, [
+      ItemMenuItem(
+        hidden ? '在文件板块中显示' : '不在文件板块中显示',
+        hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+        () => lib.toggleFolderHidden(_path),
+      ),
+      ItemMenuItem('打开', Icons.open_in_new, _openPage),
+    ], at);
   }
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: GestureDetector(
-        onTap: () => widget.lib.setPage('source:${widget.id}'),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          margin: const EdgeInsets.only(bottom: 1),
-          height: 31,
-          padding: EdgeInsets.only(left: 9 + widget.indent, right: 9),
-          decoration: BoxDecoration(
-            color: widget.active ? Pal.accentSoft : (_hover ? const Color(0x08FFFFFF) : Colors.transparent),
-            borderRadius: BorderRadius.circular(Radii.control),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 6,
-                height: 6,
+    final lib = widget.lib;
+    final active = lib.page == 'path:$_path';
+    final offline = widget.offline || (widget.isDrive && !lib.isDriveOnline(_path[0]));
+    final loading = !offline && lib.folderChildrenLoading(_path);
+    final hidden = lib.isFolderHidden(_path);
+    final selfHidden = lib.isFolderSelfHidden(_path);
+    final count = widget.count ?? lib.fileCountInDir(_path);
+    final children = (!offline && _open) ? lib.folderChildren(_path) : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        RightClickRegion(
+          onRightClick: _showFolderMenu,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: GestureDetector(
+              onTap: _openPage,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                margin: const EdgeInsets.only(bottom: 1),
+                height: 31,
+                padding: EdgeInsets.only(left: 4 + widget.indent, right: 9),
                 decoration: BoxDecoration(
-                  color: widget.isDemo ? const Color(0xFF8EC7FF) : Pal.green,
-                  shape: BoxShape.circle,
+                  color: active
+                      ? Pal.accentSoft
+                      : (_hover ? Pal.veilSoft : Colors.transparent),
+                  borderRadius: BorderRadius.circular(Radii.control),
+                ),
+                child: Row(
+                  children: [
+                    // 箭头是独立热区：展开/收起不该顺手换页。
+                    GestureDetector(
+                      onTap: offline ? null : _toggle,
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(
+                        width: 16,
+                        height: 18,
+                        child: Center(
+                          child: Icon(
+                            // 枚举中不给转圈（无限动画会一直要帧），给一枚静态省略号。
+                            offline
+                                ? Icons.cloud_off_outlined
+                                : loading && _open
+                                    ? Icons.more_horiz
+                                    : _open
+                                        ? Icons.keyboard_arrow_down
+                                        : Icons.chevron_right,
+                            size: offline ? 12 : 14,
+                            color: Pal.text4,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 3),
+                    Icon(
+                      widget.isDrive
+                          ? Icons.storage_rounded
+                          : hidden
+                              ? Icons.folder_off_outlined
+                              : (_open
+                                  ? Icons.folder_open
+                                  : Icons.folder_outlined),
+                      size: 15,
+                      color: offline || hidden
+                          ? Pal.text4
+                          : (active ? Pal.accent : Pal.text3),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        Library.dirLabel(_path),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: offline || hidden
+                                ? Pal.text4
+                                : (active ? Pal.accent2 : Pal.text2)),
+                      ),
+                    ),
+                    if (offline)
+                      Text('离线',
+                          style: Tx.faint.copyWith(
+                              fontSize: 10, color: Pal.text4))
+                    else if (selfHidden)
+                      Text('已隐藏',
+                          style: Tx.faint.copyWith(
+                              fontSize: 10, color: Pal.text4))
+                    else if (count > 0)
+                      Text('$count',
+                          style: Tx.faint.copyWith(
+                              fontSize: 10,
+                              color: active ? Pal.accent : Pal.text4)),
+                  ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: widget.active ? Colors.white : Pal.text2),
-                ),
-              ),
-              if (_hover)
-                GestureDetector(
-                  onTap: _confirmRemove,
-                  child: const Padding(
-                    padding: EdgeInsets.only(left: 4),
-                    child: Icon(Icons.close, size: 11, color: Pal.text3),
-                  ),
-                )
-              else
-                Text('${widget.count}', style: Tx.faint.copyWith(fontSize: 10)),
-            ],
+            ),
           ),
         ),
+        if (_open && !offline)
+          if (children == null)
+            _treeHint(loading ? '载入中…' : '目录未载入', widget.indent + 20)
+          else
+            for (final d in children)
+              _FolderNode(
+                lib: lib,
+                path: Library.displayDir(d.path),
+                indent: widget.indent + 12,
+                onNavigated: widget.onNavigated,
+              ),
+      ],
+    );
+  }
+}
+
+Widget _treeHint(String text, double indent) => Padding(
+      padding: EdgeInsets.fromLTRB(9 + indent, 3, 9, 5),
+      child: Text(text,
+          style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
+    );
+
+/// 折叠轨里的一格盘符：点开是一块目录树面板。
+///
+/// 56 宽的轨道放不下树，但折叠态和展开态必须能到达同一批目录——面板里的
+/// 树与展开态共用 [Library.folderChildren] 的缓存，不存在「一边有目录
+/// 一边只有盘符」。
+class _DriveRailItem extends StatefulWidget {
+  const _DriveRailItem({
+    required this.lib,
+    required this.letter,
+    this.offline = false,
+  });
+  final Library lib;
+  final String letter;
+  final bool offline;
+
+  @override
+  State<_DriveRailItem> createState() => _DriveRailItemState();
+}
+
+class _DriveRailItemState extends State<_DriveRailItem> {
+  final MenuController _menu = MenuController();
+
+  @override
+  Widget build(BuildContext context) {
+    final lib = widget.lib;
+    final letter = widget.letter;
+    final drivePath = '$letter:/';
+    final active = lib.page == 'drive:$letter' ||
+        lib.page.startsWith('path:$drivePath');
+    final source = lib.storageSourceForLetter(letter);
+    final name = source?.name ?? '$letter 盘';
+    return MenuAnchor(
+      controller: _menu,
+      style: menuStyle(),
+      menuChildren: [
+        SizedBox(
+          width: 304,
+          height: 420,
+          child: AnimatedBuilder(
+            animation: lib,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.storage_rounded,
+                          size: 14, color: Pal.text3),
+                      const SizedBox(width: 7),
+                      Text(widget.offline ? '$name · 离线' : name,
+                          style: Tx.body2.copyWith(
+                              color: widget.offline ? Pal.text4 : Pal.text)),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () {
+                          lib.setPage('drive:$letter');
+                          _menu.close();
+                        },
+                        child: Text('整个存储源',
+                            style: Tx.faint.copyWith(
+                                fontSize: 10, color: Pal.accent2)),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: Pal.line),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+                    children: [
+                      _FolderNode(
+                        lib: lib,
+                        path: drivePath,
+                        isDrive: true,
+                        offline: widget.offline,
+                        count: lib.driveCounts[letter] ?? 0,
+                        onNavigated: _menu.close,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+      builder: (context, controller, child) => _NavIcon(
+        icon: Icons.storage_rounded,
+        label: widget.offline ? '$name · 离线' : '$name · 展开目录',
+        active: active,
+        onTap: () => controller.isOpen ? controller.close() : controller.open(),
       ),
     );
   }
