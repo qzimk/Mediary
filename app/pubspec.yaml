@@ -1,7 +1,7 @@
 name: mediary
 description: Mediary — universal digital media library (MVP)
 publish_to: none
-version: 0.1.0+1
+version: 0.3.0+1
 
 environment:
   sdk: ">=3.6.0 <4.0.0"
@@ -19,6 +19,7 @@ dependencies:
   image: ^4.13.1
   # PDF 预览：pdfium.dll 的 FFI 绑定（dll 随 windows/third_party 分发）。
   ffi: ^2.1.3
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_lints: ^5.0.0
