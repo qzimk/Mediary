@@ -54,7 +54,7 @@ void main() {
     await tester.pump();
 
     expect(find.textContaining('PDF 打不开内嵌阅读'), findsOneWidget);
-    expect(find.textContaining('pdfium.dll'), findsOneWidget);
+    expect(find.textContaining('pdfium'), findsOneWidget);
     expect(find.text('用系统程序打开'), findsWidgets);
 
     await tester.pumpWidget(const SizedBox());

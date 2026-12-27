@@ -318,8 +318,12 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             children: [
               // 页签挂在图的左上角：切页签换的只是下面这一块的内容，页签本身
               // 不能跟着动，否则每切一次都要重新找一次位置。
-              if (!_fullscreen)
-                Padding(
+              Visibility(
+                visible: !_fullscreen,
+                maintainState: true,
+                maintainAnimation: true,
+                maintainSize: false,
+                child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -330,7 +334,9 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                     ],
                   ),
                 ),
+              ),
               Expanded(
+                key: const ValueKey('stageExpanded'),
                 child: IndexedStack(
                   index: _tab,
                   sizing: StackFit.expand,
@@ -386,6 +392,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
         ),
         if (!_fullscreen)
           Positioned(
+            key: const ValueKey('strip'),
             left: 0,
             right: inset,
             bottom: 0,
@@ -505,6 +512,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
         if (_fullscreen)
           // 全屏时右栏不建，退出入口单独浮在右上角（Esc 也可退出）。
           Positioned(
+            key: const ValueKey('fsExit'),
             top: 12,
             right: 12,
             child: _RailIconButton(
@@ -514,6 +522,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           ),
         if (!showRail && !_fullscreen)
           Positioned(
+            key: const ValueKey('railReopen'),
             top: 12,
             right: 12,
             child: Row(
@@ -529,6 +538,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             ),
           ),
         Positioned.fill(
+          key: const ValueKey('ghost'),
           child: PaneGhostOverlay(ghost: _railGhost),
         ),
       ],
@@ -609,11 +619,161 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                 lib: widget.lib,
                 item: item,
               ),
+              const SizedBox(height: 20),
+              _AnalysisPane(lib: widget.lib, item: item),
             ],
           ),
         ),
       ),
     );
+  }
+}
+
+/// 信息页分析任务（MVP）：相似依据 / 推荐标签 / 用户贡献。
+/// 无数据的区块诚实标注，不编造。
+class _AnalysisPane extends StatefulWidget {
+  const _AnalysisPane({required this.lib, required this.item});
+  final Library lib;
+  final MediaItem item;
+  @override
+  State<_AnalysisPane> createState() => _AnalysisPaneState();
+}
+
+class _AnalysisPaneState extends State<_AnalysisPane> {
+  Set<String> _added = {};
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  void _load() {
+    try {
+      final raw = jsonDecode(lsGet('mediary.tags.v1') ?? '{}');
+      if (raw is Map && raw[widget.item.id] is List) {
+        _added = (raw[widget.item.id] as List).cast<String>().toSet();
+      }
+    } catch (_) {}
+  }
+
+  void _addTag(String tag) {
+    setState(() => _added.add(tag));
+    try {
+      final raw = jsonDecode(lsGet('mediary.tags.v1') ?? '{}');
+      final map =
+          raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+      map[widget.item.id] = _added.toList();
+      lsSet('mediary.tags.v1', jsonEncode(map));
+    } catch (_) {}
+  }
+
+  int _ham(String a, String b) {
+    var d = 0;
+    for (var i = 0; i < a.length && i < b.length; i++) {
+      var x = int.parse(a[i], radix: 16) ^ int.parse(b[i], radix: 16);
+      while (x != 0) {
+        d += x & 1;
+        x >>= 1;
+      }
+    }
+    return d;
+  }
+
+  Widget _section(String title, List<Widget> children) => Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title,
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w600, color: Pal.text)),
+          const SizedBox(height: 8),
+          ...children,
+        ]),
+      );
+  Widget _line(String t) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text(t,
+            style: TextStyle(fontSize: 12, height: 1.5, color: Pal.text2)),
+      );
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final items = widget.lib.items;
+    // 相似：dhash 距离 / 同目录 / 同专辑，依据逐条写明。
+    final similar = <String>[];
+    if (item.dhash != null) {
+      final scored = <(int, MediaItem)>[];
+      for (final o in items) {
+        if (o.id == item.id || o.dhash == null) continue;
+        final d = _ham(item.dhash!, o.dhash!);
+        if (d <= 12) scored.add((d, o));
+      }
+      scored.sort((a, b) => a.$1.compareTo(b.$1));
+      for (final e in scored.take(5)) {
+        similar.add('${e.$2.name} — 画面指纹距离 ${e.$1}（越小越像）');
+      }
+    }
+    final sameDir =
+        items.where((o) => o.id != item.id && o.dir == item.dir).length;
+    if (sameDir > 0) similar.add('同目录还有 $sameDir 个文件');
+    final album = item.audio?.album;
+    if (album != null && album.isNotEmpty) {
+      final n =
+          items.where((o) => o.id != item.id && o.audio?.album == album).length;
+      if (n > 0) similar.add('同专辑「$album」还有 $n 首');
+    }
+    // 推荐标签 + 依据。
+    final tags = <(String, String)>[];
+    final dirName = item.dir.split('/').where((e) => e.isNotEmpty).lastOrNull;
+    if (dirName != null) tags.add((dirName, '来自所在目录名'));
+    if (item.camera != null) tags.add((item.camera!, '来自拍摄设备'));
+    if (item.orientation != null) {
+      tags.add((
+        {
+          'landscape': '横图',
+          'portrait': '竖图',
+          'square': '方图'
+        }[item.orientation]!,
+        '来自画面比例'
+      ));
+    }
+    if (item.temperature == 'warm') tags.add(('暖色调', '来自平均色'));
+    if (item.temperature == 'cool') tags.add(('冷色调', '来自平均色'));
+    if (album != null && album.isNotEmpty) tags.add((album, '来自专辑名'));
+    final artist = item.audio?.artist;
+    if (artist != null && artist.isNotEmpty) tags.add((artist, '来自艺人'));
+    // 用户贡献。
+    final fav = widget.lib.favorites.contains(item.id);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _section(
+          '如何推出相似文件',
+          similar.isEmpty
+              ? [_line('暂无依据：没有画面指纹，也没有同目录/同专辑文件。')]
+              : similar.map(_line).toList()),
+      _section(
+          '可能会添加的标签',
+          tags.isEmpty
+              ? [_line('暂无推荐：目录、设备、画面与音频信息都不足。')]
+              : [
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final t in tags)
+                      ActionChip(
+                        avatar: Icon(
+                            _added.contains(t.$1) ? Icons.check : Icons.add,
+                            size: 14),
+                        label: Text('${t.$1} · ${t.$2}'),
+                        onPressed:
+                            _added.contains(t.$1) ? null : () => _addTag(t.$1),
+                      ),
+                  ]),
+                  if (_added.isNotEmpty)
+                    _line('已添加：${_added.join('、')}（存本机偏好，尚未写回文件）'),
+                ]),
+      _section('你的操作贡献了什么', [
+        _line('打开次数：${item.viewCount}'),
+        _line(fav ? '已收藏（心形）' : '未收藏'),
+        _line('编辑记录：暂无数据（元数据编辑未记流水）'),
+      ]),
+    ]);
   }
 }
 
@@ -2780,7 +2940,7 @@ class _PdfStageState extends State<_PdfStage> {
       if (mounted) {
         setState(() {
           _degraded = true;
-          _degradeNote = '本机没有 PDF 渲染组件（pdfium.dll 不在程序目录）。';
+          _degradeNote = '本机没有 PDF 渲染组件（pdfium 不在程序目录）。';
         });
       }
       return;
