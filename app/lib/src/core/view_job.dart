@@ -264,7 +264,7 @@ class ViewJobRunner {
       case _pgDevice:
         return true;
       case _pgCenter:
-        if (centerOf(i).name != _pgArg) return false;
+        if (!inCenter(i, MediaCenter.values.byName(_pgArg))) return false;
         final g = spec.filterGroup;
         return g == null || groupOf(i).name == g;
       case _pgSource:
@@ -512,7 +512,9 @@ class ViewJobRunner {
   /// 全库顺序表。排序键没变就直接命中——切页不再重排 20 万条。
   Int32List? _cachedOrder() {
     final hit = _orderCache;
-    if (hit != null && _orderKeyCache == spec.orderKey && hit.length == rows.length) {
+    if (hit != null &&
+        _orderKeyCache == spec.orderKey &&
+        hit.length == rows.length) {
       return hit;
     }
     return null;
@@ -728,7 +730,8 @@ class ViewJobRunner {
       while (_sinkCursor < _matched.length) {
         final i = _matched[_sinkCursor++];
         final item = rows[i];
-        if (_isAttentionHidden(item) || _attentionOf(item).score < kAttentionLow) {
+        if (_isAttentionHidden(item) ||
+            _attentionOf(item).score < kAttentionLow) {
           _low++;
         }
         if (++n >= budget) return true;
@@ -858,9 +861,34 @@ String normalizeViewPath(String path) {
   return s.toLowerCase();
 }
 
-const List<String> _driveLetters =
-    <String>['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-        'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
+const List<String> _driveLetters = <String>[
+  'A',
+  'B',
+  'C',
+  'D',
+  'E',
+  'F',
+  'G',
+  'H',
+  'I',
+  'J',
+  'K',
+  'L',
+  'M',
+  'N',
+  'O',
+  'P',
+  'Q',
+  'R',
+  'S',
+  'T',
+  'U',
+  'V',
+  'W',
+  'X',
+  'Y',
+  'Z'
+];
 
 /// [dir] 是否等于 [root] 或位于其下（递归口径）。
 ///

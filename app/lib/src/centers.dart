@@ -13,7 +13,7 @@ import 'kinds.dart';
 enum MediaCenter {
   visual('视觉', '看缩略图'),
   audio('听觉', '试听片段'),
-  other('其它可预览', '看名与描述');
+  other('其它可打开', '看名与描述');
 
   const MediaCenter(this.label, this.hint);
   final String label;
@@ -23,13 +23,25 @@ enum MediaCenter {
 /// Presentation / slide formats. These are shown as a page, so they belong to
 /// the visual centre even though the file itself is a container.
 const Set<String> kPresentationExts = {
-  'ppt', 'pptx', 'pps', 'ppsx', 'key', 'odp',
+  'ppt',
+  'pptx',
+  'pps',
+  'ppsx',
+  'key',
+  'odp',
 };
 
 /// Reading / editing documents. No page-faithful renderer, so they stay in the
 /// "other" centre where the description leads.
 const Set<String> kReadingExts = {
-  'doc', 'docx', 'rtf', 'odt', 'epub', 'xls', 'xlsx', 'ods',
+  'doc',
+  'docx',
+  'rtf',
+  'odt',
+  'epub',
+  'xls',
+  'xlsx',
+  'ods',
 };
 
 /// Spreadsheets, described as tables rather than prose.
@@ -55,9 +67,7 @@ MediaCenter centerOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
     case MediaKind.html:
       // Only a page we can actually render counts as visual. Unknown stays
       // in "other" — 宁可少算一个媒体文件，也不污染欣赏流.
-      return htmlDisplayable == true
-          ? MediaCenter.visual
-          : MediaCenter.other;
+      return htmlDisplayable == true ? MediaCenter.visual : MediaCenter.other;
     default:
       return MediaCenter.other;
   }
@@ -82,13 +92,12 @@ bool? htmlLooksDisplayable(String? peek) {
   if (!hasDoc) return null;
 
   // App shells: a mount node plus script tags, no real markup to look at.
-  final mountOnly = RegExp(r'<div\s+id="(root|app|__next)"\s*>\s*</div>')
-      .hasMatch(lower);
+  final mountOnly =
+      RegExp(r'<div\s+id="(root|app|__next)"\s*>\s*</div>').hasMatch(lower);
   if (mountOnly) return false;
 
   // External bundles mean the visible page is produced at runtime.
-  final externalScript =
-      RegExp(r'<script[^>]+src=').hasMatch(lower);
+  final externalScript = RegExp(r'<script[^>]+src=').hasMatch(lower);
   final hasBody = lower.contains('<body');
   if (!hasBody) return null;
 
@@ -106,7 +115,8 @@ bool? htmlLooksDisplayable(String? peek) {
 }
 
 /// Short human description used as the *primary* line on "other" cards.
-String describeKind(MediaKind kind, String ext, {String? language, int? lineCount}) {
+String describeKind(MediaKind kind, String ext,
+    {String? language, int? lineCount}) {
   final parts = <String>[];
   switch (kind) {
     case MediaKind.code:
@@ -152,6 +162,7 @@ enum MediaGroup {
   model('model', '三维模型', MediaCenter.visual),
   // 听觉中心
   audio('audio', '音频', MediaCenter.audio),
+  videoAudio('videoAudio', '视频', MediaCenter.audio),
   // 其它可预览
   code('code', '代码', MediaCenter.other),
   prose('prose', '文稿', MediaCenter.other),

@@ -1,0 +1,316 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import 'imps/local_service.dart';
+import 'models.dart';
+import 'plat/dom.dart';
+import 'plat/files.dart';
+import 'plat/types.dart';
+import 'play_queue.dart';
+
+/// 常驻播放引擎：应用级后台播放，语义同音乐软件。
+///
+/// 播放不属于任何页面：关掉预览、换页，声音继续；底栏播放条和音频预览
+/// 绑的是同一个引擎，所以两边的进度、播放/暂停状态天然同步，不需要
+/// 互相通知。预览打开一首歌 = 让引擎播它；预览关掉 ≠ 停播。
+///
+/// 音频走这里（libmpv 单例，见 plat/dom_io.dart 的 openAudioClip）。
+/// 视频和动图需要画面，仍走预览打开；队列里点到它们时由调用方开预览。
+class PlaybackEngine extends ChangeNotifier {
+  PlaybackEngine._();
+
+  static final PlaybackEngine i = PlaybackEngine._();
+
+  static const String _eqPrefsKey = 'mediary.audio.equalizer.v1';
+
+  AudioClip? _clip;
+  Timer? _timer;
+  String? _url;
+  int _generation = 0;
+
+  MediaItem? current;
+  bool playing = false;
+  bool boot = false;
+  double pos = 0;
+  double dur = 0;
+  double volume = 0.85;
+  double rate = 1.0;
+  bool repeat = false;
+  List<double> eq = List<double>.filled(audioEqualizerFrequencies.length, 0);
+  bool _eqLoaded = false;
+
+  // 影幕接管期间：进度由影幕同步进来，seek/toggle 路由回影幕播放器，
+  // 小块与影幕绑同一份状态，不再各播各的。
+  bool stageActive = false;
+  String? _stageItemId;
+  void Function(double seconds)? onStageSeek;
+  void Function()? onStageToggle;
+
+  /// 影幕打开新条目时同步认领：当前播放立刻切到这一条（单一真相源），
+  /// 旧条目的 dispose/adopt 不许再把 current 写回去。
+  void claimStage(MediaItem item) {
+    _stageItemId = item.id;
+    stageActive = true;
+    onStageSeek = null;
+    onStageToggle = null;
+    if (current?.id != item.id) {
+      // 打开/切换影幕不改变播放状态：之前在播就继续播，暂停就保持暂停。
+      final wasPlaying = playing;
+      _generation++;
+      _timer?.cancel();
+      _clip?.dispose();
+      _clip = null;
+      current = item;
+      pos = 0;
+      dur = item.duration ?? 0;
+      playing = wasPlaying;
+      boot = false;
+    }
+    notifyListeners();
+  }
+
+  void attachStage(MediaItem item,
+      {required void Function(double) seek, required void Function() toggle}) {
+    if (_stageItemId != item.id) return;
+    stageActive = true;
+    onStageSeek = seek;
+    onStageToggle = toggle;
+  }
+
+  /// 返回 true 表示调用方仍是当前影幕（关影幕可 adopt 转后台）；
+  /// 已被新条目认领时返回 false，旧条目什么都不许做。
+  bool detachStage(MediaItem item) {
+    if (_stageItemId != item.id) return false;
+    _stageItemId = null;
+    stageActive = false;
+    onStageSeek = null;
+    onStageToggle = null;
+    return true;
+  }
+
+  void syncFromStage(MediaItem item, double p, double d, bool isPlaying) {
+    if (!stageActive || _stageItemId != item.id) return;
+    current = item;
+    pos = p;
+    if (d.isFinite && d > 0) dur = d;
+    playing = isPlaying;
+    notifyListeners();
+  }
+
+  bool get hasCurrent => current != null;
+  bool get offline => !boot && current != null && _clip == null;
+
+  void _loadEq() {
+    if (_eqLoaded) return;
+    _eqLoaded = true;
+    try {
+      final raw = jsonDecode(lsGet(_eqPrefsKey) ?? '');
+      if (raw is List && raw.length == audioEqualizerFrequencies.length) {
+        eq = [
+          for (final v in raw)
+            v is num && v.isFinite
+                ? v.toDouble().clamp(-12.0, 12.0).toDouble()
+                : 0.0,
+        ];
+      }
+    } catch (_) {}
+  }
+
+  Future<String?> _urlFor(MediaItem item) async {
+    if (item.absPath != null) return LocalService.fileUrl(item.absPath!);
+    if (item.file != null) {
+      return objectUrlFor(await item.file!.readBytes(), item.mime);
+    }
+    if (item.demoBytes != null) return objectUrlFor(item.demoBytes!, item.mime);
+    return null;
+  }
+
+  /// 播这一条。已经在播同一条时不重开（预览打开正在播的歌不打断进度）。
+  /// [autoplay] 为 false 时只载入到 [startAt] 并保持暂停（关影幕转后台
+  /// 继承暂停状态用），不许先播一声再停。
+  Future<void> playItem(MediaItem item,
+      {bool autoplay = true, double startAt = 0}) async {
+    _loadEq();
+    if (current?.id == item.id && _clip != null) {
+      if (startAt > 0) {
+        _clip!.seek(startAt);
+        pos = startAt;
+      }
+      if (autoplay && !playing) {
+        toggle();
+      } else if (!autoplay && playing) {
+        toggle();
+      } else {
+        notifyListeners();
+      }
+      return;
+    }
+    final gen = ++_generation;
+    if (_stageItemId != item.id) {
+      _stageItemId = null;
+      stageActive = false;
+      onStageSeek = null;
+      onStageToggle = null;
+    }
+    current = item;
+    boot = true;
+    pos = startAt;
+    dur = item.duration ?? 0;
+    playing = autoplay;
+    notifyListeners();
+    final url = await _urlFor(item);
+    if (gen != _generation) return;
+    if (_url != null) revokeObjectUrl(_url!);
+    _url = url;
+    _clip?.dispose();
+    _clip =
+        url == null ? null : openAudioClip(url, volume: volume, equalizer: eq);
+    boot = false;
+    if (_clip == null) {
+      notifyListeners();
+      return;
+    }
+    _clip!.setRate?.call(rate);
+    if (startAt > 0) _clip!.seek(startAt);
+    if (autoplay) _clip!.play();
+    playing = autoplay;
+    _startTimer();
+    notifyListeners();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      final c = _clip;
+      if (c == null) return;
+      pos = c.position();
+      final d = c.duration();
+      if (d.isFinite && d > 0) dur = d;
+      playing = !c.paused();
+      // 播完：循环就重播这一首，否则自动下一首（音乐软件口径）。
+      // 队列里没有下一首时停在末尾。
+      if (dur > 0 && pos >= dur - 0.25 && playing) {
+        if (repeat) {
+          c.seek(0);
+          c.play();
+          pos = 0;
+        } else if (!step(1)) {
+          c.pause();
+          playing = false;
+        }
+      }
+      notifyListeners();
+    });
+  }
+
+  /// 视频关影幕转后台：以音频形式同进度续播，播放/暂停状态原样继承。
+  Future<void> adoptVideo(
+      MediaItem item, double atSeconds, bool wasPlaying) async {
+    await playItem(item, autoplay: wasPlaying, startAt: atSeconds);
+  }
+
+  /// 开影幕接管：返回应继承的进度与播放状态，引擎 clip 暂停让位，
+  /// 但 [playing] 意图不翻转——打开影幕不改变播放状态。
+  ({double at, bool playing})? handoffToStage(MediaItem item) {
+    if (current?.id != item.id) return null;
+    final at = pos;
+    final wasPlaying = playing;
+    if (wasPlaying) _clip?.pause();
+    return (at: at, playing: wasPlaying);
+  }
+
+  void toggle() {
+    if (stageActive && onStageToggle != null) {
+      onStageToggle!();
+      return;
+    }
+    final c = _clip;
+    if (c == null) {
+      final cur = current;
+      if (cur != null) playItem(cur);
+      return;
+    }
+    if (c.paused()) {
+      c.play();
+      playing = true;
+    } else {
+      c.pause();
+      playing = false;
+    }
+    notifyListeners();
+  }
+
+  void seek(double seconds) {
+    if (dur <= 0) return;
+    final target = seconds.clamp(0.0, dur);
+    if (stageActive && onStageSeek != null) {
+      onStageSeek!(target);
+      pos = target;
+      notifyListeners();
+      return;
+    }
+    _clip?.seek(target);
+    pos = target;
+    notifyListeners();
+  }
+
+  void setVolume(double v) {
+    volume = v.clamp(0.0, 1.0);
+    _clip?.setVolume?.call(volume);
+    notifyListeners();
+  }
+
+  void setRate(double r) {
+    rate = r;
+    _clip?.setRate?.call(r);
+    notifyListeners();
+  }
+
+  void setRepeat(bool v) {
+    repeat = v;
+    notifyListeners();
+  }
+
+  int _eqSeq = 0;
+
+  void setEqualizer(List<double> gains) {
+    eq = List<double>.from(gains);
+    lsSet(_eqPrefsKey, jsonEncode(eq));
+    final setEq = _clip?.setEqualizer;
+    if (setEq == null) return;
+    // 序号守卫：滤镜链重建异步完成，过期结果不许覆盖新值。
+    final seq = ++_eqSeq;
+    unawaited(() async {
+      await setEq(eq);
+      if (seq != _eqSeq) await _clip?.setEqualizer?.call(eq);
+    }());
+  }
+
+  /// 队列内上一首/下一首（只跳音频；视频/动图返回 false 交给调用方开预览）。
+  bool step(int delta) {
+    final q = PlayQueue.i;
+    if (q.length == 0) return false;
+    final nextIndex = q.index < 0 ? 0 : (q.index + delta + q.length) % q.length;
+    final item = q.items[nextIndex];
+    q.jumpTo(nextIndex);
+    if (!isPlayable(item)) return false;
+    playItem(item);
+    return true;
+  }
+
+  void stop() {
+    _generation++;
+    _timer?.cancel();
+    _clip?.dispose();
+    _clip = null;
+    if (_url != null) revokeObjectUrl(_url!);
+    _url = null;
+    current = null;
+    playing = false;
+    pos = 0;
+    dur = 0;
+    notifyListeners();
+  }
+}

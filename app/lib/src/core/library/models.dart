@@ -23,7 +23,7 @@ const List<NavPage> kPages = [
   NavPage('recap', '智能首页', Icons.auto_awesome_outlined),
   NavPage('all', '全部文件', Icons.layers_outlined),
   NavPage('collections', '内容集合', Icons.grid_view_outlined),
-  NavPage('dups', '重复图片', Icons.filter_none),
+  NavPage('dups', '重复文件', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),
   // 批量编辑是一条操作页，不是一种视图；放在视图之后、设置之前，
@@ -37,7 +37,7 @@ const List<NavPage> kPages = [
 const List<NavPage> kCenterPages = [
   NavPage('center:visual', '视觉', Icons.photo_library_outlined),
   NavPage('center:audio', '听觉', Icons.graphic_eq),
-  NavPage('center:other', '其它可预览', Icons.description_outlined),
+  NavPage('center:other', '其它可打开', Icons.description_outlined),
 ];
 
 /// Legacy type filters, still reachable from the filter bar.
@@ -65,11 +65,17 @@ final List<SmartSet> kSmartSets = [
       (i, now) => i.size > 100 * 1024 * 1024),
   SmartSet('hires', '4K 级图像', '长边不低于 3000px', Icons.high_quality,
       (i, now) => i.kind == MediaKind.image && (i.width ?? 0) >= 3000),
-  SmartSet('motion', '动图与短片', 'GIF 与 30 秒内视频', Icons.motion_photos_on,
-      (i, now) => i.ext == 'gif' || (i.kind == MediaKind.video && (i.duration ?? 999) < 30)),
-  SmartSet('ready', '可直接预览', '不需要外部软件', Icons.visibility,
-      (i, now) => i.previewable),
-  SmartSet('rare', '冷门格式', '暂时只能识别、不能预览', Icons.report_gmailerrorred,
+  SmartSet(
+      'motion',
+      '动图与短片',
+      'GIF 与 30 秒内视频',
+      Icons.motion_photos_on,
+      (i, now) =>
+          i.ext == 'gif' ||
+          (i.kind == MediaKind.video && (i.duration ?? 999) < 30)),
+  SmartSet(
+      'ready', '可直接打开', '不需要外部软件', Icons.visibility, (i, now) => i.previewable),
+  SmartSet('rare', '冷门格式', '暂时只能识别、不能打开', Icons.report_gmailerrorred,
       (i, now) => !i.previewable),
 ];
 
@@ -81,17 +87,21 @@ class SortOption {
 }
 
 final List<SortOption> kSorts = [
-  SortOption('modified-desc', '修改时间 · 新→旧', (a, b) => b.modified.compareTo(a.modified)),
-  SortOption('modified-asc', '修改时间 · 旧→新', (a, b) => a.modified.compareTo(b.modified)),
+  SortOption('modified-desc', '修改时间 · 新→旧',
+      (a, b) => b.modified.compareTo(a.modified)),
+  SortOption(
+      'modified-asc', '修改时间 · 旧→新', (a, b) => a.modified.compareTo(b.modified)),
   // compare 只是占位：关注度要用到 Library 的打分缓存，无法写成纯函数，
   // 实际排序在 _runViewJob 里按 sortId 特判。
-  SortOption('attention', '关注度 · 高→低', (a, b) => b.modified.compareTo(a.modified)),
+  SortOption(
+      'attention', '关注度 · 高→低', (a, b) => b.modified.compareTo(a.modified)),
   // 名称排序走自然序：img2 在 img10 前面，而不是按字符把 10 排到 2 前面。
   SortOption('name-asc', '名称 · A→Z', (a, b) => naturalCompare(a.name, b.name)),
   SortOption('name-desc', '名称 · Z→A', (a, b) => naturalCompare(b.name, a.name)),
   SortOption('size-desc', '大小 · 大→小', (a, b) => b.size.compareTo(a.size)),
   SortOption('size-asc', '大小 · 小→大', (a, b) => a.size.compareTo(b.size)),
-  SortOption('type', '类型', (a, b) => (a.kind.label + a.ext).compareTo(b.kind.label + b.ext)),
+  SortOption('type', '类型',
+      (a, b) => (a.kind.label + a.ext).compareTo(b.kind.label + b.ext)),
 ];
 
 /// PRD 2.0 §10: All Files exposes stable layouts; Home decides adaptively.
@@ -126,7 +136,7 @@ const List<GroupOption> kGroupModes = [
   GroupOption('month', '按月', '按修改月份分段'),
   GroupOption('type', '按类型', '图片／视频／音频／代码等各自成段'),
   GroupOption('folder', '按文件夹', '按所在目录分段'),
-  GroupOption('center', '按分类', '视觉／听觉／其它可预览，再按类型细分'),
+  GroupOption('center', '按分类', '视觉／听觉／其它可打开，再按类型细分'),
 ];
 
 enum CropMode { original, smart, fill }
@@ -258,7 +268,14 @@ class HomeModule {
   final bool collapsed;
 }
 
-const List<String> kHomeModules = ['today', 'recent', 'madefor', 'similar', 'continue', 'unsorted'];
+const List<String> kHomeModules = [
+  'today',
+  'recent',
+  'madefor',
+  'similar',
+  'continue',
+  'unsorted'
+];
 
 class _CancelledJob implements Exception {
   const _CancelledJob();
@@ -288,4 +305,3 @@ class PendingHeavy {
   final String detail;
   final String runningNote;
 }
-

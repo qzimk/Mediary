@@ -130,253 +130,259 @@ class _MediaCardState extends State<MediaCard> {
               );
             },
             child: TweenAnimationBuilder<double>(
-            tween: Tween<double>(begin: 0, end: _hover ? 1 : 0),
-            duration: Motion.hoverIn,
-            curve: Motion.standard,
-            builder: (context, t, child) => child!,
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(Radii.card),
-                border: selected
-                    ? Border.all(color: Pal.accent, width: Strokes.state)
-                    : null,
-              ),
-              child: ClipRRect(
-                borderRadius:
-                    BorderRadius.circular(selected ? Radii.card - 2 : Radii.card),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // 画面单独成层：悬停、选中、角标显隐都只改上面几层，
-                    // 底下这张图不会被连带重画。鼠标扫过一屏卡片时，这条
-                    // 隔离省掉的正是「整屏图片重画一遍」。
-                    RepaintBoundary(
-                      child: LayoutBuilder(builder: (context, c) {
-                        // 主网格的成品宽度由卡片自己在这里报（grid 面）：
-                        // 卡片实际多宽 × dpr 就是这张图要解出来的设备像素。
-                        // 只有主网格这一条路径决定 grid 面，胶片条 / 预览
-                        // 各报自己的面，互不覆盖。
-                        if (c.maxWidth > 0) {
-                          widget.thumbs.noteCardWidth(
-                            c.maxWidth,
-                            MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0,
-                            surface: ThumbEngine.thumbSurfaceGrid,
-                          );
-                        }
-                        return _visual();
-                      }),
-                    ),
-
-                    if (item.kind == MediaKind.video)
-                      Center(
-                        child: Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: Pal.mediaScrimSoft,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Pal.veilFirm),
-                          ),
-                          child: Icon(Icons.play_arrow_rounded,
-                              size: 22, color: Pal.inkHigh),
-                        ),
+              tween: Tween<double>(begin: 0, end: _hover ? 1 : 0),
+              duration: Motion.hoverIn,
+              curve: Motion.standard,
+              builder: (context, t, child) => child!,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(Radii.card),
+                  // 每张卡片一圈描边（token 边框色）；选中时换强调色加粗。
+                  border: selected
+                      ? Border.all(color: Pal.accent, width: Strokes.state)
+                      : Border.all(color: Pal.line),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(
+                      selected ? Radii.card - 2 : Radii.card - 1),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // 画面单独成层：悬停、选中、角标显隐都只改上面几层，
+                      // 底下这张图不会被连带重画。鼠标扫过一屏卡片时，这条
+                      // 隔离省掉的正是「整屏图片重画一遍」。
+                      RepaintBoundary(
+                        child: LayoutBuilder(builder: (context, c) {
+                          // 主网格的成品宽度由卡片自己在这里报（grid 面）：
+                          // 卡片实际多宽 × dpr 就是这张图要解出来的设备像素。
+                          // 只有主网格这一条路径决定 grid 面，胶片条 / 预览
+                          // 各报自己的面，互不覆盖。
+                          if (c.maxWidth > 0) {
+                            widget.thumbs.noteCardWidth(
+                              c.maxWidth,
+                              MediaQuery.maybeDevicePixelRatioOf(context) ??
+                                  1.0,
+                              surface: ThumbEngine.thumbSurfaceGrid,
+                            );
+                          }
+                          return _visual();
+                        }),
                       ),
 
-                    // 时长胶囊只给视频/动图这类「画面里看不出来」的东西。音频卡把时长
-                    // 写在自己的版式里（宽条右上、方图右下），再压一颗就重复了。
-                    if (item.kind != MediaKind.audio && item.duration != null && item.duration! > 0)
-                      Positioned(
-                        right: 8,
-                        bottom: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Pal.mediaScrim,
-                            borderRadius: BorderRadius.circular(Radii.chip),
-                            border: Border.all(color: Pal.veilPress),
-                          ),
-                          child: Text(
-                            fmtDur(item.duration!),
-                            style: TextStyle(
-                                fontSize: 10,
-                                color: Pal.inkHigh,
-                                height: 1.2,
-                                fontFeatures: [FontFeature.tabularFigures()]),
-                          ),
-                        ),
-                      ),
-
-                    // 叹号不做绝对定位：它属于信息行的行首，随名字一起
-                    // 淡入上浮，所以文字块不必为它整体缩进。
-
-                    // 音频卡的文字整层跳过：标题 / 艺人·专辑 / 时长都由
-                    // ContentThumb 的音频版式自己写（宽条写右侧、方图写底部、
-                    // 波形卡写渐变底）。再叠一层「文件名 + 音频 · 1.09 MB」
-                    // 就是同一张卡上两套字，行式瀑布流里会直接压住波形。
-                    if (item.kind != MediaKind.audio)
-                      Positioned.fill(
-                      child: AnimatedOpacity(
-                        duration: Motion.hoverIn,
-                        // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览
-                        // 文件的文件名必须常显，悬停不是唯一入口。
-                        opacity: _hover || nameAlwaysVisible(item) ? 1 : 0,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
+                      if (item.kind == MediaKind.video)
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 38,
                             decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                stops: [0.45, 1.0],
-                                colors: [Colors.transparent, Pal.shadowHeavy],
-                              ),
+                              color: Pal.mediaScrimSoft,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: Pal.veilFirm),
                             ),
-                            child: Padding(
-                              // 卡片内边距：左右 12、底 8。与集合卡的 12/8 同一档，
-                              // 一屏里所有压在画面上的文字都从同一条边线起排。
-                              padding: const EdgeInsets.fromLTRB(
-                                  Insets.md, 0, Insets.md, Insets.sm),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // 其它可预览文件的卡片已经把文件名放在首位，
-                                  // 这里不再重复名字，只补充体积与时间。
-                                  if (!isOther(item)) ...[
-                                    Text(
-                                      item.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          color: Colors.white,
-                                          height: 1.3,
-                                          fontWeight: FontWeight.w500),
-                                    ),
-                                    const SizedBox(height: 2),
-                                  ],
-                                  Row(
+                            child: Icon(Icons.play_arrow_rounded,
+                                size: 22, color: Pal.inkHigh),
+                          ),
+                        ),
+
+                      // 时长胶囊只给视频/动图这类「画面里看不出来」的东西。音频卡把时长
+                      // 写在自己的版式里（宽条右上、方图右下），再压一颗就重复了。
+                      if (item.kind != MediaKind.audio &&
+                          item.duration != null &&
+                          item.duration! > 0)
+                        Positioned(
+                          right: 8,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Pal.mediaScrim,
+                              borderRadius: BorderRadius.circular(Radii.chip),
+                              border: Border.all(color: Pal.veilPress),
+                            ),
+                            child: Text(
+                              fmtDur(item.duration!),
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  color: Pal.inkHigh,
+                                  height: 1.2,
+                                  fontFeatures: [FontFeature.tabularFigures()]),
+                            ),
+                          ),
+                        ),
+
+                      // 叹号不做绝对定位：它属于信息行的行首，随名字一起
+                      // 淡入上浮，所以文字块不必为它整体缩进。
+
+                      // 音频卡的文字整层跳过：标题 / 艺人·专辑 / 时长都由
+                      // ContentThumb 的音频版式自己写（宽条写右侧、方图写底部、
+                      // 波形卡写渐变底）。再叠一层「文件名 + 音频 · 1.09 MB」
+                      // 就是同一张卡上两套字，行式瀑布流里会直接压住波形。
+                      if (item.kind != MediaKind.audio)
+                        Positioned.fill(
+                          child: AnimatedOpacity(
+                            duration: Motion.hoverIn,
+                            // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览
+                            // 文件的文件名必须常显，悬停不是唯一入口。
+                            opacity: _hover || nameAlwaysVisible(item) ? 1 : 0,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: [0.45, 1.0],
+                                    colors: [
+                                      Colors.transparent,
+                                      Pal.shadowHeavy
+                                    ],
+                                  ),
+                                ),
+                                child: Padding(
+                                  // 卡片内边距：左右 12、底 8。与集合卡的 12/8 同一档，
+                                  // 一屏里所有压在画面上的文字都从同一条边线起排。
+                                  padding: const EdgeInsets.fromLTRB(
+                                      Insets.md, 0, Insets.md, Insets.sm),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      // content capability badge (PRD 2.0 §7.2)：
-                                      // 行内元素，跟着信息行一起上浮，不再靠绝对
-                                      // 定位压在左下角（那样会遮住文字，或者逼着
-                                      // 整块文字为它让出 24px 缩进）。
-                                      if (item.mismatch != null) ...[
-                                        Container(
-                                          width: 13,
-                                          height: 13,
-                                          margin: const EdgeInsets.only(right: 4),
-                                          decoration: BoxDecoration(
-                                              color: Pal.mediaScrim,
-                                              shape: BoxShape.circle),
-                                          child: Icon(
-                                              Icons.report_gmailerrorred,
-                                              size: 9,
-                                              color: Pal.accent2),
-                                        ),
-                                      ],
-                                      Expanded(
-                                        child: Text(
-                                          isOther(item)
-                                              ? '${humanSize(item.size)} · ${fmtDate(item.when)}'
-                                              : '${item.kind.label} · ${humanSize(item.size)}',
+                                      // 其它可预览文件的卡片已经把文件名放在首位，
+                                      // 这里不再重复名字，只补充体积与时间。
+                                      if (!isOther(item)) ...[
+                                        Text(
+                                          item.name,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                              fontSize: 10,
-                                              color: Pal.ink,
+                                          style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Colors.white,
                                               height: 1.3,
-                                              fontFeatures: [
-                                                FontFeature.tabularFigures()
-                                              ]),
+                                              fontWeight: FontWeight.w500),
                                         ),
+                                        const SizedBox(height: 2),
+                                      ],
+                                      Row(
+                                        children: [
+                                          // content capability badge (PRD 2.0 §7.2)：
+                                          // 行内元素，跟着信息行一起上浮，不再靠绝对
+                                          // 定位压在左下角（那样会遮住文字，或者逼着
+                                          // 整块文字为它让出 24px 缩进）。
+                                          if (item.mismatch != null) ...[
+                                            Container(
+                                              width: 13,
+                                              height: 13,
+                                              margin: const EdgeInsets.only(
+                                                  right: 4),
+                                              decoration: BoxDecoration(
+                                                  color: Pal.mediaScrim,
+                                                  shape: BoxShape.circle),
+                                              child: Icon(
+                                                  Icons.report_gmailerrorred,
+                                                  size: 9,
+                                                  color: Pal.accent2),
+                                            ),
+                                          ],
+                                          Expanded(
+                                            child: Text(
+                                              isOther(item)
+                                                  ? '${humanSize(item.size)} · ${fmtDate(item.when)}'
+                                                  : '${item.kind.label} · ${humanSize(item.size)}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                  fontSize: 10,
+                                                  color: Pal.ink,
+                                                  height: 1.3,
+                                                  fontFeatures: [
+                                                    FontFeature.tabularFigures()
+                                                  ]),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+
+                      // content capability badge 已并入信息行，见上。
+
+                      Positioned(
+                        top: 6,
+                        left: 6,
+                        child: AnimatedOpacity(
+                          duration: Motion.tap,
+                          opacity: selected || _hover ? 1 : 0,
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => widget.lib.select(item,
+                                  list: widget.listNow, toggle: true),
+                              child: Container(
+                                width: 24,
+                                height: 24,
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? Pal.accent
+                                      : Pal.mediaScrimSoft,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                      color:
+                                          selected ? Pal.accent : Pal.outline),
+                                ),
+                                child: Icon(
+                                  Icons.check_rounded,
+                                  size: 13,
+                                  color: selected ? Pal.onAccent : Pal.inkFaint,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
 
-                    // content capability badge 已并入信息行，见上。
-
-                    Positioned(
-                      top: 6,
-                      left: 6,
-                      child: AnimatedOpacity(
-                        duration: Motion.tap,
-                        opacity: selected || _hover ? 1 : 0,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: () => widget.lib
-                                .select(item, list: widget.listNow, toggle: true),
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? Pal.accent
-                                    : Pal.mediaScrimSoft,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                    color: selected
-                                        ? Pal.accent
-                                        : Pal.outline),
-                              ),
-                              child: Icon(
-                                Icons.check_rounded,
-                                size: 13,
-                                color: selected
-                                    ? Pal.onAccent
-                                    : Pal.inkFaint,
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: AnimatedOpacity(
+                          duration: Motion.tap,
+                          opacity: fav || _hover || _favHover ? 1 : 0,
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            onEnter: (_) => setState(() => _favHover = true),
+                            onExit: (_) => setState(() => _favHover = false),
+                            child: GestureDetector(
+                              onTap: () => widget.lib.toggleFav(item),
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                decoration: BoxDecoration(
+                                  color: Pal.mediaScrimSoft,
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.control),
+                                ),
+                                child: Icon(
+                                  fav
+                                      ? Icons.star_rounded
+                                      : Icons.star_border_rounded,
+                                  size: 14,
+                                  color: fav ? Pal.favorite : Pal.inkStrong,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: AnimatedOpacity(
-                        duration: Motion.tap,
-                        opacity: fav || _hover || _favHover ? 1 : 0,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          onEnter: (_) => setState(() => _favHover = true),
-                          onExit: (_) => setState(() => _favHover = false),
-                          child: GestureDetector(
-                            onTap: () => widget.lib.toggleFav(item),
-                            child: Container(
-                              width: 26,
-                              height: 26,
-                              decoration: BoxDecoration(
-                                color: Pal.mediaScrimSoft,
-                                borderRadius: BorderRadius.circular(Radii.control),
-                              ),
-                              child: Icon(
-                                fav
-                                    ? Icons.star_rounded
-                                    : Icons.star_border_rounded,
-                                size: 14,
-                                color:
-                                    fav ? Pal.favorite : Pal.inkStrong,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
           ),
         ),
       ),

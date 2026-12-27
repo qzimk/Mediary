@@ -41,8 +41,8 @@ class StatusBar extends StatelessWidget {
             Container(
               width: 5,
               height: 5,
-              decoration: BoxDecoration(
-                  color: Pal.accent, shape: BoxShape.circle),
+              decoration:
+                  BoxDecoration(color: Pal.accent, shape: BoxShape.circle),
             ),
             const SizedBox(width: 6),
             Text(lib.scanNote.isEmpty ? '正在索引…' : lib.scanNote,
@@ -56,7 +56,7 @@ class StatusBar extends StatelessWidget {
               // 时间轴仍按年月限定范围，不显示「视口加载」这个额外口径。
               lib.view == LibraryView.timeline
                   ? '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}'
-                  : '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'} · 视口加载',
+                  : '${loading ? '整理中 · ' : ''}已匹配 ${loading && count == 0 ? '—' : '$count'}',
               style: numStyle,
             ),
             // 不关注目录的条数：不减少任何数字，只把「其中多少项排在末尾」
@@ -91,7 +91,12 @@ class StatusBar extends StatelessWidget {
             Text('本机 ${lib.localTotal}', style: numStyle),
             const SizedBox(width: 14),
           ],
-          Text('预览就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}',
+          if (lib.resourceTight) ...[
+            Text('当前系统资源占用紧张', style: numStyle.copyWith(color: Pal.accent2)),
+            const SizedBox(width: 14),
+          ],
+          Text(
+              '缩略图已就绪 ${lib.thumbnailReadyCount} · 暂不可用 ${lib.unavailableCount}',
               style: numStyle),
           // 拖滚动条大跨度跳位：卡片此刻退成轻量块，用户看到的是「空」。
           // 说一句「正在取」，把「空」和「没有内容」分开。
@@ -100,7 +105,7 @@ class StatusBar extends StatelessWidget {
             Text('正在取这个位置的内容', style: numStyle.copyWith(color: Pal.text4)),
           ],
           const Spacer(),
-          const InfoDot(text: '空格 预览 · ← → 切换 · / 搜索 · F 收藏'),
+          const InfoDot(text: '空格 打开 · ← → 切换 · / 搜索 · F 收藏'),
         ],
       ),
     );

@@ -45,6 +45,17 @@ MediaCenter centerOf(MediaItem item) => centerOfKind(
       htmlDisplayable: item.htmlDisplayable,
     );
 
+/// 带音频的视频双归属：视觉中心照常，听觉中心也收（作为视频类型）。
+/// 解析不出音频（无音频元数据）的视频不进听觉。
+bool hasAudibleAudio(MediaItem item) =>
+    item.kind == MediaKind.video &&
+    item.audio != null &&
+    (item.audio!.hasTrack || item.audio!.sampleRate != null);
+
+bool inCenter(MediaItem item, MediaCenter center) =>
+    centerOf(item) == center ||
+    (center == MediaCenter.audio && hasAudibleAudio(item));
+
 bool isVisual(MediaItem item) => centerOf(item) == MediaCenter.visual;
 bool isAudio(MediaItem item) => centerOf(item) == MediaCenter.audio;
 bool isOther(MediaItem item) => centerOf(item) == MediaCenter.other;
@@ -52,11 +63,20 @@ bool nameAlwaysVisible(MediaItem item) => nameAlwaysVisibleIn(centerOf(item));
 
 /// 中心内部的类型分组：同一中心里，图片 / 视频 / 展示文档 / 网页 / 模型
 /// 仍各自成组，不合并成一面墙。
-MediaGroup groupOf(MediaItem item) => groupOfKind(
-      item.kind,
-      item.ext,
-      htmlDisplayable: item.htmlDisplayable,
-    );
+/// 双归属视频按中心分组：听觉里 videoAudio，视觉里仍 video，否则视觉吞视频。
+MediaGroup groupOfIn(MediaItem item, MediaCenter center) =>
+    center == MediaCenter.audio && hasAudibleAudio(item)
+        ? MediaGroup.videoAudio
+        : groupOfKind(item.kind, item.ext,
+            htmlDisplayable: item.htmlDisplayable);
+
+MediaGroup groupOf(MediaItem item) => hasAudibleAudio(item)
+    ? MediaGroup.videoAudio
+    : groupOfKind(
+        item.kind,
+        item.ext,
+        htmlDisplayable: item.htmlDisplayable,
+      );
 
 String describeItem(MediaItem item) => describeKind(
       item.kind,
@@ -71,22 +91,48 @@ String baseOf(String name) {
 }
 
 const Map<String, String> _extMime = {
-  'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-  'gif': 'image/gif', 'webp': 'image/webp', 'bmp': 'image/bmp',
-  'svg': 'image/svg+xml', 'ico': 'image/x-icon', 'tif': 'image/tiff',
-  'tiff': 'image/tiff', 'avif': 'image/avif', 'apng': 'image/apng',
-  'mp4': 'video/mp4', 'webm': 'video/webm',
-  'mov': 'video/quicktime', 'mp3': 'audio/mpeg', 'wav': 'audio/wav',
-  'm4a': 'audio/mp4', 'aac': 'audio/aac', 'm4v': 'video/x-m4v',
-  'ogg': 'audio/ogg', 'flac': 'audio/flac', 'pdf': 'application/pdf',
-  'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
-  'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
-  'json': 'application/json', 'csv': 'text/csv', 'tsv': 'text/tab-separated-values',
-  'xml': 'application/xml', 'css': 'text/css', 'js': 'text/javascript',
-  'mjs': 'text/javascript', 'yaml': 'text/yaml', 'yml': 'text/yaml',
+  'jpg': 'image/jpeg',
+  'jpeg': 'image/jpeg',
+  'png': 'image/png',
+  'gif': 'image/gif',
+  'webp': 'image/webp',
+  'bmp': 'image/bmp',
+  'svg': 'image/svg+xml',
+  'ico': 'image/x-icon',
+  'tif': 'image/tiff',
+  'tiff': 'image/tiff',
+  'avif': 'image/avif',
+  'apng': 'image/apng',
+  'mp4': 'video/mp4',
+  'webm': 'video/webm',
+  'mov': 'video/quicktime',
+  'mp3': 'audio/mpeg',
+  'wav': 'audio/wav',
+  'm4a': 'audio/mp4',
+  'aac': 'audio/aac',
+  'm4v': 'video/x-m4v',
+  'ogg': 'audio/ogg',
+  'flac': 'audio/flac',
+  'pdf': 'application/pdf',
+  'html': 'text/html',
+  'htm': 'text/html',
+  'md': 'text/markdown',
+  'markdown': 'text/markdown',
+  'txt': 'text/plain',
+  'log': 'text/plain',
+  'json': 'application/json',
+  'csv': 'text/csv',
+  'tsv': 'text/tab-separated-values',
+  'xml': 'application/xml',
+  'css': 'text/css',
+  'js': 'text/javascript',
+  'mjs': 'text/javascript',
+  'yaml': 'text/yaml',
+  'yml': 'text/yaml',
 };
 
-String mimeFor(String name) => _extMime[extOf(name)] ?? 'application/octet-stream';
+String mimeFor(String name) =>
+    _extMime[extOf(name)] ?? 'application/octet-stream';
 
 /// ------------------------------------------------------------
 /// Capability model (PRD 2.0 §6.3). One boolean "supported" is not enough:
@@ -96,7 +142,7 @@ enum Capability {
   indexed('已索引', Icons.inventory_2_outlined),
   metadata('元数据', Icons.data_object),
   thumbnail('缩略图', Icons.photo_size_select_actual_outlined),
-  preview('可预览', Icons.visibility_outlined),
+  preview('可打开', Icons.visibility_outlined),
   play('可播放', Icons.play_circle_outline),
   run('可运行', Icons.play_circle_filled_rounded),
   edit('可编辑', Icons.edit_outlined);
@@ -154,6 +200,7 @@ class MediaItem {
   DateTime modified;
   final DateTime? createdAt;
   final DateTime indexedAt;
+
   /// 用户手动挑进来的本地文件句柄。Web 是浏览器 `File`，桌面是磁盘路径；
   /// 两者只在「能被异步读成字节」这一点上一致，所以类型就是 [PickedFile]。
   PickedFile? file;
@@ -261,7 +308,9 @@ class MediaItem {
 
   /// True once a representative audition window has been measured.
   bool get hasAudition =>
-      auditionStart != null && auditionEnd != null && auditionEnd! > auditionStart!;
+      auditionStart != null &&
+      auditionEnd != null &&
+      auditionEnd! > auditionStart!;
 
   /// The most recognisable segment, chosen by the audition algorithm.
   double? auditionStart;
@@ -277,9 +326,9 @@ class MediaItem {
   String? htmlPreview;
 
   /// 扩展名只由文件名决定，而文件名不会变。以前每次访问都 `substring` +
-/// `toLowerCase` 造一个新字符串——全量 18 万条时，筛选 / 计数 / 排序一轮
-/// 就要调用几十万次，这条 getter 就变成了实打实的 CPU 与 GC 开销。
-late final String ext = extOf(name);
+  /// `toLowerCase` 造一个新字符串——全量 18 万条时，筛选 / 计数 / 排序一轮
+  /// 就要调用几十万次，这条 getter 就变成了实打实的 CPU 与 GC 开销。
+  late final String ext = extOf(name);
   String get id => '$sourceId|$rel';
 
   /// Thumbnail cache key. A content revision invalidates cached previews
@@ -322,8 +371,15 @@ late final String ext = extOf(name);
     final f = formatExt;
     if (f == ext) return null;
     const map = {
-      'jpg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP',
-      'pdf': 'PDF', 'mp4': 'MP4', 'webm': 'WebM', 'mp3': 'MP3', 'wav': 'WAV',
+      'jpg': 'JPEG',
+      'png': 'PNG',
+      'gif': 'GIF',
+      'webp': 'WEBP',
+      'pdf': 'PDF',
+      'mp4': 'MP4',
+      'webm': 'WebM',
+      'mp3': 'MP3',
+      'wav': 'WAV',
     };
     return map[f] ?? f.toUpperCase();
   }
@@ -350,7 +406,8 @@ late final String ext = extOf(name);
 
   /// Rebind a changed source file. Stable identity and user data stay put;
   /// only source facts and derived metadata are refreshed.
-  void rebind(PickedFile next, {required int size, required DateTime modified}) {
+  void rebind(PickedFile next,
+      {required int size, required DateTime modified}) {
     file = next;
     this.size = size;
     this.modified = modified;
@@ -396,10 +453,12 @@ late final String ext = extOf(name);
   }
 
   String get mime => mimeFor(name);
+
   /// 3D 只有 stl / obj / glb 有内置解析器（ADR-0003），其余模型扩展名仍不可预览。
   bool get previewable =>
       kind == MediaKind.model ? kMeshExts.contains(ext) : kind.previewable;
   bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
+
   /// Formats we can turn into a real picture: photos, SVG, a video frame, a
   /// rasterised 3D mesh, or a deck's embedded first-slide preview.
   /// Reading documents (docx/xlsx) are excluded — we cannot render their pages,
@@ -410,12 +469,14 @@ late final String ext = extOf(name);
       kind == MediaKind.video ||
       kind == MediaKind.model ||
       (kind == MediaKind.office && kPresentationExts.contains(ext));
-  bool get hasLocalBytes => file != null || demoBytes != null || absPath != null;
+  bool get hasLocalBytes =>
+      file != null || demoBytes != null || absPath != null;
 
   /// True when the bytes live behind the local index service instead of a
   /// browser `File` handle.
   bool get isRemote => absPath != null;
-  bool get isTextLike => kind == MediaKind.markdown ||
+  bool get isTextLike =>
+      kind == MediaKind.markdown ||
       kind == MediaKind.text ||
       kind == MediaKind.code ||
       kind == MediaKind.json ||
@@ -430,7 +491,8 @@ late final String ext = extOf(name);
       return const {'mp4', 'm4v', 'webm', 'ogv'}.contains(ext);
     }
     if (kind == MediaKind.audio) {
-      return const {'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'}.contains(ext);
+      return const {'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'}
+          .contains(ext);
     }
     return false;
   }
@@ -439,7 +501,10 @@ late final String ext = extOf(name);
 
   List<Capability> get capabilities {
     final caps = <Capability>[Capability.indexed, Capability.metadata];
-    if (hasFrameThumb || isTextLike || kind == MediaKind.pdf || kind == MediaKind.audio) {
+    if (hasFrameThumb ||
+        isTextLike ||
+        kind == MediaKind.pdf ||
+        kind == MediaKind.audio) {
       caps.add(Capability.thumbnail);
     }
     if (previewable) caps.add(Capability.preview);
@@ -498,7 +563,11 @@ String humanSize(int bytes) {
     v /= 1024;
     i++;
   }
-  final s = v >= 100 ? v.toStringAsFixed(0) : v >= 10 ? v.toStringAsFixed(1) : v.toStringAsFixed(2);
+  final s = v >= 100
+      ? v.toStringAsFixed(0)
+      : v >= 10
+          ? v.toStringAsFixed(1)
+          : v.toStringAsFixed(2);
   return '${s.replaceAll(RegExp(r'\.0+$'), '')} ${units[i]}';
 }
 
@@ -506,7 +575,8 @@ String two(int n) => n.toString().padLeft(2, '0');
 
 String fmtDate(DateTime d) => '${d.year}/${two(d.month)}/${two(d.day)}';
 
-String fmtDateTime(DateTime d) => '${fmtDate(d)} ${two(d.hour)}:${two(d.minute)}';
+String fmtDateTime(DateTime d) =>
+    '${fmtDate(d)} ${two(d.hour)}:${two(d.minute)}';
 
 String fmtDur(double seconds) {
   if (seconds.isNaN || seconds.isInfinite || seconds <= 0) return '';
@@ -541,7 +611,8 @@ String dayLabel(DateTime d) {
   return '${d.year} 年 ${d.month} 月 ${d.day} 日';
 }
 
-String weekdayOf(DateTime d) => ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.weekday % 7];
+String weekdayOf(DateTime d) =>
+    ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.weekday % 7];
 
 /// Best-effort language label for code / structured text (PRD 2.0 §5).
 String languageOf(String ext) {

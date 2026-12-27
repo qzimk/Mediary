@@ -16,6 +16,8 @@ import '../design/placeholder.dart';
 import '../design/tokens.dart';
 
 import '../library.dart';
+import '../playback_engine.dart';
+import '../play_queue.dart';
 import '../models.dart';
 import '../perf/frames.dart';
 import '../perf/tasks.dart';
@@ -77,6 +79,10 @@ class PreviewOverlay extends StatefulWidget {
   /// 只改内存与偏好，用来拍「不同宽度下按钮不截断、摘要可读」的图。
   static void Function(double w)? debugSetRailWidth;
 
+  /// Esc 优先退出应用内全屏：全屏中返回 true（已处理），否则 false，
+  /// 由 shell 继续走关闭影幕。影幕关着时为 null。
+  static bool Function()? onEscapeKey;
+
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
 }
@@ -97,10 +103,10 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   static const double _stripH = 96;
   static const double _cellW = 66;
 
-  /// 右栏的宽度区间。默认值沿用原来的 268：这一栏的标签列只有 70px，
-  /// 再窄每行就被压成一条。
-  static const double _railDefaultW = 268;
-  static const double _railMinW = 220;
+  /// 右栏的宽度区间。下限 288：左右内边距 40 + 标签列 70 + 值列 178，
+  /// 再窄信息行与动作行排版塌陷（2026-12-27 实测 220 塌）。
+  static const double _railDefaultW = 288;
+  static const double _railMinW = 288;
   static const double _railMaxW = 520;
 
   final ScrollController _strip = ScrollController();
@@ -118,6 +124,10 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   /// 右栏的开合与宽度都是跨会话偏好，和图库那侧的信息面板一样。
   bool _railOpen = true;
+
+  /// 应用内全屏（2026-12-27 业主定）：影幕在应用窗口内占满，隐藏右栏、
+  /// 页签与底部切换胶片条；不改变应用窗口大小（不用系统窗口全屏）。
+  bool _fullscreen = false;
   double _railW = _railDefaultW;
   final ValueNotifier<double?> _railGhost = ValueNotifier<double?>(null);
 
@@ -127,6 +137,11 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   void initState() {
     super.initState();
     PreviewOverlay.debugTab = _debugTab;
+    PreviewOverlay.onEscapeKey = () {
+      if (!_fullscreen) return false;
+      setState(() => _fullscreen = false);
+      return true;
+    };
     PreviewOverlay.debugSetRailWidth = (double w) {
       if (!mounted) return;
       _commitRailW(w.clamp(_railMinW, _railMaxW));
@@ -199,6 +214,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   void dispose() {
     PreviewOverlay.debugTab = null;
     PreviewOverlay.debugSetRailWidth = null;
+    PreviewOverlay.onEscapeKey = null;
     _strip.dispose();
     _railGhost.dispose();
     super.dispose();
@@ -234,7 +250,12 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             icon: Icons.vertical_split, tooltip: '收起信息栏', onTap: _toggleRail),
         const SizedBox(width: 4),
         _RailIconButton(
-            icon: Icons.close, tooltip: '关闭预览', onTap: widget.onClose),
+            icon: _fullscreen ? Icons.fullscreen_exit : Icons.fullscreen,
+            tooltip: _fullscreen ? '退出全屏' : '全屏',
+            onTap: () => setState(() => _fullscreen = !_fullscreen)),
+        const SizedBox(width: 4),
+        _RailIconButton(
+            icon: Icons.close, tooltip: '关闭影幕', onTap: widget.onClose),
       ],
     );
   }
@@ -247,17 +268,20 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   Widget _build(BuildContext context) {
     final item = _item;
     // 右栏展开时占「把手 + 面板」两份宽度；收起时整块不建，图立刻长回来。
-    final railW =
-        _railOpen ? _railW.clamp(_railMinW, _railLimit(context)) : 0.0;
-    final inset = _railOpen ? railW + ResizablePane.kHandleW : 0.0;
+    // 应用内全屏时右栏与底部切换胶片条都不建，舞台在窗口内占满。
+    final showRail = _railOpen && !_fullscreen;
+    final railW = showRail ? _railW.clamp(_railMinW, _railLimit(context)) : 0.0;
+    final inset = showRail ? railW + ResizablePane.kHandleW : 0.0;
+    final stripH = _fullscreen ? 0.0 : _stripH;
     return Stack(
       fit: StackFit.expand,
       children: [
         _Backdrop(item: item, thumbs: widget.thumbs),
         // 压暗到底：灯箱里除了图和元数据，别的都该退下去。
-        ColoredBox(color: Pal.mediaScrimStrong),
-        if (_railOpen)
+        ColoredBox(color: Pal.bg),
+        if (showRail)
           Positioned(
+            key: const ValueKey('rail'),
             top: 0,
             right: 0,
             bottom: 0,
@@ -282,34 +306,30 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                     ),
                   )
                 : ColoredBox(color: Pal.bg1),
-          )
-        else
-          Positioned(
-            top: 12,
-            right: 12,
-            child: _RailReopen(onTap: _toggleRail),
           ),
         Positioned(
+          key: const ValueKey('stageWrap'),
           left: 0,
           top: 0,
           right: inset,
-          bottom: _stripH,
+          bottom: stripH,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 页签挂在图的左上角：切页签换的只是下面这一块的内容，页签本身
               // 不能跟着动，否则每切一次都要重新找一次位置。
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _tabButton('预览', 0),
-                    const SizedBox(width: 2),
-                    _tabButton('信息', 1),
-                  ],
+              if (!_fullscreen)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _tabButton('呈现', 0),
+                      const SizedBox(width: 2),
+                      _tabButton('信息', 1),
+                    ],
+                  ),
                 ),
-              ),
               Expanded(
                 child: IndexedStack(
                   index: _tab,
@@ -318,7 +338,9 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                     Stack(
                       children: [
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(56, 14, 56, 18),
+                          padding: _fullscreen
+                              ? const EdgeInsets.all(12)
+                              : const EdgeInsets.fromLTRB(56, 14, 56, 18),
                           child: PreviewStage(
                             key: ValueKey(item.id),
                             lib: widget.lib,
@@ -362,119 +384,150 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             ],
           ),
         ),
-        Positioned(
-          left: 0,
-          right: inset,
-          bottom: 0,
-          height: _stripH,
-          // 胶片条第 1 拍才挂：96px 的高度这里一直占着，底部提示行不会跳动。
-          child: Column(
-            children: _stage >= 1
-                ? <Widget>[
-                    Expanded(
-                      child: ListView.builder(
-                        controller: _strip,
-                        scrollDirection: Axis.horizontal,
-                        // 每格宽度是写死的 66（58 的方块 + 8 的间距），必须告诉列表。
-                        //
-                        // 不给 `itemExtent` 时，SliverList 不知道后面每格多宽，只能靠
-                        // 「已布局那几格的平均宽度」去估总长度。胶片条一开就 animateTo
-                        // 到第 1697 格（约 11 万像素），估算结果又很大，于是列表在动画
-                        // 的头几帧里从第 0 格开始**一格一格往前铺**去够那个位置——
-                        // 实测单帧新建 500–740 个缩略图组件，整段时间里铺掉了上千格。
-                        // 这些格子全部会去请求缩略图、注册滚动信号，在预览打开那几帧
-                        // 制造出「UI 线程帧外被占住 100ms+」（`wait=171ms`）和
-                        // `build=131ms` 的峰值，正是 S12 打开段超标的来源。
-                        // 给了固定宽度之后跳转是精确的，只建视口里那十几格。
-                        itemExtent: _cellW,
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                        itemCount: widget.list.length,
-                        itemBuilder: (context, i) {
-                          final it = widget.list[i];
-                          final active = i == widget.index;
-                          return GestureDetector(
-                            onTap: () => widget.onIndex(i),
-                            child: Container(
-                              width: _cellW - 8,
-                              margin: const EdgeInsets.only(right: 8),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(Radii.chip),
-                                border: Border.all(
-                                  color: active ? Pal.inkMax : Pal.veilPress,
-                                  width: active ? 1.4 : 1,
+        if (!_fullscreen)
+          Positioned(
+            left: 0,
+            right: inset,
+            bottom: 0,
+            height: _stripH,
+            // 胶片条第 1 拍才挂：96px 的高度这里一直占着，底部提示行不会跳动。
+            child: Column(
+              children: _stage >= 1
+                  ? <Widget>[
+                      Expanded(
+                        child: ListView.builder(
+                          controller: _strip,
+                          scrollDirection: Axis.horizontal,
+                          // 每格宽度是写死的 66（58 的方块 + 8 的间距），必须告诉列表。
+                          //
+                          // 不给 `itemExtent` 时，SliverList 不知道后面每格多宽，只能靠
+                          // 「已布局那几格的平均宽度」去估总长度。胶片条一开就 animateTo
+                          // 到第 1697 格（约 11 万像素），估算结果又很大，于是列表在动画
+                          // 的头几帧里从第 0 格开始**一格一格往前铺**去够那个位置——
+                          // 实测单帧新建 500–740 个缩略图组件，整段时间里铺掉了上千格。
+                          // 这些格子全部会去请求缩略图、注册滚动信号，在预览打开那几帧
+                          // 制造出「UI 线程帧外被占住 100ms+」（`wait=171ms`）和
+                          // `build=131ms` 的峰值，正是 S12 打开段超标的来源。
+                          // 给了固定宽度之后跳转是精确的，只建视口里那十几格。
+                          itemExtent: _cellW,
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                          itemCount: widget.list.length,
+                          itemBuilder: (context, i) {
+                            final it = widget.list[i];
+                            final active = i == widget.index;
+                            return GestureDetector(
+                              onTap: () => widget.onIndex(i),
+                              child: Container(
+                                width: _cellW - 8,
+                                margin: const EdgeInsets.only(right: 8),
+                                decoration: BoxDecoration(
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.chip),
+                                  border: Border.all(
+                                    color: active ? Pal.text : Pal.veilPress,
+                                    width: active ? 1.4 : 1,
+                                  ),
+                                ),
+                                child: ClipRRect(
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.chip),
+                                  // 未选中格用「盖一层半透明黑」代替 `Opacity(0.5)`：
+                                  // 一屏十几到几十个格，每格一次 `Opacity` 就是十几张
+                                  // 离屏合成层，滚动胶片条时这些图层每帧都要重新混合。
+                                  // 盖一层纯色只有一次普通绘制，观感一致。
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      _StripThumb(
+                                        item: it,
+                                        thumbs: widget.thumbs,
+                                      ),
+                                      if (!active)
+                                        ColoredBox(color: Pal.shadowStrong),
+                                    ],
+                                  ),
                                 ),
                               ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(Radii.chip),
-                                // 未选中格用「盖一层半透明黑」代替 `Opacity(0.5)`：
-                                // 一屏十几到几十个格，每格一次 `Opacity` 就是十几张
-                                // 离屏合成层，滚动胶片条时这些图层每帧都要重新混合。
-                                // 盖一层纯色只有一次普通绘制，观感一致。
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    _StripThumb(
-                                      item: it,
-                                      thumbs: widget.thumbs,
-                                    ),
-                                    if (!active)
-                                      ColoredBox(color: Pal.shadowStrong),
-                                  ],
+                            );
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 9),
+                        child: Row(
+                          children: [
+                            Text(
+                              '${widget.index + 1} / ${widget.list.length}',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  color: Pal.text3,
+                                  letterSpacing: 1.2),
+                            ),
+                            const SizedBox(width: 10),
+                            // 用户连按 ←/→ 的时候，「这一张还在取」这件事必须被说出来。
+                            // 不说的话用户看到的就是「图没了」——同一块黑，两种含义。
+                            BusyWatch(
+                              builder: (BuildContext c, bool busy) => busy
+                                  ? Padding(
+                                      padding: EdgeInsets.only(right: 10),
+                                      child: Text(
+                                        '· 载入中',
+                                        style: TextStyle(
+                                            fontSize: 10, color: Pal.text2),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                            // 构视图还没整理完时，这个会话只有用户看到的那一段。
+                            // 写清楚，比让用户滑到尽头以为「后面没有了」好。
+                            Hidden(
+                              hidden: !widget.partial,
+                              child: Padding(
+                                padding: EdgeInsets.only(right: 10),
+                                child: Text(
+                                  '· 列表仍在整理',
+                                  style:
+                                      TextStyle(fontSize: 10, color: Pal.text3),
                                 ),
                               ),
                             ),
-                          );
-                        },
+                          ],
+                        ),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 9),
-                      child: Row(
-                        children: [
-                          Text(
-                            '${widget.index + 1} / ${widget.list.length}',
-                            style: TextStyle(
-                                fontSize: 10,
-                                color: Pal.inkSoft,
-                                letterSpacing: 1.2),
-                          ),
-                          const SizedBox(width: 10),
-                          // 用户连按 ←/→ 的时候，「这一张还在取」这件事必须被说出来。
-                          // 不说的话用户看到的就是「图没了」——同一块黑，两种含义。
-                          BusyWatch(
-                            builder: (BuildContext c, bool busy) => busy
-                                ? Padding(
-                                    padding: EdgeInsets.only(right: 10),
-                                    child: Text(
-                                      '· 载入中',
-                                      style: TextStyle(
-                                          fontSize: 10, color: Pal.inkStrong),
-                                    ),
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                          // 构视图还没整理完时，这个会话只有用户看到的那一段。
-                          // 写清楚，比让用户滑到尽头以为「后面没有了」好。
-                          Hidden(
-                            hidden: !widget.partial,
-                            child: Padding(
-                              padding: EdgeInsets.only(right: 10),
-                              child: Text(
-                                '· 列表仍在整理',
-                                style:
-                                    TextStyle(fontSize: 10, color: Pal.inkSoft),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ]
-                : const <Widget>[],
+                    ]
+                  : const <Widget>[],
+            ),
           ),
-        ),
         // 拖右栏时的虚拟边：只画线，不改宽度、不重排任何东西。
         // 落点算在把手那条线的中心上，松手后面板左缘正好接上这根条。
+        // 浮动按钮必须排在舞台之后（Stack 顶层）：此前排在舞台前面，
+        // 舞台 Positioned 盖住右上角，图片全屏按钮点不动（视频控制条在舞台内故正常）。
+        if (_fullscreen)
+          // 全屏时右栏不建，退出入口单独浮在右上角（Esc 也可退出）。
+          Positioned(
+            top: 12,
+            right: 12,
+            child: _RailIconButton(
+                icon: Icons.fullscreen_exit,
+                tooltip: '退出全屏',
+                onTap: () => setState(() => _fullscreen = false)),
+          ),
+        if (!showRail && !_fullscreen)
+          Positioned(
+            top: 12,
+            right: 12,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _RailIconButton(
+                    icon: Icons.fullscreen,
+                    tooltip: '全屏',
+                    onTap: () => setState(() => _fullscreen = true)),
+                const SizedBox(width: 4),
+                _RailReopen(onTap: _toggleRail),
+              ],
+            ),
+          ),
         Positioned.fill(
           child: PaneGhostOverlay(ghost: _railGhost),
         ),
@@ -504,7 +557,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   fontSize: 12,
                   height: 1.2,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  color: active ? Pal.inkMax : Pal.inkSoft,
+                  color: active ? Pal.text : Pal.text3,
                 ),
               ),
               const SizedBox(height: 6),
@@ -545,7 +598,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   fontSize: 12,
                   height: 1.5,
                   fontWeight: FontWeight.w600,
-                  color: Pal.inkMax,
+                  color: Pal.text,
                 ),
               ),
               const SizedBox(height: 12),
@@ -679,7 +732,7 @@ class _RailReopen extends StatelessWidget {
             borderRadius: BorderRadius.circular(Radii.control),
             border: Border.all(color: Pal.veilPress),
           ),
-          child: Icon(Icons.vertical_split, size: 15, color: Pal.inkHigh),
+          child: Icon(Icons.vertical_split, size: 15, color: Pal.text),
         ),
       );
     });
@@ -797,11 +850,10 @@ class _OvButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 14, color: active ? Pal.accent2 : Pal.inkHigh),
+              Icon(icon, size: 14, color: active ? Pal.accent2 : Pal.text),
               if (label != null) ...[
                 const SizedBox(width: 5),
-                Text(label!,
-                    style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
+                Text(label!, style: TextStyle(fontSize: 12, color: Pal.text)),
               ],
             ],
           ),
@@ -836,7 +888,7 @@ class _NavButton extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(color: Pal.veilPress),
               ),
-              child: Icon(icon, size: 18, color: Colors.white),
+              child: Icon(icon, size: 18, color: Pal.text),
             ),
           ),
         );
@@ -881,7 +933,19 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.svg:
         return _SvgStage(item: item);
       case MediaKind.video:
-        return _VideoStage(item: item);
+        return _VideoStage(
+          item: item,
+          onQueueNext: () {
+            // 播完接队列下一条：音频走常驻引擎后台播并关灯箱语义由外层决定，
+            // 这里只翻到队列下一条在列表中的位置。
+            final q = PlayQueue.i;
+            if (q.length == 0) return;
+            final next = q.items[(q.index + 1) % q.length];
+            q.follow(next);
+            final idx = list.indexWhere((e) => e.id == next.id);
+            if (idx >= 0) onIndex(idx);
+          },
+        );
       case MediaKind.audio:
         return _AudioStage(
           lib: lib,
@@ -1022,11 +1086,11 @@ class _LoadStageState extends State<_LoadStage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(widget.phase,
-                style: TextStyle(fontSize: 12, color: Pal.inkStrong)),
+                style: TextStyle(fontSize: 12, color: Pal.text2)),
             const SizedBox(height: 9),
             const _Bar(width: 132),
             const SizedBox(height: 7),
-            Text(sub, style: TextStyle(fontSize: 10, color: Pal.inkSoft)),
+            Text(sub, style: TextStyle(fontSize: 10, color: Pal.text3)),
           ],
         ),
       );
@@ -1070,13 +1134,13 @@ class _LoadStageState extends State<_LoadStage> {
               Text(
                 widget.phase,
                 style: TextStyle(
-                    fontSize: 13, color: Pal.inkHigh, letterSpacing: 0.2),
+                    fontSize: 13, color: Pal.text, letterSpacing: 0.2),
               ),
               const SizedBox(height: 7),
               Text(
                 sub,
                 style: TextStyle(
-                    fontSize: 10, color: Pal.inkFaint, letterSpacing: 0.4),
+                    fontSize: 10, color: Pal.text4, letterSpacing: 0.4),
               ),
               if (_stuck) ...[
                 const SizedBox(height: 10),
@@ -1594,7 +1658,7 @@ class _ErrorStage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Text(message, style: TextStyle(fontSize: 12, color: Pal.inkSoft)),
+      child: Text(message, style: TextStyle(fontSize: 12, color: Pal.text3)),
     );
   }
 }
@@ -1624,20 +1688,16 @@ class _DegradeStage extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 46, color: Colors.white.withValues(alpha: 0.25)),
+            Icon(icon, size: 46, color: Pal.text4),
             const SizedBox(height: 18),
-            Text(title,
-                style: const TextStyle(fontSize: 15, color: Colors.white)),
+            Text(title, style: TextStyle(fontSize: 15, color: Pal.text)),
             const SizedBox(height: 10),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 460),
               child: Text(
                 note,
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 12,
-                    height: 1.9,
-                    color: Colors.white.withValues(alpha: 0.5)),
+                style: TextStyle(fontSize: 12, height: 1.9, color: Pal.text2),
               ),
             ),
             if (actionLabel != null && onAction != null) ...[
@@ -1656,10 +1716,10 @@ class _DegradeStage extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.open_in_new, size: 13, color: Pal.inkHigh),
+                        Icon(Icons.open_in_new, size: 13, color: Pal.text),
                         const SizedBox(width: 6),
                         Text(actionLabel!,
-                            style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
+                            style: TextStyle(fontSize: 12, color: Pal.text)),
                       ],
                     ),
                   ),
@@ -1757,8 +1817,8 @@ class _SvgStageState extends State<_SvgStage> {
           data,
           fit: BoxFit.contain,
           placeholderBuilder: (_) => Center(
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: Pal.inkFaint)),
+              child:
+                  CircularProgressIndicator(strokeWidth: 2, color: Pal.text4)),
         ),
       ),
     );
@@ -1787,9 +1847,8 @@ bool _sharedPlayerTuned = false;
 /// 没有这一行，旧的那次 `stop()` 会把新的那次打开一起停掉（画面重新变黑）。
 String? _activeVideoPath;
 
-Player _videoPlayer() =>
-    _sharedPlayer ??= Player(
-        configuration: const PlayerConfiguration(title: 'Mediary'));
+Player _videoPlayer() => _sharedPlayer ??=
+    Player(configuration: const PlayerConfiguration(title: 'Mediary'));
 
 VideoController _videoController(Player p) =>
     _sharedController ??= VideoController(p);
@@ -1913,8 +1972,11 @@ class _VideoWarmupState extends State<VideoWarmup> {
 /// 圆角、按钮密度都跟这套界面不是一路），自己拼一条：播放/暂停、时间码、
 /// 可拖进度、倍速、静音、外部打开。
 class _VideoStage extends StatefulWidget {
-  const _VideoStage({required this.item});
+  const _VideoStage({required this.item, this.onQueueNext});
   final MediaItem item;
+
+  /// 播完时接播放队列下一条（与音频引擎自动下一首同一口径）。
+  final VoidCallback? onQueueNext;
   @override
   State<_VideoStage> createState() => _VideoStageState();
 }
@@ -1924,10 +1986,15 @@ class _VideoStageState extends State<_VideoStage> {
   VideoController? _controller;
   StreamSubscription<String>? _errSub;
   StreamSubscription<Duration>? _durSub;
+  StreamSubscription<Duration>? _posSub;
   StreamSubscription<VideoParams>? _frameSub;
   Timer? _frameGuard;
   String? _error;
   bool _opening = true;
+
+  /// 播放意图：打开影幕时继承引擎状态，之后只被用户点击改变。
+  /// 打开/退出影幕本身不改变它，关影幕转后台按它继承。
+  bool _playIntent = false;
 
   /// 「解码器已经开好了」不等于「有画面」。`player.open` 在拿到第一帧之前
   /// 就会返回，这段时间窗口里是纯黑 + 一个播放键——用户看到的是「坏了」。
@@ -1937,13 +2004,74 @@ class _VideoStageState extends State<_VideoStage> {
   bool _muted = false;
   double _speed = 1.0;
 
+  /// 视频音量独立于音频引擎（对标迅雷/百度网盘播放器）：0–150，
+  /// 100 以上是增益。持久化，下次打开视频沿用。
+  double _volume = 85;
+
+  /// 画面参数（mpv 属性，-100–100）：亮度/对比度/饱和度/伽马/色调。
+  final Map<String, double> _picture = {
+    'brightness': 0,
+    'contrast': 0,
+    'saturation': 0,
+    'gamma': 0,
+    'hue': 0,
+  };
+  static const _pictureLabels = {
+    'brightness': '亮度',
+    'contrast': '对比度',
+    'saturation': '饱和度',
+    'gamma': '伽马',
+    'hue': '色调',
+  };
+
+  /// 字幕：延迟（秒）与字号缩放。
+  double _subDelay = 0;
+  double _subScale = 1.0;
+
+  Future<void> _mpvProp(String name, String value) async {
+    final platform = _player?.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty(name, value);
+      } catch (_) {}
+    }
+  }
+
+  void _applyPicture() {
+    for (final e in _picture.entries) {
+      unawaited(_mpvProp(e.key, e.value.round().toString()));
+    }
+    lsSet('mediary.video.picture.v1', jsonEncode(_picture));
+  }
+
+  void _loadVideoPrefs() {
+    try {
+      final v = double.tryParse(lsGet('mediary.video.volume.v1') ?? '');
+      if (v != null) _volume = v.clamp(0, 150);
+      final raw = jsonDecode(lsGet('mediary.video.picture.v1') ?? '');
+      if (raw is Map) {
+        for (final k in _picture.keys) {
+          final n = raw[k];
+          if (n is num) _picture[k] = n.toDouble().clamp(-100, 100);
+        }
+      }
+    } catch (_) {}
+  }
+
   /// 拖动进度时用这个值占位，避免松手前被 position 流拉回去。
   bool _seeking = false;
   double _seekFrac = 0;
 
   @override
+  StreamSubscription<bool>? _completedSub;
+
   void initState() {
     super.initState();
+    // 与播放队列呼应：队列当前项跟随到这条视频；音频引擎先暂停，
+    // 一台机器只出一个声音。
+    PlayQueue.i.follow(widget.item);
+    PlaybackEngine.i.claimStage(widget.item);
+    _loadVideoPrefs();
     _init();
   }
 
@@ -1991,6 +2119,9 @@ class _VideoStageState extends State<_VideoStage> {
       _durSub = player.stream.duration.listen((_) {
         if (mounted) setState(() {});
       });
+      _completedSub = player.stream.completed.listen((done) {
+        if (done && mounted) widget.onQueueNext?.call();
+      });
       // 第一帧到了没有：解码器报出有效画面尺寸就是到了。
       // 之前这里没有这道门，窗口里是黑的、播放键在中间，看着像打不开。
       _frameSub = player.stream.videoParams.listen((VideoParams v) {
@@ -1999,9 +2130,30 @@ class _VideoStageState extends State<_VideoStage> {
         // 尺寸或旋转信息变化也要重建，不能只认第一次出帧。
         if ((dw ?? 0) > 0 && (dh ?? 0) > 0) setState(() => _hasFrame = true);
       });
-      // 不自动播：进预览先给一帧画面，和看图一样「先看住」，再决定播不播。
+      // 打开影幕不改变播放状态：继承引擎的进度与播放/暂停意图
+      // （后台在播继续播，暂停保持暂停，翻页同理）。
       _activeVideoPath = path;
-      await player.open(Media(path), play: false);
+      final resume = PlaybackEngine.i.handoffToStage(widget.item);
+      _playIntent = resume?.playing ?? false;
+      PlaybackEngine.i.attachStage(
+        widget.item,
+        seek: (s) => player.seek(Duration(milliseconds: (s * 1000).round())),
+        toggle: () {
+          _playIntent = !player.state.playing;
+          _playIntent ? player.play() : player.pause();
+        },
+      );
+      _posSub = player.stream.position.listen((p) {
+        PlaybackEngine.i.syncFromStage(
+            widget.item,
+            p.inMilliseconds / 1000,
+            player.state.duration.inMilliseconds / 1000,
+            _opening ? _playIntent : player.state.playing);
+      });
+      await player.open(Media(path), play: _playIntent);
+      if (resume != null && resume.at > 0) {
+        await player.seek(Duration(milliseconds: (resume.at * 1000).round()));
+      }
       if (!mounted) return;
       // 打开就带着尺寸的情况（mpv 已经解出首帧）直接就位。
       final vp = player.state.videoParams;
@@ -2018,8 +2170,12 @@ class _VideoStageState extends State<_VideoStage> {
         traceLog('PREVFRAME fallback kind=video ext=${widget.item.ext}');
         setState(() => _hasFrame = true);
       });
-      // 修一下：mpv 打开后默认音量 100，这里压到 85，视频片头不至于炸耳朵。
-      unawaited(player.setVolume(85));
+      // 视频音量独立调节并持久化；volume-max 放到 150 允许增益。
+      unawaited(_mpvProp('volume-max', '150'));
+      unawaited(player.setVolume(_muted ? 0 : _volume));
+      _applyPicture();
+      // 字幕：同目录字幕文件自动挂载（mpv sub-auto），内嵌轨自动选。
+      unawaited(_mpvProp('sub-auto', 'fuzzy'));
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -2033,7 +2189,10 @@ class _VideoStageState extends State<_VideoStage> {
   @override
   void dispose() {
     _errSub?.cancel();
+    _completedSub?.cancel();
     _durSub?.cancel();
+    _posSub?.cancel();
+    final wasStage = PlaybackEngine.i.detachStage(widget.item);
     _frameSub?.cancel();
     _frameGuard?.cancel();
     // 播放器是应用级的，这里只把它停住：关掉灯箱、视频不该接着在后台解码，
@@ -2042,7 +2201,18 @@ class _VideoStageState extends State<_VideoStage> {
     // 只在「当前打开的还是我这条」时停：翻页时新的已经接管了这个内核。
     if (_activeVideoPath == widget.item.absPath) {
       _activeVideoPath = null;
-      unawaited(_player?.stop().catchError((_) {}));
+      final p = _player;
+      final at = p?.state.position.inMilliseconds.toDouble() ?? 0;
+      // 按意图继承，不按 player 瞬时状态：还在解首帧时关影幕也不能把
+      // 「在播」变成暂停。
+      final wasPlaying = _playIntent;
+      unawaited(p?.stop().catchError((_) {}));
+      // 关影幕不停止：转后台以音频形式同进度续播。已被新条目认领
+      // （影幕内翻页）时不 adopt，否则旧条目会把当前播放写回去。
+      if (wasStage) {
+        unawaited(
+            PlaybackEngine.i.adoptVideo(widget.item, at / 1000, wasPlaying));
+      }
     }
     super.dispose();
   }
@@ -2143,7 +2313,10 @@ class _VideoStageState extends State<_VideoStage> {
                             return const SizedBox.shrink();
                           return Center(
                             child: GestureDetector(
-                              onTap: () => player.play(),
+                              onTap: () {
+                                _playIntent = true;
+                                player.play();
+                              },
                               child: Container(
                                 width: 68,
                                 height: 68,
@@ -2194,7 +2367,10 @@ class _VideoStageState extends State<_VideoStage> {
                 return _VBtn(
                   icon:
                       playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  onTap: () => playing ? player.pause() : player.play(),
+                  onTap: () {
+                    _playIntent = !playing;
+                    playing ? player.pause() : player.play();
+                  },
                   strong: true,
                 );
               },
@@ -2204,7 +2380,7 @@ class _VideoStageState extends State<_VideoStage> {
               '${_tc(pos)} / ${_tc(dur)}',
               style: TextStyle(
                 fontSize: 12,
-                color: Pal.inkStrong,
+                color: Pal.text2,
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
@@ -2227,23 +2403,210 @@ class _VideoStageState extends State<_VideoStage> {
             ),
             const SizedBox(width: 6),
             _VBtn(
-              icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              icon: _muted || _volume == 0
+                  ? Icons.volume_off_rounded
+                  : Icons.volume_up_rounded,
               onTap: () {
                 final next = !_muted;
                 setState(() => _muted = next);
-                player.setVolume(next ? 0 : 85);
+                player.setVolume(next ? 0 : _volume);
               },
             ),
-            const SizedBox(width: 6),
-            _VBtn(
-              label: '外部打开',
-              onTap: widget.item.absPath != null
-                  ? () => openItemExternally(widget.item.absPath)
-                  : null,
+            SizedBox(
+              width: 56,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    activeTrackColor: Pal.accent2,
+                    inactiveTrackColor: Pal.veilStrong,
+                    thumbColor: Pal.text,
+                    overlayShape: SliderComponentShape.noOverlay,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 4)),
+                child: Slider(
+                  value: _muted ? 0 : _volume,
+                  max: 150,
+                  onChanged: (v) {
+                    setState(() {
+                      _volume = v;
+                      _muted = v == 0;
+                    });
+                    player.setVolume(v);
+                    lsSet('mediary.video.volume.v1', v.toString());
+                  },
+                ),
+              ),
             ),
+            Text('${_volume.round()}',
+                style: TextStyle(
+                    fontSize: 11,
+                    color: Pal.text3,
+                    fontFeatures: const [FontFeature.tabularFigures()])),
+            const SizedBox(width: 6),
+            _VBtn(label: '画面', onTap: () => _showPicturePanel(player)),
+            const SizedBox(width: 6),
+            _VBtn(label: '字幕', onTap: () => _showSubtitlePanel(player)),
           ],
         );
       },
+    );
+  }
+
+  void _showPicturePanel(Player player) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: Pal.bg2,
+          title: const Text('画面'),
+          content: SizedBox(
+            width: 340,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final e in _picture.entries)
+                Row(children: [
+                  SizedBox(
+                      width: 52,
+                      child: Text(_pictureLabels[e.key]!,
+                          style: TextStyle(fontSize: 12, color: Pal.text2))),
+                  Expanded(
+                      child: Slider(
+                    value: e.value,
+                    min: -100,
+                    max: 100,
+                    onChanged: (v) {
+                      setLocal(() => _picture[e.key] = v);
+                      _applyPicture();
+                    },
+                  )),
+                  SizedBox(
+                      width: 36,
+                      child: Text('${e.value.round()}',
+                          style: TextStyle(fontSize: 11, color: Pal.text2))),
+                ]),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () {
+                  setLocal(() {
+                    for (final k in _picture.keys) _picture[k] = 0;
+                  });
+                  _applyPicture();
+                },
+                child: const Text('重置')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showSubtitlePanel(Player player) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final tracks = player.state.tracks.subtitle;
+          final current = player.state.track.subtitle;
+          return AlertDialog(
+            backgroundColor: Pal.bg2,
+            title: const Text('字幕'),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (tracks.isEmpty)
+                      Text('没有可用字幕轨。同目录放同名字幕文件（.srt / .ass / .vtt）会自动挂载。',
+                          style: TextStyle(fontSize: 12, color: Pal.text2)),
+                    for (final t in tracks)
+                      ListTile(
+                        dense: true,
+                        title: Text(t.title ?? t.language ?? '字幕 ${t.id}',
+                            style: TextStyle(fontSize: 12, color: Pal.text)),
+                        subtitle: t.language == null
+                            ? null
+                            : Text(t.language!,
+                                style:
+                                    TextStyle(fontSize: 11, color: Pal.text3)),
+                        trailing: current.id == t.id
+                            ? Icon(Icons.check, size: 16, color: Pal.accent)
+                            : null,
+                        onTap: () {
+                          player.setSubtitleTrack(t);
+                          setLocal(() {});
+                        },
+                      ),
+                    ListTile(
+                      dense: true,
+                      title: Text('关闭字幕',
+                          style: TextStyle(fontSize: 12, color: Pal.text)),
+                      trailing: current.id == 'no'
+                          ? Icon(Icons.check, size: 16, color: Pal.accent)
+                          : null,
+                      onTap: () {
+                        player.setSubtitleTrack(SubtitleTrack.no());
+                        setLocal(() {});
+                      },
+                    ),
+                    const Divider(),
+                    Row(children: [
+                      SizedBox(
+                          width: 52,
+                          child: Text('延迟',
+                              style:
+                                  TextStyle(fontSize: 12, color: Pal.text2))),
+                      Expanded(
+                          child: Slider(
+                              value: _subDelay,
+                              min: -5,
+                              max: 5,
+                              divisions: 100,
+                              onChanged: (v) {
+                                setLocal(() => _subDelay = v);
+                                unawaited(_mpvProp(
+                                    'sub-delay', v.toStringAsFixed(2)));
+                              })),
+                      SizedBox(
+                          width: 52,
+                          child: Text('${_subDelay.toStringAsFixed(1)}s',
+                              style:
+                                  TextStyle(fontSize: 11, color: Pal.text2))),
+                    ]),
+                    Row(children: [
+                      SizedBox(
+                          width: 52,
+                          child: Text('字号',
+                              style:
+                                  TextStyle(fontSize: 12, color: Pal.text2))),
+                      Expanded(
+                          child: Slider(
+                              value: _subScale,
+                              min: 0.5,
+                              max: 2.0,
+                              divisions: 30,
+                              onChanged: (v) {
+                                setLocal(() => _subScale = v);
+                                unawaited(_mpvProp(
+                                    'sub-scale', v.toStringAsFixed(2)));
+                              })),
+                      SizedBox(
+                          width: 52,
+                          child: Text('${(_subScale * 100).round()}%',
+                              style:
+                                  TextStyle(fontSize: 11, color: Pal.text2))),
+                    ]),
+                  ]),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -2296,7 +2659,7 @@ class _VideoStageState extends State<_VideoStage> {
                       width: _seeking ? 12 : 9,
                       height: _seeking ? 12 : 9,
                       decoration: BoxDecoration(
-                          color: Pal.inkMax, shape: BoxShape.circle),
+                          color: Pal.text, shape: BoxShape.circle),
                     ),
                   ),
                 ],
@@ -2332,12 +2695,12 @@ class _VBtn extends StatelessWidget {
           borderRadius: BorderRadius.circular(Radii.control),
         ),
         child: icon != null
-            ? Icon(icon, size: 17, color: enabled ? Pal.inkMax : Pal.inkFaint)
+            ? Icon(icon, size: 17, color: enabled ? Pal.text : Pal.text4)
             : Text(
                 label ?? '',
                 style: TextStyle(
                   fontSize: 12,
-                  color: enabled ? Pal.inkHigh : Pal.inkFaint,
+                  color: enabled ? Pal.text : Pal.text4,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -2662,7 +3025,7 @@ class _PdfStageState extends State<_PdfStage> {
     if (_degraded) {
       return _DegradeStage(
         icon: Icons.picture_as_pdf,
-        title: 'PDF 打不开内嵌预览',
+        title: 'PDF 打不开内嵌阅读',
         note: _degradeNote.isEmpty ? '可以用系统程序打开。' : '$_degradeNote 可以用系统程序打开。',
         actionLabel: '用系统程序打开',
         onAction: widget.item.absPath != null
@@ -2793,7 +3156,7 @@ class _PdfStageState extends State<_PdfStage> {
           height: h,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: Pal.inkMax,
+            color: Pal.paper,
             borderRadius: BorderRadius.circular(Radii.card),
             boxShadow: [
               BoxShadow(color: Pal.shadow, blurRadius: 14, offset: Offset(0, 4))
@@ -2815,10 +3178,10 @@ class _PdfStageState extends State<_PdfStage> {
         children: [
           Text('${_current + 1} / ${doc.info.pageCount}',
               style: TextStyle(
-                  fontSize: 11, color: Pal.inkStrong, letterSpacing: 0.4)),
+                  fontSize: 11, color: Pal.text2, letterSpacing: 0.4)),
           const SizedBox(width: 10),
           Text('${(_zoom * 100).round()}%',
-              style: TextStyle(fontSize: 10, color: Pal.inkFaint)),
+              style: TextStyle(fontSize: 10, color: Pal.text4)),
           const Spacer(),
           _iconBtn(Icons.remove, '缩小', () => _setZoom(_zoom / 1.25)),
           const SizedBox(width: 2),
@@ -2844,7 +3207,7 @@ class _PdfStageState extends State<_PdfStage> {
         child: SizedBox(
           width: 26,
           height: 26,
-          child: Icon(icon, size: 15, color: Pal.inkStrong),
+          child: Icon(icon, size: 15, color: Pal.text2),
         ),
       ),
     );
@@ -2908,7 +3271,7 @@ class _PdfPageBoxState extends State<_PdfPageBox> {
                 Text(
                   '第 ${widget.index} 页 / 共 ${widget.total} 页',
                   style: TextStyle(
-                      fontSize: 12, color: Pal.inkStrong, letterSpacing: 0.2),
+                      fontSize: 12, color: Pal.text2, letterSpacing: 0.2),
                 ),
                 const SizedBox(height: 8),
                 const _Bar(width: 118),
@@ -2916,7 +3279,7 @@ class _PdfPageBoxState extends State<_PdfPageBox> {
                 Text(
                   _secs <= 0 ? '正在排版' : '正在排版 · 已等 $_secs 秒',
                   style: TextStyle(
-                      fontSize: 10, color: Pal.inkFaint, letterSpacing: 0.4),
+                      fontSize: 10, color: Pal.text4, letterSpacing: 0.4),
                 ),
                 if (stuck) ...[
                   const SizedBox(height: 8),
@@ -3036,7 +3399,7 @@ class _WavePainter extends CustomPainter {
       paint.color = played
           ? Pal.accent
           : inAudition
-              ? Colors.white.withValues(alpha: 0.62)
+              ? Pal.text2
               : Pal.veilFirm;
       canvas.drawRRect(
           RRect.fromRectAndRadius(
@@ -3102,9 +3465,9 @@ class _AudioStageState extends State<_AudioStage> {
     return _queueCache = out;
   }
 
-  AudioClip? _clip;
-  Timer? _timer;
-  String? _url;
+  // 播放归常驻引擎（PlaybackEngine），这里只是它的镜像：预览打开正在播
+  // 的歌不打断进度，关掉预览不停播，底栏与预览进度天然同步。
+  PlaybackEngine get _engine => PlaybackEngine.i;
   bool _playing = false;
   double _pos = 0;
   double _dur = 0;
@@ -3112,7 +3475,6 @@ class _AudioStageState extends State<_AudioStage> {
   double _rate = 1.0;
   bool _repeat = false;
   late List<MediaItem> _queue;
-  List<double> _eq = List<double>.filled(audioEqualizerFrequencies.length, 0);
 
   static const String _eqPrefsKey = 'mediary.audio.equalizer.v1';
 
@@ -3132,20 +3494,22 @@ class _AudioStageState extends State<_AudioStage> {
     return List<double>.filled(audioEqualizerFrequencies.length, 0);
   }
 
+  int _eqSeq = 0;
+
   void _applyEqualizer(List<double> gains) {
     if (!mounted) return;
     final next = List<double>.from(gains);
-    setState(() => _eq = next);
-    lsSet(_eqPrefsKey, jsonEncode(next));
-    final setEqualizer = _clip?.setEqualizer;
-    if (setEqualizer != null) unawaited(setEqualizer(next));
+    // 不 setState：_eq 只在打开均衡器弹窗时读一次，整页重建纯属浪费——
+    // 拖动时每秒上百次整页重建正是 2026-12-27 冻结的放大器之一
+    // （docs/research/音频均衡器冻结诊断-20261227-1540.md）。
+    _engine.setEqualizer(next);
   }
 
   void _showEqualizer() {
     unawaited(showDialog<void>(
       context: context,
       builder: (_) =>
-          AudioEqualizerDialog(initial: _eq, onChanged: _applyEqualizer),
+          AudioEqualizerDialog(initial: _engine.eq, onChanged: _applyEqualizer),
     ));
   }
 
@@ -3157,15 +3521,32 @@ class _AudioStageState extends State<_AudioStage> {
   bool _boot = true;
 
   /// 桌面端没有解码后端：保留封面 / 标题 / 包络波形，但不建定时器、不播放。
-  bool get _offline => !_boot && _clip == null;
+  bool get _offline => _engine.current?.id == widget.item.id && _engine.offline;
 
   @override
   void initState() {
     super.initState();
     _queue = _queueOf(widget.list);
-    _eq = _readEqualizer();
-    _init();
+    _engine.addListener(_syncFromEngine);
+    _syncFromEngine();
+    // 打开预览 = 让常驻引擎播这一条；已在播同一条则不打断进度。
+    unawaited(_engine.playItem(widget.item));
     _cover();
+  }
+
+  void _syncFromEngine() {
+    if (!mounted) return;
+    final e = _engine;
+    if (e.current?.id != widget.item.id) return;
+    setState(() {
+      _pos = e.pos;
+      _dur = e.dur > 0 ? e.dur : (widget.item.duration ?? 0);
+      _playing = e.playing;
+      _boot = e.boot;
+      _vol = e.volume;
+      _rate = e.rate;
+      _repeat = e.repeat;
+    });
   }
 
   /// 专辑封面和播放链路互不依赖，分开取：封面要走服务端解一次 ID3/FLAC/MP4，
@@ -3177,97 +3558,27 @@ class _AudioStageState extends State<_AudioStage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _init() async {
-    try {
-      final url = await _urlFor(widget.item);
-      if (url == null) {
-        if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-        return;
-      }
-      _url = url;
-      // 计时：首次建播放器是同步装载内核，慢在哪儿只能靠这条读数。
-      final clip = traceCalc(
-          'audio-open', () => openAudioClip(url, volume: _vol, equalizer: _eq));
-      if (clip == null) {
-        if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-        return;
-      }
-      _clip = clip;
-      clip.play();
-      _playing = true;
-      _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-        if (!mounted || _clip == null) return;
-        final c = _clip!;
-        final pos = c.position();
-        final d = c.duration();
-        // 播到尾巴：循环开着就回头，否则停在末尾。不自动跳下一首——
-        // 「接下来」那几行要用户自己点，静悄悄换曲比停住更让人意外。
-        if (d.isFinite && d > 0 && pos >= d - 0.25) {
-          if (_repeat) {
-            c.seek(0);
-            c.play();
-            setState(() {
-              _pos = 0;
-              _dur = d;
-              _playing = true;
-            });
-            return;
-          }
-          if (!c.paused()) c.pause();
-        }
-        setState(() {
-          _pos = pos;
-          _dur = d.isFinite ? d : 0;
-          _playing = !c.paused();
-        });
-      });
-      if (mounted) setState(() {});
-    } catch (_) {
-      if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-    } finally {
-      // 无论走哪条路出结果，「正在准备」都必须结束——否则这块会一直挂着。
-      if (mounted) setState(() => _boot = false);
-    }
-  }
-
   @override
   void dispose() {
-    _timer?.cancel();
-    _clip?.dispose();
-    if (_url != null) revokeObjectUrl(_url!);
+    // 关预览不停播：只摘镜像监听，引擎继续后台播放。
+    _engine.removeListener(_syncFromEngine);
     super.dispose();
   }
 
-  void _toggle() {
-    final clip = _clip;
-    if (clip == null) return;
-    if (clip.paused()) {
-      clip.play();
-    } else {
-      clip.pause();
-    }
-    setState(() => _playing = !clip.paused());
-  }
+  void _toggle() => _engine.toggle();
 
-  void _seek(double seconds) {
-    final clip = _clip;
-    if (clip == null || _dur <= 0) return;
-    final target = seconds.clamp(0.0, _dur);
-    clip.seek(target);
-    setState(() => _pos = target);
-  }
+  void _seek(double seconds) => _engine.seek(seconds);
 
-  void _setRate(double r) {
-    _clip?.setRate?.call(r);
-    setState(() => _rate = r);
-  }
+  void _setRate(double r) => _engine.setRate(r);
 
   /// 队列里的上一首 / 下一首。到头就绕回去（和「循环播放」同一个口径）。
   void _step(int delta) {
-    if (_queue.length < 2) return;
-    final i = _queue.indexWhere((e) => e.id == widget.item.id);
-    if (i < 0) return;
-    _openQueueItem(_queue[(i + delta + _queue.length) % _queue.length]);
+    // 切歌只走应用级队列+引擎，不再用本页列表自算一份队列。
+    final q = PlayQueue.i;
+    if (q.length < 2) return;
+    if (!_engine.step(delta)) return;
+    final next = PlayQueue.i.current;
+    if (next != null) _openQueueItem(next);
   }
 
   void _openQueueItem(MediaItem e) {
@@ -3525,15 +3836,14 @@ class _AudioStageState extends State<_AudioStage> {
     final from = widget.item.auditionStart;
     if (from == null) return;
     _seek(from);
-    if (_clip?.paused() ?? false) _toggle();
+    if (!_engine.playing) _toggle();
   }
 
   Widget _controlRow() {
     return Row(
       children: [
-        // 左：当前时间 / 总时长 / 倍速。
-        SizedBox(
-          width: 228,
+        // 左：当前时间 / 总时长 / 倍速。弹性宽，窄窗不溢出。
+        Expanded(
           child: Row(
             children: [
               Text(
@@ -3561,28 +3871,25 @@ class _AudioStageState extends State<_AudioStage> {
           ),
         ),
         // 中：上一首 / 播放 / 下一首。
-        Expanded(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _skipButton(Icons.skip_previous_rounded, '上一首', () => _step(-1)),
-              const SizedBox(width: 12),
-              _playButton(),
-              const SizedBox(width: 12),
-              _skipButton(Icons.skip_next_rounded, '下一首', () => _step(1)),
-            ],
-          ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            _skipButton(Icons.skip_previous_rounded, '上一首', () => _step(-1)),
+            const SizedBox(width: 12),
+            _playButton(),
+            const SizedBox(width: 12),
+            _skipButton(Icons.skip_next_rounded, '下一首', () => _step(1)),
+          ],
         ),
-        // 右：循环 + 音量。
-        SizedBox(
-          width: 228,
+        // 右：循环 + 音量。弹性宽，窄窗不溢出。
+        Expanded(
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (_clip?.setEqualizer != null) ...[
+              if (!_offline) ...[
                 _VBtn(
                   label: '均衡器',
-                  strong: _eq.any((gain) => gain.abs() >= 0.01),
+                  strong: _engine.eq.any((gain) => gain.abs() >= 0.01),
                   onTap: _showEqualizer,
                 ),
                 const SizedBox(width: 8),
@@ -3591,7 +3898,7 @@ class _AudioStageState extends State<_AudioStage> {
                 icon: Icons.repeat_rounded,
                 tooltip: _repeat ? '循环播放已开启' : '循环播放',
                 active: _repeat,
-                onTap: () => setState(() => _repeat = !_repeat),
+                onTap: () => _engine.setRepeat(!_repeat),
               ),
               const SizedBox(width: 8),
               Icon(Icons.volume_up_rounded, size: 15, color: Pal.text3),
@@ -3610,12 +3917,7 @@ class _AudioStageState extends State<_AudioStage> {
                   ),
                   child: Slider(
                     value: _vol,
-                    onChanged: _offline
-                        ? null
-                        : (v) {
-                            setState(() => _vol = v);
-                            _clip?.setVolume(v);
-                          },
+                    onChanged: _offline ? null : (v) => _engine.setVolume(v),
                   ),
                 ),
               ),
@@ -3815,13 +4117,35 @@ class AudioEqualizerDialog extends StatefulWidget {
 class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
   late List<double> _gains = List<double>.from(widget.initial);
   late String _preset = audioEqualizerPresetFor(_gains);
+  Timer? _emitTimer;
 
-  void _apply(List<double> next, {String preset = '自定义'}) {
+  /// 拖动期间只更新面板本地状态，下发合并到 150ms 一次、只发最后一个值；
+  /// 抬手（onChangeEnd / 关闭）立即冲刷。原先每次 onChanged 都同步触发
+  /// 父页重建 + 落盘 + mpv 整条滤镜链重建，拖一秒上百次，主 isolate
+  /// 被压死（docs/research/音频均衡器冻结诊断-20261227-1540.md §6）。
+  void _apply(List<double> next, {String preset = '自定义', bool flush = false}) {
     setState(() {
       _gains = List<double>.from(next);
       _preset = preset;
     });
-    widget.onChanged(List<double>.unmodifiable(_gains));
+    _emitTimer?.cancel();
+    if (flush) {
+      widget.onChanged(List<double>.unmodifiable(_gains));
+    } else {
+      _emitTimer = Timer(const Duration(milliseconds: 150), () {
+        if (mounted) widget.onChanged(List<double>.unmodifiable(_gains));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    // 关弹窗时把还没下发的最后一个值冲出去，不丢用户最后那一下。
+    if (_emitTimer?.isActive ?? false) {
+      _emitTimer?.cancel();
+      widget.onChanged(List<double>.unmodifiable(_gains));
+    }
+    super.dispose();
   }
 
   String _frequencyLabel(int frequency) =>
@@ -3844,13 +4168,13 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
           children: [
             Row(
               children: [
-                Text('预设', style: TextStyle(fontSize: 12, color: Pal.inkSoft)),
+                Text('预设', style: TextStyle(fontSize: 12, color: Pal.text2)),
                 const SizedBox(width: 12),
                 DropdownButton<String>(
                   value: _preset,
                   dropdownColor: Pal.bg2,
                   underline: const SizedBox.shrink(),
-                  style: TextStyle(fontSize: 12, color: Pal.inkHigh),
+                  style: TextStyle(fontSize: 12, color: Pal.text),
                   items: [
                     for (final preset in presets)
                       DropdownMenuItem<String>(
@@ -3858,12 +4182,13 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                   ],
                   onChanged: (preset) {
                     final gains = audioEqualizerPresets[preset];
-                    if (gains != null) _apply(gains, preset: preset!);
+                    if (gains != null)
+                      _apply(gains, preset: preset!, flush: true);
                   },
                 ),
                 const Spacer(),
                 Text('±12 dB · 实时生效',
-                    style: TextStyle(fontSize: 11, color: Pal.inkFaint)),
+                    style: TextStyle(fontSize: 11, color: Pal.text3)),
               ],
             ),
             const SizedBox(height: 18),
@@ -3877,7 +4202,7 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                       children: [
                         Text(
                           _frequencyLabel(audioEqualizerFrequencies[i]),
-                          style: TextStyle(fontSize: 10, color: Pal.inkSoft),
+                          style: TextStyle(fontSize: 10, color: Pal.text2),
                         ),
                         const SizedBox(height: 4),
                         SizedBox(
@@ -3888,9 +4213,9 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                             child: SliderTheme(
                               data: SliderTheme.of(context).copyWith(
                                 trackHeight: 2,
-                                activeTrackColor: Pal.accent2,
+                                activeTrackColor: Pal.accent,
                                 inactiveTrackColor: Pal.veilStrong,
-                                thumbColor: Pal.inkMax,
+                                thumbColor: Pal.text,
                                 overlayShape: SliderComponentShape.noOverlay,
                                 thumbShape: const RoundSliderThumbShape(
                                     enabledThumbRadius: 5),
@@ -3905,6 +4230,11 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                                   next[i] = value;
                                   _apply(next);
                                 },
+                                onChangeEnd: (value) {
+                                  final next = List<double>.from(_gains);
+                                  next[i] = value;
+                                  _apply(next, flush: true);
+                                },
                               ),
                             ),
                           ),
@@ -3914,7 +4244,7 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                           _gains[i] == 0 ? '0' : _gains[i].toStringAsFixed(1),
                           style: TextStyle(
                               fontSize: 9,
-                              color: Pal.inkFaint,
+                              color: Pal.text3,
                               fontFeatures: const [
                                 FontFeature.tabularFigures()
                               ]),
@@ -3929,7 +4259,8 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => _apply(audioEqualizerPresets['原声']!, preset: '原声'),
+          onPressed: () =>
+              _apply(audioEqualizerPresets['原声']!, preset: '原声', flush: true),
           child: const Text('重置'),
         ),
         TextButton(
@@ -4023,7 +4354,7 @@ class _HtmlStageState extends State<_HtmlStage> {
                         padding: const EdgeInsets.only(right: 4),
                         child: _Tab(
                           label: switch (mode) {
-                            _HtmlMode.preview => '预览',
+                            _HtmlMode.preview => '呈现',
                             _HtmlMode.source => '源码',
                             _HtmlMode.run => '运行',
                           },
@@ -4244,7 +4575,7 @@ class _DocStageState extends State<_DocStage> {
                         _markdown
                             ? 'Markdown 渲染为可读版式，源码保留原始字符'
                             : '结构化视图只读展开，源码保留原始 JSON',
-                        style: Tx.faint.copyWith(color: Pal.inkFaint),
+                        style: Tx.faint.copyWith(color: Pal.text4),
                       ),
                     ],
                   ),
@@ -4345,12 +4676,13 @@ class _NativeMarkdownView extends StatelessWidget {
         height: 1.85,
         color: Pal.text,
       );
-  static const _mono = TextStyle(
-    fontFamily: 'Consolas',
-    fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
-    fontSize: 12,
-    height: 1.75,
-  );
+  static TextStyle get _mono => TextStyle(
+        color: Pal.text2,
+        fontFamily: 'Consolas',
+        fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
+        fontSize: 12,
+        height: 1.75,
+      );
   static TextStyle get _inlineCode => TextStyle(
         fontFamily: 'Consolas',
         fontFamilyFallback: ['Menlo', 'DejaVu Sans Mono', 'monospace'],
@@ -4464,7 +4796,7 @@ class _NativeMarkdownView extends StatelessWidget {
             style: TextStyle(
                 fontSize: size,
                 fontWeight: weight,
-                color: Colors.white,
+                color: Pal.text,
                 height: 1.35),
             children: _inline(node.children),
           ),
@@ -4479,7 +4811,7 @@ class _NativeMarkdownView extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Container(
         decoration: BoxDecoration(
-          color: Pal.mediaWell,
+          color: Pal.bg2,
           border: Border.all(color: Pal.line),
           borderRadius: BorderRadius.circular(9),
         ),
@@ -4660,12 +4992,12 @@ class _MessageStage extends StatelessWidget {
   Widget build(BuildContext context) {
     final note = switch (item.kind) {
       MediaKind.office =>
-        'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造预览；用 Word / Excel / PowerPoint 打开可保留完整排版。',
-      MediaKind.model => '内置 3D 预览只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
+        'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造呈现；用 Word / Excel / PowerPoint 打开可保留完整排版。',
+      MediaKind.model => '内置 3D 查看只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
       MediaKind.design =>
         'PSD / AI / Figma 是分层源文件，需要对应的设计工具打开。Mediary 只保留索引、标签与所在集合。',
       MediaKind.archive => '压缩包只索引外层信息，不展开内部文件，以免在你不知情时解压写入磁盘。',
-      MediaKind.font => '字体文件已记录格式。预览会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
+      MediaKind.font => '字体文件已记录格式。呈现会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
       MediaKind.binary => '可执行文件与磁盘镜像只做索引，不运行、不解析。',
       _ => '这个格式还没有可用的渲染器。文件已经被索引与归类，可以复制路径用熟悉的软件打开。',
     };
@@ -4675,8 +5007,7 @@ class _MessageStage extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(item.kind.icon,
-                size: 46, color: Colors.white.withValues(alpha: 0.25)),
+            Icon(item.kind.icon, size: 46, color: Pal.text4),
             const SizedBox(height: 18),
             // 标题是用户必须看见的判断（「这一类打不开」），留在外面；
             // 为什么打不开、用什么打开，整段收进 i 标——原来它是标题下
@@ -4684,8 +5015,8 @@ class _MessageStage extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('${item.kind.label} 暂不支持预览',
-                    style: const TextStyle(fontSize: 15, color: Colors.white)),
+                Text('${item.kind.label} 暂不支持呈现',
+                    style: TextStyle(fontSize: 15, color: Pal.text)),
                 const SizedBox(width: Insets.inline),
                 InfoDot(text: note),
               ],
@@ -4708,12 +5039,10 @@ class _MessageStage extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(cap.icon, size: 10, color: Pal.ink),
+                        Icon(cap.icon, size: 10, color: Pal.text3),
                         const SizedBox(width: 4),
                         Text(cap.label,
-                            style: TextStyle(
-                                fontSize: 10,
-                                color: Colors.white.withValues(alpha: 0.6))),
+                            style: TextStyle(fontSize: 10, color: Pal.text2)),
                       ],
                     ),
                   ),
@@ -4726,16 +5055,13 @@ class _MessageStage extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     fontSize: 10,
-                    color: item.mismatch != null
-                        ? Pal.text
-                        : Colors.white.withValues(alpha: 0.35)),
+                    color: item.mismatch != null ? Pal.text : Pal.text4),
               ),
             ],
             const SizedBox(height: 16),
             Text(item.displayPath,
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 10, color: Colors.white.withValues(alpha: 0.3))),
+                style: TextStyle(fontSize: 10, color: Pal.text4)),
           ],
         ),
       ),
@@ -4885,8 +5211,8 @@ class _Tab extends StatelessWidget {
           border: Border.all(color: active ? Pal.veilFirm : Pal.line),
         ),
         child: Text(label,
-            style: TextStyle(
-                fontSize: 12, color: active ? Colors.white : Pal.inkSoft)),
+            style:
+                TextStyle(fontSize: 12, color: active ? Pal.text : Pal.text3)),
       ),
     );
   }

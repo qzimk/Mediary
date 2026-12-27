@@ -90,7 +90,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
 
   double _scaleFor(ViewFit f) {
     final v = _viewport, c = _content;
-    if (c.width <= 0 || c.height <= 0 || v.width <= 0 || v.height <= 0) return 1;
+    if (c.width <= 0 || c.height <= 0 || v.width <= 0 || v.height <= 0)
+      return 1;
     switch (f) {
       case ViewFit.fit:
         return math.min(v.width / c.width, v.height / c.height);
@@ -202,7 +203,9 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
             Positioned.fill(
               child: ClipRect(
                 child: MouseRegion(
-                  cursor: _dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                  cursor: _dragging
+                      ? SystemMouseCursors.grabbing
+                      : SystemMouseCursors.grab,
                   child: Listener(
                     onPointerSignal: _onSignal,
                     child: GestureDetector(
@@ -238,11 +241,20 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     final pct = (_pct * 100).round();
     return Row(
       children: [
-        _VChip(label: '适应', active: _fit == ViewFit.fit, onTap: () => _apply(ViewFit.fit)),
+        _VChip(
+            label: '适应',
+            active: _fit == ViewFit.fit,
+            onTap: () => _apply(ViewFit.fit)),
         const SizedBox(width: 4),
-        _VChip(label: '1:1', active: _fit == ViewFit.actual, onTap: () => _apply(ViewFit.actual)),
+        _VChip(
+            label: '1:1',
+            active: _fit == ViewFit.actual,
+            onTap: () => _apply(ViewFit.actual)),
         const SizedBox(width: 4),
-        _VChip(label: '填充', active: _fit == ViewFit.fill, onTap: () => _apply(ViewFit.fill)),
+        _VChip(
+            label: '填充',
+            active: _fit == ViewFit.fill,
+            onTap: () => _apply(ViewFit.fill)),
         const SizedBox(width: 8),
         Container(
           height: 30,
@@ -255,7 +267,10 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
           ),
           child: Text(
             '$pct%',
-            style: TextStyle(fontSize: 12, color: Pal.inkHigh, fontFeatures: [FontFeature.tabularFigures()]),
+            style: TextStyle(
+                fontSize: 12,
+                color: Pal.text,
+                fontFeatures: [FontFeature.tabularFigures()]),
           ),
         ),
       ],
@@ -264,7 +279,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
 }
 
 class _VChip extends StatelessWidget {
-  const _VChip({required this.label, required this.active, required this.onTap});
+  const _VChip(
+      {required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -284,7 +300,8 @@ class _VChip extends StatelessWidget {
         ),
         child: Text(
           label,
-          style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.inkHigh),
+          style:
+              TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text),
         ),
       ),
     );

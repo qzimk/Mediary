@@ -127,6 +127,7 @@ class _ShellState extends State<Shell> {
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
   /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
+  double _sidebarWidth = 272;
 
   /// 预览的开关与翻页只改这个 notifier。
   ///
@@ -532,10 +533,10 @@ class _ShellState extends State<Shell> {
     _focus = TaskScheduler.instance.beginFocus('preview');
     _previewPartial = widget.lib.previewPartial;
     _preview.value = session;
-    // 队列是应用级的：打开任何音频 / 视频，都把当前视图里能播的那一串交给
-    // 它，并停在当前这条。关掉灯箱、换页，底部那条播放条还在。
+    // 队列是应用级的：打开音频 / 视频只把这一条纳进队列（不把同视图
+    // 全部塞进来）；已在队列里则只跟随当前位，保留用户已建的队列。
     if (item.kind == MediaKind.audio || item.kind == MediaKind.video) {
-      PlayQueue.i.seed(session.list, item);
+      PlayQueue.i.seedOne(item);
     }
     _rootFocus.requestFocus();
   }
@@ -608,6 +609,8 @@ class _ShellState extends State<Shell> {
 
     if (_previewOpen) {
       if (key == LogicalKeyboardKey.escape) {
+        // 应用内全屏中 Esc 先退出全屏，不关影幕。
+        if (PreviewOverlay.onEscapeKey?.call() ?? false) return true;
         _closePreview();
         return true;
       }
@@ -700,76 +703,88 @@ class _ShellState extends State<Shell> {
   /// 标「未接入」，不会假装连上。
   Future<void> _addStorageSourceDialog() async {
     final lib = widget.lib;
-    await lib.refreshDriveStates();
-    final letters = <String>{
-      ...lib.driveOnline.keys,
-      ...lib.driveIndexedLetters,
-      ...lib.driveKinds.keys,
-      ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
-    }.where((e) => e.isNotEmpty).toList()
-      ..sort();
-    if (!mounted) return;
+    // 先出弹窗后填数据：refreshDriveStates 要等服务探盘，await 在弹窗前
+    // 就是点完半天没反应。后台刷新，AnimatedBuilder 收到通知自动补行。
+    unawaited(lib.refreshDriveStates());
+    List<String> lettersOf() => <String>{
+          ...lib.driveOnline.keys,
+          ...lib.driveIndexedLetters,
+          ...lib.driveKinds.keys,
+          ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
+        }.where((e) => e.isNotEmpty).toList()
+          ..sort();
     final picked = await showDialog<StorageSource>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Pal.bg2,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('添加存储源', style: TextStyle(fontSize: 15, color: Pal.text)),
-            const SizedBox(width: Insets.inline),
-            const InfoDot(
-                text: '存储源 = 存储空间的逻辑分隔单位。一块盘、一个 U 盘、'
-                    '一个映射网络盘各是一个；同一台机器可以同时接多个。'),
-          ],
-        ),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
+      builder: (context) => AnimatedBuilder(
+        animation: lib,
+        builder: (context, _) {
+          final letters = lettersOf();
+          return AlertDialog(
+            backgroundColor: Pal.bg2,
+            title: Row(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text('本机与网络卷', style: Tx.body2),
-                ),
-                if (letters.isEmpty)
-                  Text('索引服务还没报回任何磁盘',
-                      style: TextStyle(fontSize: 12, color: Pal.text3))
-                else
-                  for (final d in letters)
-                    _storageCandidateRow(lib, d,
-                        () => Navigator.pop(context, _sourceForLetter(lib, d))),
-                const SizedBox(height: 12),
-                Divider(height: 1, color: Pal.line),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
-                  child: Row(
-                    children: [
-                      Text('其它载体', style: Tx.body2),
-                      const SizedBox(width: Insets.inline),
-                      Text('当前版本未接入', style: Tx.faint.copyWith(fontSize: 10)),
-                    ],
-                  ),
-                ),
-                for (final kind in const [
-                  StorageSourceKind.iCloud,
-                  StorageSourceKind.cloudDrive,
-                  StorageSourceKind.objectBucket,
-                  StorageSourceKind.s3,
-                  StorageSourceKind.nas,
-                  StorageSourceKind.ftp,
-                ])
-                  _remoteCarrierRow(kind),
+                Text('添加存储源', style: TextStyle(fontSize: 15, color: Pal.text)),
+                const SizedBox(width: Insets.inline),
+                const InfoDot(
+                    text: '存储源 = 存储空间的逻辑分隔单位。一块盘、一个 U 盘、'
+                        '一个映射网络盘各是一个；同一台机器可以同时接多个。'),
               ],
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context), child: const Text('取消')),
-        ],
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text('本机与网络卷', style: Tx.body2),
+                    ),
+                    if (letters.isEmpty)
+                      Text('索引服务还没报回任何磁盘',
+                          style: TextStyle(fontSize: 12, color: Pal.text3))
+                    else
+                      for (final d in letters)
+                        _storageCandidateRow(
+                            lib,
+                            d,
+                            () => Navigator.pop(
+                                context, _sourceForLetter(lib, d))),
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: Pal.line),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
+                      child: Row(
+                        children: [
+                          Text('其它载体', style: Tx.body2),
+                          const SizedBox(width: Insets.inline),
+                          Text('当前版本未接入',
+                              style: Tx.faint.copyWith(fontSize: 10)),
+                        ],
+                      ),
+                    ),
+                    for (final kind in const [
+                      StorageSourceKind.iCloud,
+                      StorageSourceKind.cloudDrive,
+                      StorageSourceKind.objectBucket,
+                      StorageSourceKind.s3,
+                      StorageSourceKind.nas,
+                      StorageSourceKind.ftp,
+                    ])
+                      _remoteCarrierRow(kind),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消')),
+            ],
+          );
+        },
       ),
     );
     if (picked == null || !mounted) return;
@@ -794,8 +809,11 @@ class _ShellState extends State<Shell> {
     final label = lib.driveLabels[d] ?? '';
     return InkWell(
       onTap: onTap,
+      // 对话框里的可点行：悬停面圆角（设计系统 §7），不贴满整行出直角色块。
+      borderRadius: BorderRadius.circular(Radii.control),
+      hoverColor: Pal.veilHover,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: Row(
           children: [
             Icon(_sourceIcon(kind),
@@ -835,8 +853,7 @@ class _ShellState extends State<Shell> {
           children: [
             Icon(_sourceIcon(kind), size: 15, color: Pal.text4),
             const SizedBox(width: 8),
-            Text(kind.label,
-                style: TextStyle(fontSize: 12, color: Pal.text4)),
+            Text(kind.label, style: TextStyle(fontSize: 12, color: Pal.text4)),
             const Spacer(),
             Text('未接入',
                 style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
@@ -913,7 +930,7 @@ class _ShellState extends State<Shell> {
                               AnimatedContainer(
                                 duration: Motion.layout,
                                 curve: Motion.standard,
-                                width: _sidebarCollapsed ? 56 : 236,
+                                width: _sidebarCollapsed ? 56 : _sidebarWidth,
                                 child: Sidebar(
                                   lib: lib,
                                   collapsed: _sidebarCollapsed,
@@ -926,8 +943,23 @@ class _ShellState extends State<Shell> {
                                             : 'expanded');
                                   }),
                                   onAddStorageSource: _addStorageSourceDialog,
+                                  onOpenItem: _openPreview,
                                 ),
                               ),
+                              if (!_sidebarCollapsed)
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.resizeColumn,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.translucent,
+                                    onHorizontalDragUpdate: (d) => setState(() {
+                                      _sidebarWidth =
+                                          (_sidebarWidth + d.delta.dx)
+                                              .clamp(260.0, 420.0);
+                                    }),
+                                    child: const SizedBox(
+                                        width: 6, height: double.infinity),
+                                  ),
+                                ),
                               Expanded(
                                 child: Column(
                                   children: [
@@ -992,7 +1024,7 @@ class _ShellState extends State<Shell> {
                                       tableController: _tableSelection,
                                       tableMode: tableMode,
                                     ),
-                                    PlayBar(onOpen: _openPreview),
+                                    // 播放模块已搬到左栏底部常驻，不再占内容区底栏。
                                     StatusBar(
                                       lib: lib,
                                       thumbs: widget.thumbs,
