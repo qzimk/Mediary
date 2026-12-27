@@ -17,6 +17,15 @@ fi
 tmp=$(mktemp 2>/dev/null || echo "/tmp/mediary-prepush.$$")
 cat > "$tmp"
 
+echo "[Mediary] pre-push: 隐私过滤扫描 test/private_scan.ps1 ..."
+"$PS_BIN" $PS_ARGS -File "$root/test/private_scan.ps1" -RangeFile "$tmp"
+scan=$?
+if [ $scan -ne 0 ]; then
+  rm -f "$tmp"
+  echo "[Mediary] 隐私过滤未通过（exit $scan），推送已拒绝；先按规则做同义替换。"
+  exit $scan
+fi
+
 echo "[Mediary] pre-push: 跑全量门禁 test/gate.ps1 -Push ..."
 "$PS_BIN" $PS_ARGS -File "$root/test/gate.ps1" -Push
 code=$?
