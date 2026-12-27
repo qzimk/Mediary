@@ -794,8 +794,11 @@ class _ShellState extends State<Shell> {
     final label = lib.driveLabels[d] ?? '';
     return InkWell(
       onTap: onTap,
+      // 对话框里的可点行：悬停面圆角（设计系统 §7），不贴满整行出直角色块。
+      borderRadius: BorderRadius.circular(Radii.control),
+      hoverColor: Pal.veilHover,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: Row(
           children: [
             Icon(_sourceIcon(kind),
@@ -926,6 +929,7 @@ class _ShellState extends State<Shell> {
                                             : 'expanded');
                                   }),
                                   onAddStorageSource: _addStorageSourceDialog,
+                                  onOpenItem: _openPreview,
                                 ),
                               ),
                               Expanded(
@@ -992,7 +996,7 @@ class _ShellState extends State<Shell> {
                                       tableController: _tableSelection,
                                       tableMode: tableMode,
                                     ),
-                                    PlayBar(onOpen: _openPreview),
+                                    // 播放模块已搬到左栏底部常驻，不再占内容区底栏。
                                     StatusBar(
                                       lib: lib,
                                       thumbs: widget.thumbs,

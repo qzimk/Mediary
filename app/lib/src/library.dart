@@ -2121,7 +2121,7 @@ class Library extends ChangeNotifier {
 
   /* ---------------- queries ---------------- */
   String get pageTitle {
-    if (page == devicePage) return '这台电脑';
+    if (page == devicePage) return '本机';
     // 文件夹页：标题就是路径本身（`C: / Users / <用户名>`）。顶栏没有第二处
     // 能表达「我在哪」，面包屑只能由这一行兼任。
     if (page.startsWith('path:')) {
@@ -2417,9 +2417,9 @@ class Library extends ChangeNotifier {
     toast('已恢复默认隐藏字符流文件（Markdown、文本、日志、字幕）');
   }
 
-  /// 「这台电脑」：所有存储源的汇总入口。
+  /// 「本机」：本机这个存储源的汇总入口，与后加的存储源平行。
   ///
-  /// 页面口径跟着存储源走：`device` = 全部存储源，`drive:C` = 某一块本地
+  /// 页面口径跟着存储源走：`device` = 本机，`drive:C` = 某一块本地
   /// 载体（盘 / U 盘 / 映射网络盘），`path:C:/…` = 它里面的某个目录。
   static const String devicePage = 'device';
 

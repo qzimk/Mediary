@@ -1524,7 +1524,7 @@ class _StatusModule extends StatelessWidget {
     final unavailable = lib.unavailableCount;
     final rows = [
       ('已进入媒体库', '${lib.items.length}', Icons.inventory_2_outlined),
-      ('预览已就绪', '$ready', Icons.visibility_outlined),
+      ('缩略图已就绪', '$ready', Icons.visibility_outlined),
       ('部分暂不可用', '$unavailable', Icons.hourglass_empty),
     ];
     return Container(
@@ -1544,7 +1544,7 @@ class _StatusModule extends StatelessWidget {
               Text('内容状态',
                   style: TextStyle(fontSize: 12, color: Pal.text2)),
               const Spacer(),
-              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接预览',
+              Text('${(lib.thumbnailCoverage * 100).round()}% 可直接打开',
                   style: Tx.faint),
             ],
           ),

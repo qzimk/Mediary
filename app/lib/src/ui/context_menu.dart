@@ -107,7 +107,7 @@ Future<void> showFileMenu(
 }) {
   final fav = lib.isFav(item);
   return showItemMenu(context, [
-    ItemMenuItem('打开预览', Icons.open_in_full, () => onOpen?.call()),
+    ItemMenuItem('打开', Icons.open_in_full, () => onOpen?.call()),
     ItemMenuItem('复制文件名', Icons.content_copy, () async {
       await Clipboard.setData(ClipboardData(text: item.name));
       lib.toast('已复制文件名');

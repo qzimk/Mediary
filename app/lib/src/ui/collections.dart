@@ -839,13 +839,15 @@ class _MiniMenu extends StatelessWidget {
       style: menuStyle(),
       menuChildren: [
         MenuItemButton(
+          style: menuItemStyle(),
           onPressed: () => onAction('pin'),
           child: Text(pinned ? '取消钉固（从侧栏移除）' : '钉固到左侧栏', style: Tx.body2),
         ),
-        MenuItemButton(onPressed: () => onAction('hide'), child: Text('隐藏集合', style: Tx.body2)),
-        if (!smart) MenuItemButton(onPressed: () => onAction('rename'), child: Text('重命名', style: Tx.body2)),
+        MenuItemButton(style: menuItemStyle(), onPressed: () => onAction('hide'), child: Text('隐藏集合', style: Tx.body2)),
+        if (!smart) MenuItemButton(style: menuItemStyle(), onPressed: () => onAction('rename'), child: Text('重命名', style: Tx.body2)),
         if (!smart)
           MenuItemButton(
+            style: menuItemStyle(),
             onPressed: () => onAction('delete'),
             child: Text('删除集合', style: Tx.body2.copyWith(color: Pal.danger)),
           ),

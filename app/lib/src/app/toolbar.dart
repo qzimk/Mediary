@@ -222,6 +222,7 @@ class Toolbar extends StatelessWidget {
               ),
               for (final sort in kSorts)
                 MenuItemButton(
+                  style: menuItemStyle(),
                   onPressed: () => lib.setSort(sort.id),
                   child: SizedBox(
                     width: 210,
@@ -255,6 +256,7 @@ class Toolbar extends StatelessWidget {
               ),
               for (final g in kGroupModes)
                 MenuItemButton(
+                  style: menuItemStyle(),
                   onPressed: () => lib.setGroupMode(g.id),
                   child: SizedBox(
                     width: 240,

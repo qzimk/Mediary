@@ -16,6 +16,8 @@ import '../design/placeholder.dart';
 import '../design/tokens.dart';
 
 import '../library.dart';
+import '../playback_engine.dart';
+import '../play_queue.dart';
 import '../models.dart';
 import '../perf/frames.dart';
 import '../perf/tasks.dart';
@@ -234,7 +236,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
             icon: Icons.vertical_split, tooltip: '收起信息栏', onTap: _toggleRail),
         const SizedBox(width: 4),
         _RailIconButton(
-            icon: Icons.close, tooltip: '关闭预览', onTap: widget.onClose),
+            icon: Icons.close, tooltip: '关闭影幕', onTap: widget.onClose),
       ],
     );
   }
@@ -304,7 +306,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _tabButton('预览', 0),
+                    _tabButton('呈现', 0),
                     const SizedBox(width: 2),
                     _tabButton('信息', 1),
                   ],
@@ -881,7 +883,19 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.svg:
         return _SvgStage(item: item);
       case MediaKind.video:
-        return _VideoStage(item: item);
+        return _VideoStage(
+          item: item,
+          onQueueNext: () {
+            // 播完接队列下一条：音频走常驻引擎后台播并关灯箱语义由外层决定，
+            // 这里只翻到队列下一条在列表中的位置。
+            final q = PlayQueue.i;
+            if (q.length == 0) return;
+            final next = q.items[(q.index + 1) % q.length];
+            q.follow(next);
+            final idx = list.indexWhere((e) => e.id == next.id);
+            if (idx >= 0) onIndex(idx);
+          },
+        );
       case MediaKind.audio:
         return _AudioStage(
           lib: lib,
@@ -1913,8 +1927,11 @@ class _VideoWarmupState extends State<VideoWarmup> {
 /// 圆角、按钮密度都跟这套界面不是一路），自己拼一条：播放/暂停、时间码、
 /// 可拖进度、倍速、静音、外部打开。
 class _VideoStage extends StatefulWidget {
-  const _VideoStage({required this.item});
+  const _VideoStage({required this.item, this.onQueueNext});
   final MediaItem item;
+
+  /// 播完时接播放队列下一条（与音频引擎自动下一首同一口径）。
+  final VoidCallback? onQueueNext;
   @override
   State<_VideoStage> createState() => _VideoStageState();
 }
@@ -1937,14 +1954,66 @@ class _VideoStageState extends State<_VideoStage> {
   bool _muted = false;
   double _speed = 1.0;
 
+  /// 视频音量独立于音频引擎（对标迅雷/百度网盘播放器）：0–150，
+  /// 100 以上是增益。持久化，下次打开视频沿用。
+  double _volume = 85;
+
+  /// 画面参数（mpv 属性，-100–100）：亮度/对比度/饱和度/伽马/色调。
+  final Map<String, double> _picture = {
+    'brightness': 0, 'contrast': 0, 'saturation': 0, 'gamma': 0, 'hue': 0,
+  };
+  static const _pictureLabels = {
+    'brightness': '亮度', 'contrast': '对比度', 'saturation': '饱和度',
+    'gamma': '伽马', 'hue': '色调',
+  };
+
+  /// 字幕：延迟（秒）与字号缩放。
+  double _subDelay = 0;
+  double _subScale = 1.0;
+
+  Future<void> _mpvProp(String name, String value) async {
+    final platform = _player?.platform;
+    if (platform is NativePlayer) {
+      try { await platform.setProperty(name, value); } catch (_) {}
+    }
+  }
+
+  void _applyPicture() {
+    for (final e in _picture.entries) {
+      unawaited(_mpvProp(e.key, e.value.round().toString()));
+    }
+    lsSet('mediary.video.picture.v1', jsonEncode(_picture));
+  }
+
+  void _loadVideoPrefs() {
+    try {
+      final v = double.tryParse(lsGet('mediary.video.volume.v1') ?? '');
+      if (v != null) _volume = v.clamp(0, 150);
+      final raw = jsonDecode(lsGet('mediary.video.picture.v1') ?? '');
+      if (raw is Map) {
+        for (final k in _picture.keys) {
+          final n = raw[k];
+          if (n is num) _picture[k] = n.toDouble().clamp(-100, 100);
+        }
+      }
+    } catch (_) {}
+  }
+
   /// 拖动进度时用这个值占位，避免松手前被 position 流拉回去。
   bool _seeking = false;
   double _seekFrac = 0;
 
   @override
+  StreamSubscription<bool>? _completedSub;
+
   void initState() {
     super.initState();
-    _init();
+    // 与播放队列呼应：队列当前项跟随到这条视频；音频引擎先暂停，
+    // 一台机器只出一个声音。
+    PlayQueue.i.follow(widget.item);
+    if (PlaybackEngine.i.playing) PlaybackEngine.i.toggle();
+    _loadVideoPrefs();
+    _init(); 
   }
 
   Future<void> _init() async {
@@ -1991,6 +2060,9 @@ class _VideoStageState extends State<_VideoStage> {
       _durSub = player.stream.duration.listen((_) {
         if (mounted) setState(() {});
       });
+      _completedSub = player.stream.completed.listen((done) {
+        if (done && mounted) widget.onQueueNext?.call();
+      });
       // 第一帧到了没有：解码器报出有效画面尺寸就是到了。
       // 之前这里没有这道门，窗口里是黑的、播放键在中间，看着像打不开。
       _frameSub = player.stream.videoParams.listen((VideoParams v) {
@@ -2018,8 +2090,12 @@ class _VideoStageState extends State<_VideoStage> {
         traceLog('PREVFRAME fallback kind=video ext=${widget.item.ext}');
         setState(() => _hasFrame = true);
       });
-      // 修一下：mpv 打开后默认音量 100，这里压到 85，视频片头不至于炸耳朵。
-      unawaited(player.setVolume(85));
+      // 视频音量独立调节并持久化；volume-max 放到 150 允许增益。
+      unawaited(_mpvProp('volume-max', '150'));
+      unawaited(player.setVolume(_muted ? 0 : _volume));
+      _applyPicture();
+      // 字幕：同目录字幕文件自动挂载（mpv sub-auto），内嵌轨自动选。
+      unawaited(_mpvProp('sub-auto', 'fuzzy'));
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -2033,6 +2109,7 @@ class _VideoStageState extends State<_VideoStage> {
   @override
   void dispose() {
     _errSub?.cancel();
+    _completedSub?.cancel();
     _durSub?.cancel();
     _frameSub?.cancel();
     _frameGuard?.cancel();
@@ -2227,14 +2304,34 @@ class _VideoStageState extends State<_VideoStage> {
             ),
             const SizedBox(width: 6),
             _VBtn(
-              icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              icon: _muted || _volume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
               onTap: () {
                 final next = !_muted;
                 setState(() => _muted = next);
-                player.setVolume(next ? 0 : 85);
+                player.setVolume(next ? 0 : _volume);
               },
             ),
+            SizedBox(
+              width: 84,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(trackHeight: 2, activeTrackColor: Pal.accent2, inactiveTrackColor: Pal.veilStrong, thumbColor: Pal.inkMax, overlayShape: SliderComponentShape.noOverlay, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4)),
+                child: Slider(
+                  value: _muted ? 0 : _volume,
+                  max: 150,
+                  onChanged: (v) {
+                    setState(() { _volume = v; _muted = v == 0; });
+                    player.setVolume(v);
+                    lsSet('mediary.video.volume.v1', v.toString());
+                  },
+                ),
+              ),
+            ),
+            Text('${_volume.round()}', style: TextStyle(fontSize: 11, color: Pal.inkSoft, fontFeatures: const [FontFeature.tabularFigures()])),
             const SizedBox(width: 6),
+            _VBtn(label: '画面', onTap: () => _showPicturePanel(player)),
+            const SizedBox(width: 6),
+            _VBtn(label: '字幕', onTap: () => _showSubtitlePanel(player)),
+            const SizedBox(width: 6), 
             _VBtn(
               label: '外部打开',
               onTap: widget.item.absPath != null
@@ -2244,6 +2341,85 @@ class _VideoStageState extends State<_VideoStage> {
           ],
         );
       },
+    );
+  }
+
+  void _showPicturePanel(Player player) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: Pal.bg2,
+          title: const Text('画面'),
+          content: SizedBox(
+            width: 340,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final e in _picture.entries)
+                Row(children: [
+                  SizedBox(width: 52, child: Text(_pictureLabels[e.key]!, style: TextStyle(fontSize: 12, color: Pal.inkSoft))),
+                  Expanded(child: Slider(
+                    value: e.value, min: -100, max: 100,
+                    onChanged: (v) { setLocal(() => _picture[e.key] = v); _applyPicture(); },
+                  )),
+                  SizedBox(width: 36, child: Text('${e.value.round()}', style: TextStyle(fontSize: 11, color: Pal.inkSoft))),
+                ]),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () { setLocal(() { for (final k in _picture.keys) _picture[k] = 0; }); _applyPicture(); }, child: const Text('重置')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showSubtitlePanel(Player player) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final tracks = player.state.tracks.subtitle;
+          final current = player.state.track.subtitle;
+          return AlertDialog(
+            backgroundColor: Pal.bg2,
+            title: const Text('字幕'),
+            content: SizedBox(
+              width: 360,
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (tracks.isEmpty)
+                  Text('没有可用字幕轨。同目录放同名字幕文件（.srt / .ass / .vtt）会自动挂载。', style: TextStyle(fontSize: 12, color: Pal.inkSoft)),
+                for (final t in tracks)
+                  ListTile(
+                    dense: true,
+                    title: Text(t.title ?? t.language ?? '字幕 ${t.id}', style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
+                    subtitle: t.language == null ? null : Text(t.language!, style: TextStyle(fontSize: 11, color: Pal.inkFaint)),
+                    trailing: current.id == t.id ? Icon(Icons.check, size: 16, color: Pal.accent2) : null,
+                    onTap: () { player.setSubtitleTrack(t); setLocal(() {}); },
+                  ),
+                ListTile(
+                  dense: true,
+                  title: Text('关闭字幕', style: TextStyle(fontSize: 12, color: Pal.inkHigh)),
+                  trailing: current.id == 'no' ? Icon(Icons.check, size: 16, color: Pal.accent2) : null,
+                  onTap: () { player.setSubtitleTrack(SubtitleTrack.no()); setLocal(() {}); },
+                ),
+                const Divider(),
+                Row(children: [
+                  SizedBox(width: 52, child: Text('延迟', style: TextStyle(fontSize: 12, color: Pal.inkSoft))),
+                  Expanded(child: Slider(value: _subDelay, min: -5, max: 5, divisions: 100, onChanged: (v) { setLocal(() => _subDelay = v); unawaited(_mpvProp('sub-delay', v.toStringAsFixed(2))); })),
+                  SizedBox(width: 52, child: Text('${_subDelay.toStringAsFixed(1)}s', style: TextStyle(fontSize: 11, color: Pal.inkSoft))),
+                ]),
+                Row(children: [
+                  SizedBox(width: 52, child: Text('字号', style: TextStyle(fontSize: 12, color: Pal.inkSoft))),
+                  Expanded(child: Slider(value: _subScale, min: 0.5, max: 2.0, divisions: 30, onChanged: (v) { setLocal(() => _subScale = v); unawaited(_mpvProp('sub-scale', v.toStringAsFixed(2))); })),
+                  SizedBox(width: 52, child: Text('${(_subScale * 100).round()}%', style: TextStyle(fontSize: 11, color: Pal.inkSoft))),
+                ]),
+              ]),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
+          );
+        },
+      ),
     );
   }
 
@@ -2662,7 +2838,7 @@ class _PdfStageState extends State<_PdfStage> {
     if (_degraded) {
       return _DegradeStage(
         icon: Icons.picture_as_pdf,
-        title: 'PDF 打不开内嵌预览',
+        title: 'PDF 打不开内嵌阅读',
         note: _degradeNote.isEmpty ? '可以用系统程序打开。' : '$_degradeNote 可以用系统程序打开。',
         actionLabel: '用系统程序打开',
         onAction: widget.item.absPath != null
@@ -3102,9 +3278,9 @@ class _AudioStageState extends State<_AudioStage> {
     return _queueCache = out;
   }
 
-  AudioClip? _clip;
-  Timer? _timer;
-  String? _url;
+  // 播放归常驻引擎（PlaybackEngine），这里只是它的镜像：预览打开正在播
+  // 的歌不打断进度，关掉预览不停播，底栏与预览进度天然同步。
+  PlaybackEngine get _engine => PlaybackEngine.i;
   bool _playing = false;
   double _pos = 0;
   double _dur = 0;
@@ -3112,7 +3288,6 @@ class _AudioStageState extends State<_AudioStage> {
   double _rate = 1.0;
   bool _repeat = false;
   late List<MediaItem> _queue;
-  List<double> _eq = List<double>.filled(audioEqualizerFrequencies.length, 0);
 
   static const String _eqPrefsKey = 'mediary.audio.equalizer.v1';
 
@@ -3132,20 +3307,22 @@ class _AudioStageState extends State<_AudioStage> {
     return List<double>.filled(audioEqualizerFrequencies.length, 0);
   }
 
+  int _eqSeq = 0;
+
   void _applyEqualizer(List<double> gains) {
     if (!mounted) return;
     final next = List<double>.from(gains);
-    setState(() => _eq = next);
-    lsSet(_eqPrefsKey, jsonEncode(next));
-    final setEqualizer = _clip?.setEqualizer;
-    if (setEqualizer != null) unawaited(setEqualizer(next));
+    // 不 setState：_eq 只在打开均衡器弹窗时读一次，整页重建纯属浪费——
+    // 拖动时每秒上百次整页重建正是 2026-12-27 冻结的放大器之一
+    // （docs/research/音频均衡器冻结诊断-20261227-1540.md）。
+    _engine.setEqualizer(next);
   }
 
   void _showEqualizer() {
     unawaited(showDialog<void>(
       context: context,
       builder: (_) =>
-          AudioEqualizerDialog(initial: _eq, onChanged: _applyEqualizer),
+          AudioEqualizerDialog(initial: _engine.eq, onChanged: _applyEqualizer),
     ));
   }
 
@@ -3157,15 +3334,32 @@ class _AudioStageState extends State<_AudioStage> {
   bool _boot = true;
 
   /// 桌面端没有解码后端：保留封面 / 标题 / 包络波形，但不建定时器、不播放。
-  bool get _offline => !_boot && _clip == null;
+  bool get _offline => _engine.current?.id == widget.item.id && _engine.offline;
 
   @override
   void initState() {
     super.initState();
     _queue = _queueOf(widget.list);
-    _eq = _readEqualizer();
-    _init();
+    _engine.addListener(_syncFromEngine);
+    _syncFromEngine();
+    // 打开预览 = 让常驻引擎播这一条；已在播同一条则不打断进度。
+    unawaited(_engine.playItem(widget.item));
     _cover();
+  }
+
+  void _syncFromEngine() {
+    if (!mounted) return;
+    final e = _engine;
+    if (e.current?.id != widget.item.id) return;
+    setState(() {
+      _pos = e.pos;
+      _dur = e.dur > 0 ? e.dur : (widget.item.duration ?? 0);
+      _playing = e.playing;
+      _boot = e.boot;
+      _vol = e.volume;
+      _rate = e.rate;
+      _repeat = e.repeat;
+    });
   }
 
   /// 专辑封面和播放链路互不依赖，分开取：封面要走服务端解一次 ID3/FLAC/MP4，
@@ -3177,90 +3371,18 @@ class _AudioStageState extends State<_AudioStage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _init() async {
-    try {
-      final url = await _urlFor(widget.item);
-      if (url == null) {
-        if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-        return;
-      }
-      _url = url;
-      // 计时：首次建播放器是同步装载内核，慢在哪儿只能靠这条读数。
-      final clip = traceCalc(
-          'audio-open', () => openAudioClip(url, volume: _vol, equalizer: _eq));
-      if (clip == null) {
-        if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-        return;
-      }
-      _clip = clip;
-      clip.play();
-      _playing = true;
-      _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-        if (!mounted || _clip == null) return;
-        final c = _clip!;
-        final pos = c.position();
-        final d = c.duration();
-        // 播到尾巴：循环开着就回头，否则停在末尾。不自动跳下一首——
-        // 「接下来」那几行要用户自己点，静悄悄换曲比停住更让人意外。
-        if (d.isFinite && d > 0 && pos >= d - 0.25) {
-          if (_repeat) {
-            c.seek(0);
-            c.play();
-            setState(() {
-              _pos = 0;
-              _dur = d;
-              _playing = true;
-            });
-            return;
-          }
-          if (!c.paused()) c.pause();
-        }
-        setState(() {
-          _pos = pos;
-          _dur = d.isFinite ? d : 0;
-          _playing = !c.paused();
-        });
-      });
-      if (mounted) setState(() {});
-    } catch (_) {
-      if (mounted) setState(() => _dur = widget.item.duration ?? 0);
-    } finally {
-      // 无论走哪条路出结果，「正在准备」都必须结束——否则这块会一直挂着。
-      if (mounted) setState(() => _boot = false);
-    }
-  }
-
   @override
   void dispose() {
-    _timer?.cancel();
-    _clip?.dispose();
-    if (_url != null) revokeObjectUrl(_url!);
+    // 关预览不停播：只摘镜像监听，引擎继续后台播放。
+    _engine.removeListener(_syncFromEngine);
     super.dispose();
   }
 
-  void _toggle() {
-    final clip = _clip;
-    if (clip == null) return;
-    if (clip.paused()) {
-      clip.play();
-    } else {
-      clip.pause();
-    }
-    setState(() => _playing = !clip.paused());
-  }
+  void _toggle() => _engine.toggle();
 
-  void _seek(double seconds) {
-    final clip = _clip;
-    if (clip == null || _dur <= 0) return;
-    final target = seconds.clamp(0.0, _dur);
-    clip.seek(target);
-    setState(() => _pos = target);
-  }
+  void _seek(double seconds) => _engine.seek(seconds);
 
-  void _setRate(double r) {
-    _clip?.setRate?.call(r);
-    setState(() => _rate = r);
-  }
+  void _setRate(double r) => _engine.setRate(r);
 
   /// 队列里的上一首 / 下一首。到头就绕回去（和「循环播放」同一个口径）。
   void _step(int delta) {
@@ -3525,7 +3647,7 @@ class _AudioStageState extends State<_AudioStage> {
     final from = widget.item.auditionStart;
     if (from == null) return;
     _seek(from);
-    if (_clip?.paused() ?? false) _toggle();
+    if (!_engine.playing) _toggle();
   }
 
   Widget _controlRow() {
@@ -3579,10 +3701,10 @@ class _AudioStageState extends State<_AudioStage> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (_clip?.setEqualizer != null) ...[
+              if (!_offline) ...[
                 _VBtn(
                   label: '均衡器',
-                  strong: _eq.any((gain) => gain.abs() >= 0.01),
+                  strong: _engine.eq.any((gain) => gain.abs() >= 0.01),
                   onTap: _showEqualizer,
                 ),
                 const SizedBox(width: 8),
@@ -3591,7 +3713,7 @@ class _AudioStageState extends State<_AudioStage> {
                 icon: Icons.repeat_rounded,
                 tooltip: _repeat ? '循环播放已开启' : '循环播放',
                 active: _repeat,
-                onTap: () => setState(() => _repeat = !_repeat),
+                onTap: () => _engine.setRepeat(!_repeat),
               ),
               const SizedBox(width: 8),
               Icon(Icons.volume_up_rounded, size: 15, color: Pal.text3),
@@ -3612,10 +3734,7 @@ class _AudioStageState extends State<_AudioStage> {
                     value: _vol,
                     onChanged: _offline
                         ? null
-                        : (v) {
-                            setState(() => _vol = v);
-                            _clip?.setVolume(v);
-                          },
+                        : (v) => _engine.setVolume(v),
                   ),
                 ),
               ),
@@ -3815,13 +3934,35 @@ class AudioEqualizerDialog extends StatefulWidget {
 class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
   late List<double> _gains = List<double>.from(widget.initial);
   late String _preset = audioEqualizerPresetFor(_gains);
+  Timer? _emitTimer;
 
-  void _apply(List<double> next, {String preset = '自定义'}) {
+  /// 拖动期间只更新面板本地状态，下发合并到 150ms 一次、只发最后一个值；
+  /// 抬手（onChangeEnd / 关闭）立即冲刷。原先每次 onChanged 都同步触发
+  /// 父页重建 + 落盘 + mpv 整条滤镜链重建，拖一秒上百次，主 isolate
+  /// 被压死（docs/research/音频均衡器冻结诊断-20261227-1540.md §6）。
+  void _apply(List<double> next, {String preset = '自定义', bool flush = false}) {
     setState(() {
       _gains = List<double>.from(next);
       _preset = preset;
     });
-    widget.onChanged(List<double>.unmodifiable(_gains));
+    _emitTimer?.cancel();
+    if (flush) {
+      widget.onChanged(List<double>.unmodifiable(_gains));
+    } else {
+      _emitTimer = Timer(const Duration(milliseconds: 150), () {
+        if (mounted) widget.onChanged(List<double>.unmodifiable(_gains));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    // 关弹窗时把还没下发的最后一个值冲出去，不丢用户最后那一下。
+    if (_emitTimer?.isActive ?? false) {
+      _emitTimer?.cancel();
+      widget.onChanged(List<double>.unmodifiable(_gains));
+    }
+    super.dispose();
   }
 
   String _frequencyLabel(int frequency) =>
@@ -3858,7 +3999,7 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                   ],
                   onChanged: (preset) {
                     final gains = audioEqualizerPresets[preset];
-                    if (gains != null) _apply(gains, preset: preset!);
+                    if (gains != null) _apply(gains, preset: preset!, flush: true);
                   },
                 ),
                 const Spacer(),
@@ -3905,6 +4046,11 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                                   next[i] = value;
                                   _apply(next);
                                 },
+                                onChangeEnd: (value) {
+                                  final next = List<double>.from(_gains);
+                                  next[i] = value;
+                                  _apply(next, flush: true);
+                                },
                               ),
                             ),
                           ),
@@ -3929,7 +4075,7 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => _apply(audioEqualizerPresets['原声']!, preset: '原声'),
+          onPressed: () => _apply(audioEqualizerPresets['原声']!, preset: '原声', flush: true),
           child: const Text('重置'),
         ),
         TextButton(
@@ -4023,7 +4169,7 @@ class _HtmlStageState extends State<_HtmlStage> {
                         padding: const EdgeInsets.only(right: 4),
                         child: _Tab(
                           label: switch (mode) {
-                            _HtmlMode.preview => '预览',
+                            _HtmlMode.preview => '呈现',
                             _HtmlMode.source => '源码',
                             _HtmlMode.run => '运行',
                           },
@@ -4660,12 +4806,12 @@ class _MessageStage extends StatelessWidget {
   Widget build(BuildContext context) {
     final note = switch (item.kind) {
       MediaKind.office =>
-        'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造预览；用 Word / Excel / PowerPoint 打开可保留完整排版。',
-      MediaKind.model => '内置 3D 预览只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
+        'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造呈现；用 Word / Excel / PowerPoint 打开可保留完整排版。',
+      MediaKind.model => '内置 3D 查看只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
       MediaKind.design =>
         'PSD / AI / Figma 是分层源文件，需要对应的设计工具打开。Mediary 只保留索引、标签与所在集合。',
       MediaKind.archive => '压缩包只索引外层信息，不展开内部文件，以免在你不知情时解压写入磁盘。',
-      MediaKind.font => '字体文件已记录格式。预览会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
+      MediaKind.font => '字体文件已记录格式。呈现会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
       MediaKind.binary => '可执行文件与磁盘镜像只做索引，不运行、不解析。',
       _ => '这个格式还没有可用的渲染器。文件已经被索引与归类，可以复制路径用熟悉的软件打开。',
     };
@@ -4684,7 +4830,7 @@ class _MessageStage extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('${item.kind.label} 暂不支持预览',
+                Text('${item.kind.label} 暂不支持呈现',
                     style: const TextStyle(fontSize: 15, color: Colors.white)),
                 const SizedBox(width: Insets.inline),
                 InfoDot(text: note),

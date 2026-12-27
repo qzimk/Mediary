@@ -20,6 +20,7 @@ import 'src/perf/frames.dart';
 import 'src/perf/tasks.dart';
 import 'src/perf/tex.dart';
 import 'src/play_queue.dart';
+import 'src/playback_engine.dart';
 import 'src/theme.dart';
 import 'src/thumbs.dart';
 import 'src/plat/dom.dart';

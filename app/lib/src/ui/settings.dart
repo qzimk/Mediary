@@ -175,7 +175,7 @@ class SettingsPage extends StatelessWidget {
               subtitle:
                   '${lib.items.length} 个文件 · ${humanSize(lib.totalBytes)}',
               trailing:
-                  Text('${lib.thumbnailReadyCount} 个预览已就绪', style: Tx.faint),
+                  Text('${lib.thumbnailReadyCount} 个缩略图已就绪', style: Tx.faint),
             ),
           ],
         ),
@@ -277,7 +277,7 @@ class SettingsPage extends StatelessWidget {
             _Row(
               icon: Icons.shield_outlined,
               title: '数据边界',
-              info: '不复制原文件、不上传内容、不写回目录；网页预览在 sandbox iframe 中运行。',
+              info: '不复制原文件、不上传内容、不写回目录；网页呈现在 sandbox iframe 中运行。',
               trailing:
                   Icon(Icons.lock_outline, size: 13, color: Pal.text4),
             ),

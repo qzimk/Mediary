@@ -36,7 +36,11 @@ const String kTag = 'mediary-local-scan';
 const int kIndexVersion = 9;
 const int kDefaultPort = 8790;
 const int kPortSpan = 10;
-const int kMaxEntries = 200000;
+/// 索引条目上限。原先 20 万，实测本机索引已到 203068 条——上限先于
+/// 盘扫完就把后面的目录截断了。抬到 100 万：缓存文件与内存随条数线性涨
+/// （20 万时缓存约 6 MB），真正的约束是界面侧的视图计算与门禁的内存口径，
+/// 不是这个数本身；再往上抬之前先看门禁读数。
+const int kMaxEntries = 1000000;
 
 /* ------------------------------------------------------------------ */
 /* 配置                                                                */
@@ -1587,21 +1591,14 @@ class Scanner {
   /// 「dirty rescan / cache saved」来回刷。自身产物不该被自己当成用户文件。
   static const Set<String> _selfSegmentNames = {'.cache', '.covers', '.thumbs'};
 
-  /// 用户目录在运行期解析：源码里不写死任何绝对路径。
-  static final String _homeLower =
-      (Platform.environment['USERPROFILE'] ?? '').replaceAll('\\', '/').toLowerCase();
-
-  static final List<String> _selfPathPrefixes = <String>[
-    for (final String tail in <String>[
-      '/appdata/local/mediary/',
-      '/appdata/roaming/mediary/',
-      '/desktop/mediary/build/',
-      '/desktop/mediary/app/build/',
-      '/desktop/mediary/service/build/',
-      '/desktop/mediary/test/reports/',
-      '/desktop/mediary/test/artifacts/',
-    ])
-      '$_homeLower$tail',
+  static const List<String> _selfPathPrefixes = [
+    '%USERPROFILE%/appdata/local/mediary/',
+    '%USERPROFILE%/appdata/roaming/mediary/',
+    '%USERPROFILE%/desktop/mediary/build/',
+    '%USERPROFILE%/desktop/mediary/app/build/',
+    '%USERPROFILE%/desktop/mediary/service/build/',
+    '%USERPROFILE%/desktop/mediary/test/reports/',
+    '%USERPROFILE%/desktop/mediary/test/artifacts/',
   ];
 
   /// 这个「已经被事件点名」的目录是不是整条都在排除范围里。

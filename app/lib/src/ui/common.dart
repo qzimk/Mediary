@@ -1217,6 +1217,19 @@ class FieldInput extends StatelessWidget {
 
 /// 界面上的「解释」入口：一颗自绘的圆形 i，点开弹一小块说明。
 ///
+/// 弹出菜单里每一项的样式：悬停面圆角（[Radii.control]），不贴满整行。
+///
+/// `MenuItemButton` 没有主题入口，Material 默认给方形悬停——浮层本身是
+/// [Radii.sheet] 圆角，里面悬停出一块直角色块就是两套形状打架。凡是
+/// `MenuAnchor` 里的 `MenuItemButton` 都带上这个 style；浮层容器与
+/// 对话框 / 按钮的圆角在 theme.dart 的主题层收口。规则见
+/// docs/设计系统.md §7。
+ButtonStyle menuItemStyle() => ButtonStyle(
+      shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.control)))),
+      overlayColor: WidgetStatePropertyAll(Pal.veilHover),
+    );
+
 /// 为什么不用 Material 的 info 图标：那个图标在 12–14px 下有很重的填充感，
 /// 一屏放几颗就像一排小喇叭；这里的口径是「解释是提示，不是控件」。所以
 /// 自己画：1.2 描边的圆 + 衬线小写 i（一个点、一根竖笔、一道底衬线），

@@ -8,6 +8,7 @@ class Sidebar extends StatelessWidget {
     super.key,
     required this.lib,
     required this.onAddStorageSource,
+    required this.onOpenItem,
     this.collapsed = false,
     this.onToggleCollapsed,
   });
@@ -15,6 +16,9 @@ class Sidebar extends StatelessWidget {
 
   /// 添加一个存储源（一块盘 / 一个 U 盘 / 一个网络位置，或其它载体入口）。
   final VoidCallback onAddStorageSource;
+
+  /// 播放模块里点到视频/动图时开预览（音频走常驻引擎，不进预览）。
+  final void Function(MediaItem item) onOpenItem;
   /// 双形态：折叠后只留图标（64 宽），把横向空间让给内容。
   final bool collapsed;
   final VoidCallback? onToggleCollapsed;
@@ -115,10 +119,11 @@ class Sidebar extends StatelessWidget {
                   onTap: () => lib.setPage(page.id),
                 ),
               const SizedBox(height: 14),
-              // 「存储源」是这一栏唯一的载体分组：一块盘、一个 U 盘、一个映射
-              // 网络盘，将来的 iCloud / 云盘 / 存储桶 / NAS / S3 / FTP 都是同一种
-              // 单位——存储空间的逻辑分隔。这里不再有「添加文件夹」：用户登记
-              // 的是「哪块存储接进来」，而不是「挑哪个目录」。
+              // 「存储源」是这一栏唯一的载体分组。板块顶端平行排着各个存储源：
+              // 「本机」是其中一个（它自己的固定盘缩进排在它下面），后面加进来
+              // 的 U 盘 / 映射网络盘 / iCloud / 云盘 / 存储桶 / NAS / S3 / FTP
+              // 与「本机」同层，不挂在本机底下。这里不再有「添加文件夹」：用户
+              // 登记的是「哪块存储接进来」，而不是「挑哪个目录」。
               _sectionHeader('存储源',
                   trailing: SoftIconButton(
                       icon: Icons.add,
@@ -127,7 +132,7 @@ class Sidebar extends StatelessWidget {
                       tooltip: '添加存储源')),
               _NavItem(
                 icon: Icons.computer_outlined,
-                label: '全部存储源',
+                label: '本机',
                 count: counts['all'],
                 active: lib.page == Library.devicePage,
                 onTap: () => lib.setPage(Library.devicePage),
@@ -142,9 +147,10 @@ class Sidebar extends StatelessWidget {
                             fontSize: 10, color: Pal.text4, height: 1.7)),
                   ),
                 )
-              else
+              else ...[
+                // 本机的固定盘：缩进一层，挂在「本机」下面。
                 for (final source in lib.storageSources)
-                  if (source.isLocal && source.letter.isNotEmpty)
+                  if (source.kind.isFixedDisk && source.letter.isNotEmpty)
                     _FolderNode(
                       lib: lib,
                       path: '${source.letter}:/',
@@ -152,10 +158,21 @@ class Sidebar extends StatelessWidget {
                       isDrive: true,
                       offline: !lib.isDriveOnline(source.letter),
                       count: lib.driveCounts[source.letter] ?? 0,
-                    )
-                  else
-                    _RemoteSourceRow(
-                        lib: lib, source: source, indent: Insets.lg),
+                    ),
+                // 后加的存储源：与「本机」平行，同在板块顶端这一层。
+                for (final source in lib.storageSources)
+                  if (!source.kind.isFixedDisk)
+                    if (source.isLocal && source.letter.isNotEmpty)
+                      _FolderNode(
+                        lib: lib,
+                        path: '${source.letter}:/',
+                        isDrive: true,
+                        offline: !lib.isDriveOnline(source.letter),
+                        count: lib.driveCounts[source.letter] ?? 0,
+                      )
+                    else
+                      _RemoteSourceRow(lib: lib, source: source),
+              ],
               for (final page in kCenterPages)
                 _NavItem(
                   icon: page.icon,
@@ -226,32 +243,17 @@ class Sidebar extends StatelessWidget {
           ),
           child: Column(
             children: [
-              GestureDetector(
-                onTap: lib.heavyRunning ? null : onAddStorageSource,
-                child: Container(
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: Pal.veil,
-                    borderRadius: BorderRadius.circular(Radii.control),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      // 这里以前是一颗 13px 的 `CircularProgressIndicator`。它一出现
-                      // 就是无限循环动画：只要它在树上，引擎就按刷新率出整窗帧（这台
-                      // 165 Hz 机器实测 1.6 个核）。索引是分钟级的活，转圈只会让人
-                      // 以为「一直在转，整个应用跟着卡」。改静态图标 + 同一句文案。
-                      if (lib.heavyRunning)
-                        Icon(Icons.sync, size: 14, color: Pal.text3)
-                      else
-                        Icon(Icons.add_circle_outline, size: 14, color: Pal.text3),
-                      const SizedBox(width: 7),
-                      Text(lib.heavyRunning ? '正在索引…' : '添加存储源',
-                          style: TextStyle(fontSize: 12, color: Pal.text3)),
-                    ],
-                  ),
-                ),
-              ),
+              // 常驻播放模块替掉原「添加存储源」按钮（添加入口在存储源板块
+              // 标题的 ＋ 上）。索引进行中在模块下方一行交代，不占按钮位。
+              PlayBar(lib: lib, onOpen: onOpenItem),
+              if (lib.heavyRunning) ...[
+                const SizedBox(height: 6),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  Icon(Icons.sync, size: 12, color: Pal.text3),
+                  const SizedBox(width: 6),
+                  Text('正在索引…', style: TextStyle(fontSize: 11, color: Pal.text3)),
+                ]),
+              ],
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -261,7 +263,7 @@ class Sidebar extends StatelessWidget {
                     '视觉 ${lib.centerCount(MediaCenter.visual)} · 听觉 ${lib.centerCount(MediaCenter.audio)}',
                     style: Tx.faint.copyWith(fontSize: 10),
                   ),
-                  Text('其它可预览 ${lib.centerCount(MediaCenter.other)}',
+                  Text('其它可打开 ${lib.centerCount(MediaCenter.other)}',
                       style: Tx.faint.copyWith(fontSize: 10)),
                 ],
               ),
@@ -349,11 +351,11 @@ class Sidebar extends StatelessWidget {
                   },
                 ),
               _GapRule(),
-              // 折叠态同样按「存储源」排：汇总入口一枚、本地载体若干、未接通的
-              // 远程载体跟在后面。这里只有图标，载体类型靠形状表达。
+              // 折叠态同样按「存储源」排：「本机」一枚、它的固定盘若干、后加的
+              // 存储源与本机平行跟在后面。这里只有图标，载体类型靠形状表达。
               _NavIcon(
                 icon: Icons.computer_outlined,
-                label: '全部存储源',
+                label: '本机',
                 active: lib.page == Library.devicePage,
                 onTap: () => lib.setPage(Library.devicePage),
               ),
@@ -381,11 +383,14 @@ class Sidebar extends StatelessWidget {
         Container(
           padding: const EdgeInsets.only(bottom: 10),
           child: Center(
-            child: _NavIcon(
-              icon: lib.heavyRunning ? Icons.sync : Icons.add_circle_outline,
-              label: lib.heavyRunning ? '正在索引…' : '添加存储源',
-              active: false,
-              onTap: lib.heavyRunning ? null : onAddStorageSource,
+            child: AnimatedBuilder(
+              animation: PlaybackEngine.i,
+              builder: (context, _) => _NavIcon(
+                icon: PlaybackEngine.i.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                label: PlaybackEngine.i.current == null ? '播放队列（空）' : (PlaybackEngine.i.playing ? '暂停' : '播放'),
+                active: PlaybackEngine.i.playing,
+                onTap: PlaybackEngine.i.current == null ? null : PlaybackEngine.i.toggle,
+              ),
             ),
           ),
         ),
@@ -548,9 +553,9 @@ class _RecentModes extends StatelessWidget {
       child: Row(
         children: [
           chip('viewed', '最近查看', lib.recentViewedCount),
-          chip('previewed', '最近预览', lib.recentPreviewedCount),
+          chip('previewed', '最近打开', lib.recentPreviewedCount),
           const Spacer(),
-          const InfoDot(text: '查看 = 打开过详情（信息面板）· 预览 = 打开过大图'),
+          const InfoDot(text: '查看 = 打开过详情（信息面板）· 打开 = 在影幕里呈现过'),
         ],
       ),
     );

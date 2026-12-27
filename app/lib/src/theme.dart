@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'design/palette.dart';
+import 'design/tokens.dart';
 
 /// 色板门面：**只有名字，没有色值**。
 ///
@@ -267,6 +268,75 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
       decoration: BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
       textStyle: TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
+    ),
+    // 弹出层（菜单 / 对话框 / 下拉）与其中可点行的悬停一律圆角。
+    // Material 默认给的是方形悬停面：菜单项、对话框按钮、列表行悬停时
+    // 一块直角色块贴满整行，和浮层本身的 Radii.sheet 圆角打架。这里在
+    // 主题层一次收口，新弹窗不用逐个记得设 shape；菜单项另见
+    // common.dart 的 menuItemStyle()（MenuItemButton 没有主题入口）。
+    // 规则见 docs/设计系统.md §7。
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        elevation: const WidgetStatePropertyAll(24),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Pal.bg3,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: Pal.bg2,
+      elevation: 24,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+    ),
+    dropdownMenuTheme: DropdownMenuThemeData(
+      menuStyle: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+      ),
+    ),
+    listTileTheme: const ListTileThemeData(
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
+    ),
+    iconButtonTheme: IconButtonThemeData(
+      style: IconButton.styleFrom(
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.control))),
+      ),
     ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: WidgetStateProperty.all(6),
