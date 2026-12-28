@@ -98,19 +98,56 @@ AudioClip? openAudioClip(
     // 音质属性必须在 open 前装完：与 open 并发时 ao/exclusive 切换会
     // 打断音频输出初始化（无声）。串行链：属性 → open → rate/volume/EQ，
     // play() 等这条链完成再播，不丢播放意图。
-    final ready = () async {
+    // 后台音频含视频文件：必须 vid=no 只解音频轨。不关视频轨时 mpv 会
+    // 试图建视频输出（这台播放器没挂 VideoController），视频文件在
+    // 左下角点播就播不了/无声（2026-12-28 桌面实测）。
+    var wantPlay = false;
+    var fellBack = false;
+    Future<void> openOnce({required bool shared}) async {
       final platform = player.platform;
       if (platform is NativePlayer) {
+        try { await platform.setProperty('vid', 'no'); } catch (_) {}
+        try { await platform.setProperty('audio-display', 'no'); } catch (_) {}
         for (final e in currentMpvAudioProperties().entries) {
-          try { await platform.setProperty(e.key, e.value); } catch (_) {}
+          final v = shared && e.key == 'audio-exclusive' ? 'no' : e.value;
+          try { await platform.setProperty(e.key, v); } catch (_) {}
+        }
+        if (shared) {
+          try { await platform.setProperty('audio-exclusive', 'no'); } catch (_) {}
         }
       }
       if (!active()) return;
       await player.open(Media(url), play: false);
-      // 显式 1.0：mpv 的 speed 是实例级的，上一个文件留下的 2× 会跟到下一个。
       await player.setRate(1.0);
       await player.setVolume((volume * 100).clamp(0, 100));
-    }();
+    }
+
+    Future<void> openWithFallback() async {
+      try {
+        await openOnce(shared: false);
+      } catch (_) {
+        // 独占残留（影幕视频播放器还占着 WASAPI）等失败：退共享重开一次，
+        // 不能把错误吞掉让引擎以为在播、实际无声。
+        if (!active() || fellBack) rethrow;
+        fellBack = true;
+        await openOnce(shared: true);
+      }
+    }
+
+    final ready = openWithFallback();
+    // mpv 异步报错（独占被占等）同样回退共享并按播放意图续播。
+    final errSub = player.stream.error.listen((_) async {
+      if (!active() || fellBack) return;
+      if (AudioQuality.load().mode != AudioOutputMode.exclusive) return;
+      fellBack = true;
+      try {
+        final at = player.state.position;
+        await openOnce(shared: true);
+        if (!active()) return;
+        if (at > Duration.zero) await player.seek(at);
+        if (wantPlay) await player.play();
+      } catch (_) {}
+    });
     // 速率记在闭包里：mpv 是实例级的，每个新文件都该从 1.0 起，
     // 但用户在这一首里选过的倍速要能被 play() 重新装上（暂停再播不能回到原速）。
     var rate = 1.0;
@@ -119,12 +156,14 @@ AudioClip? openAudioClip(
     return AudioClip(
       play: () async {
         if (!active()) return;
+        wantPlay = true;
         await ready;
-        if (!active()) return;
+        if (!active() || !wantPlay) return;
         await player.setRate(rate);
-        if (active()) await player.play();
+        if (active() && wantPlay) await player.play();
       },
       pause: () {
+        wantPlay = false;
         if (active()) unawaited(player.pause());
       },
       seek: (seconds) {
@@ -151,6 +190,8 @@ AudioClip? openAudioClip(
         if (disposed) return;
         final ownsPlayer = generation == _audioGeneration;
         disposed = true;
+        wantPlay = false;
+        unawaited(errSub.cancel());
         // 旧预览晚于新预览销毁时，不能把共享播放器里的新声音一起暂停。
         if (ownsPlayer) unawaited(player.pause());
       },

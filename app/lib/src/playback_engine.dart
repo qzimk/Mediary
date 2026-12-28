@@ -136,7 +136,17 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
   Future<void> playItem(MediaItem item,
       {bool autoplay = true, double startAt = 0}) async {
     _loadEq();
+    // 影幕正接管这条时不另开后台 clip（双声/独占抢占）：路由影幕播放。
+    if (stageActive && _stageItemId == item.id && onStageToggle != null) {
+      if (autoplay != playing) onStageToggle!();
+      return;
+    }
     if (current?.id == item.id && _clip != null) {
+      // 已播到末尾再点播：回开头，否则 play 在末尾无声无进展。
+      if (autoplay && dur > 0 && pos >= dur - 0.25) {
+        _clip!.seek(0);
+        pos = 0;
+      }
       if (startAt > 0) {
         _clip!.seek(startAt);
         pos = startAt;
@@ -238,6 +248,7 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
       return;
     }
     if (c.paused()) {
+      if (dur > 0 && pos >= dur - 0.25) { c.seek(0); pos = 0; }
       c.play();
       playing = true;
     } else {
