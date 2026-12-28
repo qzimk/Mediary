@@ -649,7 +649,11 @@ class _PageInState extends State<_PageIn> {
       return widget.child;
     return TweenAnimationBuilder<double>(
       key: ValueKey(widget.pageKey),
-      tween: Tween(begin: 0, end: 1),
+      // 不从 0 起：Opacity(0) 会把整页语义摘掉，但页内 Tooltip /
+      // MenuAnchor / Slider 的浮层语义节点是嫁接的，框架漏发移除更新，
+      // Windows 无障碍桥报 AXTree 错误（2026-12-29）。0.01 肉眼等于
+      // 没出现，语义树却始终完整。
+      tween: Tween(begin: 0.01, end: 1),
       duration: Motion.reveal,
       curve: Motion.decelerate,
       builder: (context, t, child) => Opacity(

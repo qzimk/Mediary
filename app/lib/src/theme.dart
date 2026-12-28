@@ -268,6 +268,13 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
       decoration: BoxDecoration(color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
       textStyle: TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
+      // Tooltip 的浮层走 OverlayPortal，语义节点是「嫁接」到锚点下的。
+      // 锚点在滚动区里、或被 Opacity(0) 盖住时，框架会漏发子节点的移除
+      // 更新，Windows 无障碍桥收到指向已消失节点的更新就报
+      // `Failed to update ui::AXTree, error: N will not be in the tree`
+      // （Flutter #182444 / #190357，2026-12-29 实测）。提示文字是悬停
+      // 辅助说明，不进语义树；按钮本身的语义不受影响。
+      excludeFromSemantics: true,
     ),
     // 弹出层（菜单 / 对话框 / 下拉）与其中可点行的悬停一律圆角。
     // Material 默认给的是方形悬停面：菜单项、对话框按钮、列表行悬停时

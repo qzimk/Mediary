@@ -1072,20 +1072,27 @@ class _ShellState extends State<Shell> {
                                     if (lib.scopeOffline)
                                       OfflineDriveBar(lib: lib),
                                     Expanded(
-                                      child: Opacity(
-                                        opacity: _galleryCovered ? 0 : 1,
-                                        child: widget.lib.page == 'batchEdit'
-                                            ? BatchEditPage(
-                                                lib: widget.lib,
-                                                thumbs: widget.thumbs)
-                                            : GalleryView(
-                                                lib: widget.lib,
-                                                thumbs: widget.thumbs,
-                                                items: items,
-                                                onOpen: _openPreview,
-                                                selectionController:
-                                                    _tableSelection,
-                                              ),
+                                      // Opacity(0) 仍参与命中测试：影幕盖住
+                                      // 时指针穿过透明处还能悬停触发图库的
+                                      // Tooltip，浮层语义嫁接失效报 AXTree
+                                      // 错误（2026-12-29）。盖住就一并断指针。
+                                      child: IgnorePointer(
+                                        ignoring: _galleryCovered,
+                                        child: Opacity(
+                                          opacity: _galleryCovered ? 0 : 1,
+                                          child: widget.lib.page == 'batchEdit'
+                                              ? BatchEditPage(
+                                                  lib: widget.lib,
+                                                  thumbs: widget.thumbs)
+                                              : GalleryView(
+                                                  lib: widget.lib,
+                                                  thumbs: widget.thumbs,
+                                                  items: items,
+                                                  onOpen: _openPreview,
+                                                  selectionController:
+                                                      _tableSelection,
+                                                ),
+                                        ),
                                       ),
                                     ),
 
