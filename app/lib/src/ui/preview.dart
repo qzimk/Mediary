@@ -30,6 +30,7 @@ import '../plat/pdf.dart';
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
+import '../video_guard.dart';
 import '../imps/exif.dart';
 import '../imps/local_service.dart';
 import '../imps/pptx_deck.dart';
@@ -1861,6 +1862,8 @@ class _DegradeStage extends StatelessWidget {
     required this.note,
     this.actionLabel,
     this.onAction,
+    this.secondaryLabel,
+    this.onSecondary,
   });
 
   final IconData icon;
@@ -1868,6 +1871,33 @@ class _DegradeStage extends StatelessWidget {
   final String note;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
+
+  Widget _degradeButton(String label, VoidCallback onTap) {
+    return HoverBuilder(builder: (context, hover) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: hover ? Pal.veilFirm : Pal.veilStrong,
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: Pal.veilPress),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.open_in_new, size: 13, color: Pal.text),
+              const SizedBox(width: 6),
+              Text(label, style: TextStyle(fontSize: 12, color: Pal.text)),
+            ],
+          ),
+        ),
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1893,31 +1923,23 @@ class _DegradeStage extends StatelessWidget {
                     color: Pal.text2),
               ),
             ),
-            if (actionLabel != null && onAction != null) ...[
+            if ((actionLabel != null && onAction != null) ||
+                (secondaryLabel != null && onSecondary != null)) ...[
               const SizedBox(height: 18),
-              HoverBuilder(builder: (context, hover) {
-                return GestureDetector(
-                  onTap: onAction,
-                  child: Container(
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    decoration: BoxDecoration(
-                      color: hover ? Pal.veilFirm : Pal.veilStrong,
-                      borderRadius: BorderRadius.circular(Radii.control),
-                      border: Border.all(color: Pal.veilPress),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.open_in_new, size: 13, color: Pal.text),
-                        const SizedBox(width: 6),
-                        Text(actionLabel!,
-                            style: TextStyle(fontSize: 12, color: Pal.text)),
-                      ],
-                    ),
-                  ),
-                );
-              }),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (actionLabel != null && onAction != null)
+                    _degradeButton(actionLabel!, onAction!),
+                  if (actionLabel != null &&
+                      onAction != null &&
+                      secondaryLabel != null &&
+                      onSecondary != null)
+                    const SizedBox(width: 10),
+                  if (secondaryLabel != null && onSecondary != null)
+                    _degradeButton(secondaryLabel!, onSecondary!),
+                ],
+              ),
             ],
           ],
         ),
@@ -2032,7 +2054,11 @@ class _SvgStageState extends State<_SvgStage> {
 /// 关掉灯箱时只 `stop()` 掉当前文件，不 dispose。
 Player? _sharedPlayer;
 VideoController? _sharedController;
-bool _sharedPlayerTuned = false;
+
+/// 共享内核当前装的是软解档还是硬解档（null = 还没装过）。
+/// 防护决策逐文件不同（见 video_guard.dart），只在档位变化时重设属性，
+/// 同档连续打开不重复付 IPC。
+bool? _sharedSoftwareDecode;
 
 /// 这个内核当前打开的是哪个文件。
 ///
@@ -2091,13 +2117,26 @@ class _VideoWarmupState extends State<VideoWarmup> {
 
   Future<void> _run() async {
     try {
+      // 预热是后台行为：隔离名单里的文件绝不碰（上次打开它时进程异常
+      // 退出过），mov 也不拿来赌——选择侧已过滤，这里再守一道。
+      final ext = widget.path.contains('.')
+          ? widget.path.split('.').last.toLowerCase()
+          : '';
+      if (ext == 'mov' || ext == 'qt' || videoQuarantined(widget.path)) {
+        _finish();
+        return;
+      }
       final player = _videoPlayer();
       _player = player;
       _sub = player.stream.videoParams.listen((v) {
-        if ((v.dw ?? 0) > 0 && (v.dh ?? 0) > 0) _finish();
+        if ((v.dw ?? 0) > 0 && (v.dh ?? 0) > 0) {
+          clearVideoOpening(widget.path);
+          _finish();
+        }
       });
       _activeVideoPath = widget.path;
       await player.setVolume(0);
+      markVideoOpening(widget.path);
       await player.open(Media(widget.path), play: false);
       _guard ??= Timer(const Duration(milliseconds: 2500), _finish);
     } catch (_) {
@@ -2109,6 +2148,8 @@ class _VideoWarmupState extends State<VideoWarmup> {
     if (_finishing) return;
     _finishing = true;
     _guard?.cancel();
+    // 活着走到 finish（出帧/超时/报错）就不是崩溃，哨兵清掉。
+    clearVideoOpening(widget.path);
     // 尺寸报出来和这一帧真的上屏之间差一帧：等它画出去再撤。
     Future<void>.delayed(const Duration(milliseconds: 600), () {
       if (!mounted) return;
@@ -2185,6 +2226,13 @@ class _VideoStageState extends State<_VideoStage> {
   Timer? _frameGuard;
   String? _error;
   bool _opening = true;
+
+  /// 上次打开这条时应用异常退出（崩溃哨兵回收进隔离名单）：不自动重演，
+  /// 落降级卡，用户可系统播放器打开或显式软解重试。
+  bool _quarantined = false;
+
+  /// 用户点了「软解重试」：这次强制软解，不看探针结果。
+  bool _forceSoftware = false;
 
   /// 播放意图：打开影幕时继承引擎状态，之后只被用户点击改变。
   /// 打开/退出影幕本身不改变它，关影幕转后台按它继承。
@@ -2272,6 +2320,17 @@ class _VideoStageState extends State<_VideoStage> {
       }
       return;
     }
+    // 隔离名单：上次打开它时进程没活到首帧。这次不自动再试原生解码，
+    // 落降级卡（系统播放器 / 软解重试），闪退不许循环。
+    if (!_forceSoftware && videoQuarantined(path)) {
+      if (mounted) {
+        setState(() {
+          _opening = false;
+          _quarantined = true;
+        });
+      }
+      return;
+    }
     try {
       final player = traceCalc('video-open', _videoPlayer);
       _errSub = player.stream.error.listen((e) {
@@ -2282,34 +2341,59 @@ class _VideoStageState extends State<_VideoStage> {
           () async {
             await _mpvProp('audio-exclusive', 'no');
             final at = player.state.position;
+            markVideoOpening(path);
             await player.open(Media(path), play: _playIntent);
             if (at > Duration.zero) await player.seek(at);
             await player.setVolume(_muted ? 0 : _volume);
           }();
           return;
         }
+        // 报错说明进程还活着、解码器给了结论，不是崩溃：清哨兵。
+        clearVideoOpening(path);
         if (mounted) setState(() => _error = e);
       });
       final controller = _videoController(player);
       final platform = player.platform;
-      // 缩放质量这些属性是「这台播放器一次设定、之后一直有效」的，重复设
-      // 只是多几次 IPC（每次 5–10ms），没必要每次开视频都走一遍。
-      if (!_sharedPlayerTuned && platform is NativePlayer) {
-        _sharedPlayerTuned = true;
-        // media_kit 已负责硬解与回退；这里只提高 mpv 的色彩缩放和最终缩放质量。
-        // 精确跳转对本地文件很有用：不再只落在附近关键帧上。
-        const properties = <String, String>{
-          'scale': 'ewa_lanczos',
-          'cscale': 'ewa_lanczos',
-          'dscale': 'mitchell',
-          'correct-downscaling': 'yes',
-          'sigmoid-upscaling': 'yes',
-          'deband': 'yes',
-          'hr-seek': 'yes',
-        };
+      // 防护决策（video_guard.dart）：mov 冷门编码/探不出编码走软解档
+      // （hwdec=no + 关 GPU 缩放着色器），其余硬解档。档位没变不重设，
+      // 重复设只是多几次 IPC（每次 5–10ms）。
+      final guard = _forceSoftware
+          ? const VideoGuardDecision(softwareDecode: true)
+          : await guardVideoOpen(path, widget.item.ext);
+      if (!mounted) return;
+      if (_sharedSoftwareDecode != guard.softwareDecode &&
+          platform is NativePlayer) {
+        _sharedSoftwareDecode = guard.softwareDecode;
+        final properties = guard.softwareDecode
+            ? const <String, String>{
+                'hwdec': 'no',
+                'scale': 'bilinear',
+                'cscale': 'bilinear',
+                'dscale': 'bilinear',
+                'correct-downscaling': 'no',
+                'sigmoid-upscaling': 'no',
+                'deband': 'no',
+                'hr-seek': 'yes',
+              }
+            : const <String, String>{
+                'hwdec': 'auto',
+                // 提高 mpv 的色彩缩放和最终缩放质量；精确跳转对本地
+                // 文件很有用：不再只落在附近关键帧上。
+                'scale': 'ewa_lanczos',
+                'cscale': 'ewa_lanczos',
+                'dscale': 'mitchell',
+                'correct-downscaling': 'yes',
+                'sigmoid-upscaling': 'yes',
+                'deband': 'yes',
+                'hr-seek': 'yes',
+              };
         for (final entry in properties.entries) {
-          await platform.setProperty(entry.key, entry.value);
+          try {
+            await platform.setProperty(entry.key, entry.value);
+          } catch (_) {}
         }
+        traceLog('VGUARD ext=${widget.item.ext} '
+            'fourcc=${guard.fourcc ?? '-'} soft=${guard.softwareDecode ? 1 : 0}');
       }
       if (!mounted) return;
       _player = player;
@@ -2327,7 +2411,11 @@ class _VideoStageState extends State<_VideoStage> {
         if (!mounted) return;
         final dw = v.dw, dh = v.dh;
         // 尺寸或旋转信息变化也要重建，不能只认第一次出帧。
-        if ((dw ?? 0) > 0 && (dh ?? 0) > 0) setState(() => _hasFrame = true);
+        if ((dw ?? 0) > 0 && (dh ?? 0) > 0) {
+          // 首帧到了 = 解析活过原生层，崩溃哨兵清除。
+          clearVideoOpening(path);
+          setState(() => _hasFrame = true);
+        }
       });
       // 打开影幕不改变播放状态：继承引擎的进度与播放/暂停意图
       // （后台在播继续播，暂停保持暂停，翻页同理）。
@@ -2352,6 +2440,9 @@ class _VideoStageState extends State<_VideoStage> {
           try { await platform.setProperty(e.key, e.value); } catch (_) {}
         }
       }
+      // 崩溃哨兵同步落盘后再进原生 open：原生层崩了 Dart catch 不住，
+      // 靠它在下次启动把这条隔离，不循环闪退。首帧到达后清除。
+      markVideoOpening(path);
       await player.open(Media(path), play: _playIntent);
       if (resume != null && resume.at > 0) {
         await player.seek(Duration(milliseconds: (resume.at * 1000).round()));
@@ -2360,6 +2451,7 @@ class _VideoStageState extends State<_VideoStage> {
       // 打开就带着尺寸的情况（mpv 已经解出首帧）直接就位。
       final vp = player.state.videoParams;
       final hasNow = (vp.dw ?? 0) > 0 && (vp.dh ?? 0) > 0;
+      if (hasNow) clearVideoOpening(path);
       setState(() {
         _opening = false;
         _hasFrame = _hasFrame || hasNow;
@@ -2379,6 +2471,8 @@ class _VideoStageState extends State<_VideoStage> {
       // 字幕：同目录字幕文件自动挂载（mpv sub-auto），内嵌轨自动选。
       unawaited(_mpvProp('sub-auto', 'fuzzy'));
     } catch (e) {
+      // Dart 侧能 catch 到的失败不是原生崩溃，清哨兵不隔离。
+      clearVideoOpening(path);
       if (mounted) {
         setState(() {
           _opening = false;
@@ -2390,6 +2484,9 @@ class _VideoStageState extends State<_VideoStage> {
 
   @override
   void dispose() {
+    // 正常关闭影幕（哪怕还没出首帧）不是崩溃，清自己的哨兵。
+    final p = widget.item.absPath;
+    if (p != null) clearVideoOpening(p);
     _errSub?.cancel();
     _completedSub?.cancel();
     _durSub?.cancel();
@@ -2450,6 +2547,30 @@ class _VideoStageState extends State<_VideoStage> {
       _stageLogged = true;
       traceLog('PREVSTAGE video opening=${_opening ? 1 : 0} '
           'hasFrame=${_hasFrame ? 1 : 0} err=${_error == null ? 0 : 1}');
+    }
+    if (_quarantined) {
+      return _DegradeStage(
+        icon: Icons.movie,
+        title: '这段视频上次打开时应用异常退出',
+        note: '为避免反复闪退，这次没有自动用内置解码器打开它。'
+            '可以用系统播放器打开，或显式软解重试（软解避开硬解驱动链）。',
+        actionLabel: '用系统播放器打开',
+        onAction: widget.item.absPath != null
+            ? () => openItemExternally(widget.item.absPath)
+            : null,
+        secondaryLabel: '软解重试',
+        onSecondary: () {
+          final p = widget.item.absPath;
+          if (p != null) unquarantineVideo(p);
+          setState(() {
+            _quarantined = false;
+            _forceSoftware = true;
+            _opening = true;
+            _error = null;
+          });
+          _init();
+        },
+      );
     }
     if (_error != null) {
       return _DegradeStage(
@@ -5459,7 +5580,7 @@ class _DeckStageState extends State<_DeckStage> {
       });
     } catch (e) {
       if (!mounted || item.id != widget.item.id) return;
-      setState(() => _fail = '$e');
+      setState(() => _fail = e is StateError ? e.message : '$e');
     }
   }
 
@@ -5935,11 +6056,17 @@ Future<Uint8List> _itemBytes(MediaItem item) async {
   if (item.demoBytes != null) return item.demoBytes!;
   if (item.file != null) return item.file!.readBytes();
   if (item.absPath != null) {
+    // 本地直读优先：影幕打开不依赖索引服务（pptx 放映曾因服务没起报
+    // Bad state）。服务只作兜底；两条都拿不到才分清丢失与不可用。
+    final local = await localFileAt(item.absPath!);
+    if (local != null) return local.readBytes();
     final bytes = await LocalService.readBytes(item.absPath!);
-    if (bytes == null) throw StateError('本地索引服务不可用');
-    return bytes;
+    if (bytes != null) return bytes;
+    throw StateError(await localFileExists(item.absPath!)
+        ? '文件读不到（权限或被占用）'
+        : '文件已丢失或不可达');
   }
-  throw StateError('no data');
+  throw StateError('没有可读的本地路径');
 }
 
 Future<String> _itemText(MediaItem item) async {
@@ -5950,9 +6077,15 @@ Future<String> _itemText(MediaItem item) async {
     return utf8.decode(bytes, allowMalformed: true);
   }
   if (item.absPath != null) {
+    final local = await localFileAt(item.absPath!);
+    if (local != null) {
+      return utf8.decode(await local.readBytes(), allowMalformed: true);
+    }
     final text = await LocalService.readText(item.absPath!);
-    if (text == null) throw StateError('本地索引服务不可用');
-    return text;
+    if (text != null) return text;
+    throw StateError(await localFileExists(item.absPath!)
+        ? '文件读不到（权限或被占用）'
+        : '文件已丢失或不可达');
   }
-  throw StateError('no data');
+  throw StateError('没有可读的本地路径');
 }

@@ -214,7 +214,13 @@ class _ShellState extends State<Shell> {
       if (session == null || session.item.kind == MediaKind.video) return;
       for (final item in widget.lib.items) {
         final path = item.absPath;
-        if (item.kind == MediaKind.video && path != null && path.isNotEmpty) {
+        // 预热是后台行为，不拿 mov 赌原生解码（2026-12-28 解析 mov
+        // 闪退），隔离名单里的更不碰；只挑 mp4/m4v 付纹理成本。
+        if (item.kind == MediaKind.video &&
+            path != null &&
+            path.isNotEmpty &&
+            (item.ext == 'mp4' || item.ext == 'm4v') &&
+            !videoQuarantined(path)) {
           setState(() => _warmVideoPath = path);
           return;
         }

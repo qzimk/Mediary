@@ -186,9 +186,13 @@ class _ModelStageState extends State<ModelStage> {
     if (item.demoBytes != null) return item.demoBytes!;
     if (item.file != null) return item.file!.readBytes();
     if (item.absPath != null) {
+      final local = await localFileAt(item.absPath!);
+      if (local != null) return local.readBytes();
       final bytes = await LocalService.readBytes(item.absPath!);
-      if (bytes == null) throw StateError('本地索引服务不可用');
-      return bytes;
+      if (bytes != null) return bytes;
+      throw StateError(await localFileExists(item.absPath!)
+          ? '文件读不到（权限或被占用）'
+          : '文件已丢失或不可达');
     }
     throw StateError('没有可读的本地路径');
   }

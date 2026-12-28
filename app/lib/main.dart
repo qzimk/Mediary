@@ -23,6 +23,7 @@ import 'src/play_queue.dart';
 import 'src/playback_engine.dart';
 import 'src/theme.dart';
 import 'src/thumbs.dart';
+import 'src/video_guard.dart';
 import 'src/plat/dom.dart';
 import 'src/plat/crash.dart';
 import 'src/plat/files.dart';

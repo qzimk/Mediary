@@ -16,6 +16,10 @@ String? startupFileFromArgs(List<String> args) => null;
 Future<PickedFile?> localFileAt(String path) async => null;
 
 Future<bool> localFileExists(String path) async => false;
+
+/// 浏览器读不到任意磁盘路径，探针按「探不出」处理。
+Future<Uint8List?> readFileRange(String path, int offset, int length) async =>
+    null;
 String? directMediaSource(String absPath) => null;
 
 String? objectUrlFor(Uint8List bytes, String mime) {

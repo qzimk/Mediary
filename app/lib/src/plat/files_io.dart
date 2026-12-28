@@ -86,6 +86,24 @@ Future<bool> localFileExists(String path) async {
   try { return await File(path).exists(); } catch (_) { return false; }
 }
 
+/// 按偏移读一段文件字节（探容器头/尾用，不整份读进内存）。
+/// 失败/越界返回 null 或截短的一段，调用方按「探不出」处理。
+Future<Uint8List?> readFileRange(String path, int offset, int length) async {
+  RandomAccessFile? raf;
+  try {
+    raf = await File(path).open();
+    final size = await raf.length();
+    if (offset < 0 || offset >= size || length <= 0) return null;
+    await raf.setPosition(offset);
+    final want = length > size - offset ? size - offset : length;
+    return await raf.read(want);
+  } catch (_) {
+    return null;
+  } finally {
+    await raf?.close();
+  }
+}
+
 /// 桌面播放直读原文件路径交给 libmpv，不绕索引服务 HTTP：
 /// 服务没起/没缓存时，顺路径照样播得到原文件。
 String? directMediaSource(String absPath) => absPath;
