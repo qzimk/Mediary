@@ -89,6 +89,7 @@ const Map<String, MediaKind> extKindMap = {
   'lua': MediaKind.code, 'sh': MediaKind.code, 'ps1': MediaKind.code,
   'bat': MediaKind.code, 'r': MediaKind.code, 'proto': MediaKind.code,
   'html': MediaKind.html, 'htm': MediaKind.html,
+  'url': MediaKind.html, 'webloc': MediaKind.html,
   'docx': MediaKind.office, 'doc': MediaKind.office, 'rtf': MediaKind.office,
   'xlsx': MediaKind.office, 'xls': MediaKind.office,
   'pptx': MediaKind.office, 'ppt': MediaKind.office, 'epub': MediaKind.office,

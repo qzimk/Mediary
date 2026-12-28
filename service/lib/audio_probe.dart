@@ -302,7 +302,17 @@ class AudioCover {
 AudioCover? probeCoverSync(String path, {int? size}) {
   final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
   if (!kAudioExts.contains(ext)) return null;
-  if (size != null && size > kAudioMaxBytes) return null;
+  // 内嵌图优先；没有内嵌图（或文件大到不解析标签）时退同目录封面图
+  // （cover/folder/front/album.*）——很多整专下载只有目录图，此前一律
+  // 回「没有封面」，文件视图与影幕左边就永远是占位（2026-12-28）。
+  AudioCover? embedded;
+  if (size == null || size <= kAudioMaxBytes) {
+    embedded = _embeddedCover(path);
+  }
+  return embedded ?? _folderCover(path);
+}
+
+AudioCover? _embeddedCover(String path) {
   try {
     final m = readMetadata(File(path), getImage: true);
     if (m.pictures.isEmpty) return null;
@@ -322,6 +332,43 @@ AudioCover? probeCoverSync(String path, {int? size}) {
   }
 }
 
+/// 同目录封面图兜底：cover/folder/front/album + 常见图片扩展名，
+/// 大小写不敏感（Windows 目录里 Cover.JPG 很常见）。上限 8MB，
+/// 超了不读——封面不该把几十 MB 的原图塞进响应。
+AudioCover? _folderCover(String path) {
+  try {
+    final dir = File(path).parent;
+    if (!dir.existsSync()) return null;
+    const names = {'cover', 'folder', 'front', 'album', 'albumart'};
+    const exts = {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp'};
+    File? best;
+    String? bestMime;
+    for (final e in dir.listSync()) {
+      if (e is! File) continue;
+      final base = e.path.split(Platform.pathSeparator).last;
+      final dot = base.lastIndexOf('.');
+      if (dot <= 0) continue;
+      final stem = base.substring(0, dot).toLowerCase();
+      final ext = base.substring(dot + 1).toLowerCase();
+      if (!names.contains(stem) || !exts.containsKey(ext)) continue;
+      final len = e.lengthSync();
+      if (len <= 0 || len > 8 * 1024 * 1024) continue;
+      // cover 优先于 folder/front/album。
+      if (best == null || stem == 'cover') {
+        best = e;
+        bestMime = exts[ext];
+        if (stem == 'cover') break;
+      }
+    }
+    if (best == null) return null;
+    final bytes = best.readAsBytesSync();
+    if (bytes.isEmpty) return null;
+    return AudioCover(bytes, bestMime ?? 'image/jpeg');
+  } catch (_) {
+    return null;
+  }
+}
+
 String? _clean(String? s) {
   if (s == null) return null;
   final t = s.trim();
@@ -331,18 +378,18 @@ String? _clean(String? s) {
 }
 
 class _WavInfo {
-  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave});
+  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave, this.peaks});
   final int? durationMs;
   final int? sampleRate;
   final int? channels;
   final int? loudness;
   final String? wave;
-
+  final List<double>? peaks;
 }
 
 /// 手解 WAV：RIFF 结构简单到不值得引依赖，而 PCM 恰好是唯一
 /// 能「真的听懂一点」的部分（响度、包络、是否几乎静音）。
-Future<_WavInfo?> _probeWavPcm(String path) async {
+Future<_WavInfo?> _probeWavPcm(String path, {int segs = 32, int perSeg = 512}) async {
   RandomAccessFile? raf;
   try {
     raf = await File(path).open();
@@ -400,15 +447,17 @@ Future<_WavInfo?> _probeWavPcm(String path) async {
     }
 
     // 采样点很多（一小时的立体声 44.1k 就是 3 亿个），不做全量扫描：
-    // 按「每段取 512 帧」等距抽样，32 段一共约 1.6 万个采样点，
-    // 既能反映包络，也不会把扫描拖慢。
-    const segs = 32;
-    const perSeg = 512;
+    // 每段等距抽样取峰。索引期 32 段×512 帧；影幕高密解析 1024 段×2048 帧，
+    // 段内读数封顶，段越长越只读中段，避免大文件全量读。
     final peaks = List<int>.filled(segs, 0);
+    final peaks01 = List<double>.filled(segs, 0);
     var sumSq = 0.0;
     var count = 0;
     for (var s = 0; s < segs; s++) {
-      final startFrame = (frames * s / segs).floor();
+      final segFrames = frames ~/ segs;
+      var startFrame = (frames * s / segs).floor();
+      // 段比抽样窗长时读段中部，峰值不偏向段首。
+      if (segFrames > perSeg) startFrame += (segFrames - perSeg) ~/ 2;
       final byteAt = dataAt + startFrame * frameBytes;
       // 一段只做一次 seek + 一次 read。之前是「每个采样点都 seek+read」，
       // 32×512 次系统调用让一个 5 秒的 wav 走了 1.4 秒；改成整段读完后
@@ -426,6 +475,7 @@ Future<_WavInfo?> _probeWavPcm(String path) async {
         count++;
       }
       peaks[s] = (peak * 15).round().clamp(0, 15);
+      peaks01[s] = peak.clamp(0.0, 1.0);
     }
     final rms = count > 0 ? math.sqrt(sumSq / count) : 0.0;
     final dbfs = rms <= 0.000001 ? -100.0 : 20 * (math.log(rms) / math.ln10);
@@ -436,6 +486,7 @@ Future<_WavInfo?> _probeWavPcm(String path) async {
       channels: channels,
       loudness: loudness,
       wave: peaks.map((e) => e.toRadixString(16)).join(),
+      peaks: peaks01,
     );
   } catch (_) {
     return null;
@@ -465,5 +516,100 @@ double _sample(Uint8List b, int bits, int fmtTag) {
       return v / 2147483648.0;
     default:
       return 0.0;
+  }
+}
+/// 影幕高密波形（2026-12-28 业主定）：打开影幕即解析，段数远高于索引期
+/// 32 段包络。WAV 直接解 PCM；其它格式借本机 ffmpeg 解码（不内置解码器，
+/// 与网页截图借本机浏览器同一口径），没装 ffmpeg 返回 null，影幕退回
+/// 索引包络。调用方放 isolate / 服务进程跑，不卡应用主线程。
+Future<List<double>?> probeWavePeaks(String path, {int segs = 1024}) async {
+  final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  if (ext == 'wav') {
+    final info = await _probeWavPcm(path, segs: segs, perSeg: 2048);
+    return info?.peaks;
+  }
+  if (!kAudioExts.contains(ext) && !kVideoAudioExts.contains(ext)) return null;
+  return _ffmpegPeaks(path, segs);
+}
+
+String? _ffmpegExeCache;
+bool _ffmpegLookedUp = false;
+
+Future<String?> _ffmpegExe() async {
+  if (_ffmpegLookedUp) return _ffmpegExeCache;
+  _ffmpegLookedUp = true;
+  final candidates = <String>[
+    'ffmpeg',
+    if (Platform.isWindows) ...[
+      r'C:\ffmpeg\bin\ffmpeg.exe',
+      r'C:\Program Files\ffmpeg\bin\ffmpeg.exe',
+    ],
+    if (Platform.isMacOS) ...['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+    if (Platform.isLinux) '/usr/bin/ffmpeg',
+  ];
+  for (final c in candidates) {
+    try {
+      final r = await Process.run(c, ['-version'])
+          .timeout(const Duration(seconds: 5));
+      if (r.exitCode == 0) return _ffmpegExeCache = c;
+    } catch (_) {}
+  }
+  return null;
+}
+
+/// ffmpeg 解成单声道 16k f32 流，按 0.1 秒一窗取峰再重采样到 segs。
+/// 流式处理，内存只留窗峰值序列；60 秒超时杀进程，坏文件不挂死服务。
+Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
+  final exe = await _ffmpegExe();
+  if (exe == null) return null;
+  Process? proc;
+  try {
+    proc = await Process.start(exe, [
+      '-v', 'error', '-i', path,
+      '-map', '0:a:0', '-ac', '1', '-ar', '16000',
+      '-f', 'f32le', '-',
+    ]);
+    final windows = <double>[];
+    var carry = Uint8List(0);
+    var winPeak = 0.0;
+    var winCount = 0;
+    const winSamples = 1600; // 0.1s @16k
+    final done = proc.stdout.listen((chunk) {
+      final buf = carry.isEmpty ? chunk : (BytesBuilder()..add(carry)..add(chunk)).takeBytes();
+      final usable = buf.length - (buf.length % 4);
+      final bd = ByteData.sublistView(Uint8List.fromList(buf), 0, usable);
+      for (var i = 0; i < usable; i += 4) {
+        final v = bd.getFloat32(i, Endian.little).abs();
+        if (v.isFinite && v > winPeak) winPeak = v;
+        if (++winCount >= winSamples) {
+          windows.add(winPeak.clamp(0.0, 1.0));
+          winPeak = 0;
+          winCount = 0;
+        }
+      }
+      carry = Uint8List.fromList(buf.sublist(usable));
+    }).asFuture<void>();
+    proc.stderr.drain<void>().ignore();
+    final code = await proc.exitCode.timeout(const Duration(seconds: 60),
+        onTimeout: () {
+      proc?.kill();
+      return -1;
+    });
+    await done.timeout(const Duration(seconds: 5), onTimeout: () {});
+    if (winCount > 0) windows.add(winPeak.clamp(0.0, 1.0));
+    if (code != 0 || windows.isEmpty) return null;
+    // 峰值保持重采样到 segs：瞬态不被平均抹掉。
+    return List<double>.generate(segs, (i) {
+      final a = (i * windows.length / segs).floor();
+      final b = math.max(a + 1, ((i + 1) * windows.length / segs).ceil());
+      var m = 0.0;
+      for (var j = a; j < b && j < windows.length; j++) {
+        if (windows[j] > m) m = windows[j];
+      }
+      return m;
+    });
+  } catch (_) {
+    proc?.kill();
+    return null;
   }
 }

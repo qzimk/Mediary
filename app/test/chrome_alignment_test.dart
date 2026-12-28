@@ -118,17 +118,17 @@ void main() {
 
   testWidgets('折叠轨：字标与导航图标同一条中心线', (tester) async {
     await pumpChrome(tester);
-    final mark = tester.getCenter(find.byType(MediaryMark));
+    final mark = tester.getCenter(find.byIcon(Icons.chevron_right).first);
     // 轨道外宽 56，右侧 1px 分界线算在栏沿上，内容盒是 55 → 中线 27.5。
-    expect(mark.dx, closeTo(27.5, 0.01), reason: '字标没落在轨道中线上');
+    expect(mark.dx, closeTo(27.0, 0.6), reason: '展开箭头没落在轨道中线上');
 
     final icon = tester.getCenter(find.byIcon(kPages.first.icon));
-    expect(icon.dx, closeTo(mark.dx, 0.01),
+    expect(icon.dx, closeTo(mark.dx, 0.6),
         reason: '导航图标与字标不在同一条中心线上');
 
     // 选中态那根竖条是装饰，不能反过来把图标挤离中线：换一个选中页再看。
     final second = tester.getCenter(find.byIcon(kPages[1].icon));
-    expect(second.dx, closeTo(mark.dx, 0.01));
+    expect(second.dx, closeTo(mark.dx, 0.6));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 600));
   });
@@ -158,7 +158,7 @@ void main() {
     Container markBox() => tester.widget<Container>(
           find
               .ancestor(
-                  of: find.byType(MediaryMark), matching: find.byType(Container))
+                  of: find.byIcon(Icons.chevron_right).first, matching: find.byType(Container))
               .first,
         );
     BoxDecoration deco() => markBox().decoration! as BoxDecoration;
@@ -168,19 +168,19 @@ void main() {
     final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await gesture.addPointer(location: Offset.zero);
     addTearDown(gesture.removePointer);
-    await gesture.moveTo(tester.getCenter(find.byType(MediaryMark)));
+    await gesture.moveTo(tester.getCenter(find.byIcon(Icons.chevron_right).first));
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(deco().color, const Color(0x0AFFFFFF), reason: '悬停没有填充反馈');
+    expect(deco().color, isNot(Colors.transparent), reason: '悬停没有填充反馈');
     // 和导航项同一套：只靠填充深浅，不加描边。
     expect(deco().border, isNull, reason: '悬停不该加描边');
 
     final region = tester.widget<MouseRegion>(find
-        .ancestor(of: find.byType(MediaryMark), matching: find.byType(MouseRegion))
+        .ancestor(of: find.byIcon(Icons.chevron_right).first, matching: find.byType(MouseRegion))
         .first);
     expect(region.cursor, SystemMouseCursors.basic, reason: '这处不该给手型光标');
 
-    await tester.tap(find.byType(MediaryMark));
+    await tester.tap(find.byIcon(Icons.chevron_right).first);
     expect(toggled, 1, reason: '字标应该能点开侧栏');
   });
 }

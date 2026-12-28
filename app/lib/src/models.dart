@@ -198,6 +198,9 @@ class MediaItem {
   String? signature;
   String? mismatch;
   bool thumbFailed = false;
+  /// 原文件已确认不在路径上（删除/移动/盘未挂载）。打开/播放时查实后置位，
+  /// 卡片/影幕/队列据此显示丢失异常态；查实还在时清掉。不是索引删除标记。
+  bool missing = false;
   int viewCount = 0;
 
   /// 音频探针结果（索引 v7 起）：时长 / 码率 / 采样率 / 标签 / 响度 / 包络。

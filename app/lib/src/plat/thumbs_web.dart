@@ -371,7 +371,8 @@ Future<List<double>?> audioSamples(Uint8List bytes, {int maxSamples = 200000}) a
   }
 }
 
-Future<PageRender?> renderPdfPage(Uint8List bytes) async {
+Future<PageRender?> renderPdfPage(Uint8List? bytes, {String? path}) async {
+  if (bytes == null || bytes.isEmpty) return null;
   try {
     // pdf.js transfers the incoming buffer to its worker, which detaches it.
     // Hand over a copy so the caller's bytes stay readable for preview.

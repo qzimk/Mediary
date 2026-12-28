@@ -15,6 +15,9 @@ String? startupFileFromArgs(List<String> args) => null;
 /// 浏览器读不到任意磁盘路径，与 [startupFileFromArgs] 同一口径。
 Future<PickedFile?> localFileAt(String path) async => null;
 
+Future<bool> localFileExists(String path) async => false;
+String? directMediaSource(String absPath) => null;
+
 String? objectUrlFor(Uint8List bytes, String mime) {
   final blob = web.Blob(<JSAny>[bytes.toJS].toJS, web.BlobPropertyBag(type: mime));
   return web.URL.createObjectURL(blob);

@@ -1,0 +1,77 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mediary/src/models.dart';
+import 'package:mediary/src/thumbs.dart';
+import 'package:mediary/src/ui/content_thumb.dart';
+
+MediaItem _item(String name, MediaKind kind, {String? peek}) {
+  final it = MediaItem(
+    sourceId: 's',
+    rel: name,
+    name: name,
+    dir: 'd',
+    kind: kind,
+    size: 2048,
+    modified: DateTime(2026),
+    createdAt: DateTime(2026),
+  );
+  it.textPeek = peek;
+  it.lineCount = 128;
+  return it;
+}
+
+void main() {
+  testWidgets('文本卡：内部框显示文本且四边对齐不偏下', (tester) async {
+    final item = _item('记录.txt', MediaKind.text,
+        peek: List.generate(30, (i) => '第 $i 行内容').join('\n'));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 200,
+          height: 240,
+          child: DescriptionCard(item: item, thumbs: ThumbEngine()),
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    // 框里是文本本身，不是字形/图标。
+    expect(find.text('第 0 行内容'), findsOneWidget);
+    expect(find.text('记录.txt'), findsOneWidget);
+
+    final frame = tester.getRect(
+        find.byKey(const ValueKey('text-preview-frame')));
+    // 左/右/下边距同为 12；框顶紧跟头部（旧版写死 58 起、文字 84 才开始）。
+    expect(frame.left, 12);
+    expect(200 - frame.right, 12);
+    expect(240 - frame.bottom, 12);
+    expect(frame.top, lessThan(70));
+    // 第一行文字在框内靠上，不被额外垫高。
+    final firstLine = tester.getRect(find.text('第 0 行内容'));
+    expect(firstLine.top - frame.top, lessThan(12));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('非文本其它文件不进文本框', (tester) async {
+    final item = _item('工程.prproj', MediaKind.project);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 200,
+          height: 240,
+          child: DescriptionCard(item: item, thumbs: ThumbEngine()),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('text-preview-frame')), findsNothing);
+  });
+
+  test('isFramedText 覆盖 txt/md/log/ass，不含网页', () {
+    for (final name in ['a.txt', 'a.md', 'a.log', 'a.ass', 'a.srt']) {
+      expect(isFramedText(_item(name, MediaKind.text)), isTrue, reason: name);
+    }
+    expect(isFramedText(_item('a.html', MediaKind.html)), isFalse);
+    expect(isFramedText(_item('a.psd', MediaKind.design)), isFalse);
+  });
+}

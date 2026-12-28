@@ -51,7 +51,7 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
 
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(
-          Insets.xl, Insets.sm, Insets.xl + ScrollGutter.visual, Insets.x6l),
+          Insets.xl, Insets.sm, Insets.xl, Insets.x6l),
       // 日期标题由工具条承担（「2026 年 12 月 8 日 · 周二 · 55 个文件」），
       // 这里不再重复一行——同一句话上下各写一遍，用户会以为进了两个视图。
       itemCount: hours.length,

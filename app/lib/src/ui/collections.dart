@@ -65,8 +65,8 @@ class _CollectionsPageState extends State<CollectionsPage> {
         // 同一屏上「格子越大、缝越宽」才读得出层次，而不是全站一个 8。
         const gap = Insets.lg;
         const pad = Insets.xl;
-        // 右缘再让 ScrollGutter：滚动条贴着窗口右缘画，不给它留位置就会压住最后一列。
-        const padR = Insets.xl + ScrollGutter.visual;
+        // 滚动条在视口外占独立轨道，内容右缘只留页面留白。
+        const padR = Insets.xl;
         final inner = c.maxWidth - pad - padR;
         // 集合数量是十几到几十的量级，给它开多套视图没有意义；
         // 单一形态就做成「相册封面墙」：正方形封面 + 下方文字，

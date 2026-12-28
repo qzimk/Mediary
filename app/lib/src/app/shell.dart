@@ -127,7 +127,26 @@ class _ShellState extends State<Shell> {
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
   /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
-  double _sidebarWidth = 272;
+  double _sidebarWidth = kSidebarDefaultW;
+  static const double kSidebarDefaultW = 272;
+  static const double kSidebarMinW = 260;
+  static const double kSidebarMaxW = 420;
+
+  /// 左栏拖动中的虚拟边：与右栏同一套，拖动只画高亮线、不挤压文件
+  /// 板块，松手才一次性落位。逐帧改宽会让文件板块每帧重排列数，
+  /// 反应迟缓正是这么来的。
+  final ValueNotifier<double?> _sidebarGhost = ValueNotifier<double?>(null);
+
+  /// 拖动落位不走宽度动画：松手即应用；折叠/展开才动画。
+  bool _sidebarInstant = false;
+
+  void _commitSidebarW(double w) {
+    setState(() {
+      _sidebarInstant = true;
+      _sidebarWidth = w.clamp(kSidebarMinW, kSidebarMaxW);
+    });
+    lsSet('mediary.ui.sidebar.w', _sidebarWidth.round().toString());
+  }
 
   /// 预览的开关与翻页只改这个 notifier。
   ///
@@ -360,6 +379,10 @@ class _ShellState extends State<Shell> {
     if (savedW != null && savedW.isFinite) {
       _inspectorW = savedW.clamp(kInspectorMinW, kInspectorMaxW);
     }
+    final savedSidebarW = double.tryParse(lsGet('mediary.ui.sidebar.w') ?? '');
+    if (savedSidebarW != null && savedSidebarW.isFinite) {
+      _sidebarWidth = savedSidebarW.clamp(kSidebarMinW, kSidebarMaxW);
+    }
     widget.lib.addListener(_onLibraryChanged);
     _preview.addListener(_onPreviewToggle);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
@@ -381,6 +404,7 @@ class _ShellState extends State<Shell> {
     _preview.removeListener(_onPreviewToggle);
     _preview.dispose();
     _inspectorGhost.dispose();
+    _sidebarGhost.dispose();
     _tableSelection.dispose();
     super.dispose();
   }
@@ -707,12 +731,12 @@ class _ShellState extends State<Shell> {
     // 就是点完半天没反应。后台刷新，AnimatedBuilder 收到通知自动补行。
     unawaited(lib.refreshDriveStates());
     List<String> lettersOf() => <String>{
-      ...lib.driveOnline.keys,
-      ...lib.driveIndexedLetters,
-      ...lib.driveKinds.keys,
-      ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
-    }.where((e) => e.isNotEmpty).toList()
-      ..sort();
+          ...lib.driveOnline.keys,
+          ...lib.driveIndexedLetters,
+          ...lib.driveKinds.keys,
+          ...lib.storageSources.where((s) => s.isLocal).map((s) => s.letter),
+        }.where((e) => e.isNotEmpty).toList()
+          ..sort();
     final picked = await showDialog<StorageSource>(
       context: context,
       builder: (context) => AnimatedBuilder(
@@ -720,64 +744,71 @@ class _ShellState extends State<Shell> {
         builder: (context, _) {
           final letters = lettersOf();
           return AlertDialog(
-        backgroundColor: Pal.bg2,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('添加存储源', style: TextStyle(fontSize: 15, color: Pal.text)),
-            const SizedBox(width: Insets.inline),
-            const InfoDot(
-                text: '存储源 = 存储空间的逻辑分隔单位。一块盘、一个 U 盘、'
-                    '一个映射网络盘各是一个；同一台机器可以同时接多个。'),
-          ],
-        ),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
+            backgroundColor: Pal.bg2,
+            title: Row(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text('本机与网络卷', style: Tx.body2),
-                ),
-                if (letters.isEmpty)
-                  Text('索引服务还没报回任何磁盘',
-                      style: TextStyle(fontSize: 12, color: Pal.text3))
-                else
-                  for (final d in letters)
-                    _storageCandidateRow(lib, d,
-                        () => Navigator.pop(context, _sourceForLetter(lib, d))),
-                const SizedBox(height: 12),
-                Divider(height: 1, color: Pal.line),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
-                  child: Row(
-                    children: [
-                      Text('其它载体', style: Tx.body2),
-                      const SizedBox(width: Insets.inline),
-                      Text('当前版本未接入', style: Tx.faint.copyWith(fontSize: 10)),
-                    ],
-                  ),
-                ),
-                for (final kind in const [
-                  StorageSourceKind.iCloud,
-                  StorageSourceKind.cloudDrive,
-                  StorageSourceKind.objectBucket,
-                  StorageSourceKind.s3,
-                  StorageSourceKind.nas,
-                  StorageSourceKind.ftp,
-                ])
-                  _remoteCarrierRow(kind),
+                Text('添加存储源', style: TextStyle(fontSize: 15, color: Pal.text)),
+                const SizedBox(width: Insets.inline),
+                const InfoDot(
+                    text: '存储源 = 存储空间的逻辑分隔单位。一块盘、一个 U 盘、'
+                        '一个映射网络盘各是一个；同一台机器可以同时接多个。'),
               ],
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context), child: const Text('取消')),
-        ],
+            content: SizedBox(
+              // 弹窗宽随窗口收：写死 420 在窄窗口会溢出警示条。
+              width:
+                  (MediaQuery.sizeOf(context).width - 96).clamp(280.0, 420.0),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text('本机与网络卷', style: Tx.body2),
+                    ),
+                    if (letters.isEmpty)
+                      Text('索引服务还没报回任何磁盘',
+                          style: TextStyle(fontSize: 12, color: Pal.text3))
+                    else
+                      for (final d in letters)
+                        _storageCandidateRow(
+                            lib,
+                            d,
+                            () => Navigator.pop(
+                                context, _sourceForLetter(lib, d))),
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: Pal.line),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
+                      child: Row(
+                        children: [
+                          Text('其它载体', style: Tx.body2),
+                          const SizedBox(width: Insets.inline),
+                          Text('当前版本未接入',
+                              style: Tx.faint.copyWith(fontSize: 10)),
+                        ],
+                      ),
+                    ),
+                    for (final kind in const [
+                      StorageSourceKind.iCloud,
+                      StorageSourceKind.cloudDrive,
+                      StorageSourceKind.objectBucket,
+                      StorageSourceKind.s3,
+                      StorageSourceKind.nas,
+                      StorageSourceKind.ftp,
+                    ])
+                      _remoteCarrierRow(kind),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('取消')),
+            ],
           );
         },
       ),
@@ -802,39 +833,58 @@ class _ShellState extends State<Shell> {
     final scanned = lib.driveScannedAt[d] != null;
     final kind = StorageSourceKind.fromVolumeType(lib.driveKinds[d]);
     final label = lib.driveLabels[d] ?? '';
+    // 已添加的行是状态、不是动作：不可点、无悬停、光标不装可点，
+    // 右端勾 +「已添加」标明。以前它照样能点，点了关弹窗跳页，
+    // 看起来像又添加了一遍。
     return InkWell(
-      onTap: onTap,
+      onTap: added ? null : onTap,
+      mouseCursor: added ? SystemMouseCursors.basic : SystemMouseCursors.click,
       // 对话框里的可点行：悬停面圆角（设计系统 §7），不贴满整行出直角色块。
       borderRadius: BorderRadius.circular(Radii.control),
-      hoverColor: Pal.veilHover,
+      hoverColor: added ? Colors.transparent : Pal.veilHover,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: Row(
           children: [
             Icon(_sourceIcon(kind),
-                size: 15, color: online ? Pal.text3 : Pal.text4),
+                size: 15,
+                color: added ? Pal.text4 : (online ? Pal.text3 : Pal.text4)),
             const SizedBox(width: 8),
-            Text('$d 盘', style: TextStyle(fontSize: 12, color: Pal.text)),
+            Text('$d 盘',
+                style: TextStyle(
+                    fontSize: 12, color: added ? Pal.text3 : Pal.text)),
             const SizedBox(width: 6),
             Text(kind.label, style: Tx.faint.copyWith(fontSize: 10)),
-            if (label.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Tx.faint.copyWith(fontSize: 10)),
-              ),
-            ],
-            const Spacer(),
-            Text(
-              online ? (scanned ? '$count 个条目' : '尚未索引') : '离线',
-              style: TextStyle(fontSize: 10, color: Pal.text4),
+            // 卷标占满中间（真 auto-layout）：状态与动作靠右缘，
+            // 不靠 Spacer + Flexible 平分剩余宽把右端顶到中间。
+            Expanded(
+              child: label.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.faint.copyWith(fontSize: 10)),
+                    ),
             ),
             const SizedBox(width: 8),
-            if (added)
-              Text('已添加', style: TextStyle(fontSize: 10, color: Pal.text4))
-            else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 110),
+              child: Text(
+                online ? (scanned ? '$count 个条目' : '尚未索引') : '离线',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: TextStyle(fontSize: 10, color: Pal.text4),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (added) ...[
+              Icon(Icons.check, size: 12, color: Pal.text4),
+              const SizedBox(width: 3),
+              Text('已添加', style: TextStyle(fontSize: 10, color: Pal.text4)),
+            ] else
               Text('添加', style: TextStyle(fontSize: 10, color: Pal.accent)),
           ],
         ),
@@ -848,9 +898,13 @@ class _ShellState extends State<Shell> {
           children: [
             Icon(_sourceIcon(kind), size: 15, color: Pal.text4),
             const SizedBox(width: 8),
-            Text(kind.label,
-                style: TextStyle(fontSize: 12, color: Pal.text4)),
-            const Spacer(),
+            Expanded(
+              child: Text(kind.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Pal.text4)),
+            ),
+            const SizedBox(width: 8),
             Text('未接入',
                 style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
           ],
@@ -924,34 +978,53 @@ class _ShellState extends State<Shell> {
                           child: Row(
                             children: [
                               AnimatedContainer(
-                                duration: Motion.layout,
+                                // 折叠/展开走动画；拖动松手落位不动画，
+                                // 一次应用，不再动态挤压文件板块。
+                                duration: _sidebarInstant
+                                    ? Duration.zero
+                                    : Motion.layout,
                                 curve: Motion.standard,
                                 width: _sidebarCollapsed ? 56 : _sidebarWidth,
-                                child: Sidebar(
-                                  lib: lib,
-                                  collapsed: _sidebarCollapsed,
-                                  onToggleCollapsed: () => setState(() {
-                                    _sidebarCollapsed = !_sidebarCollapsed;
-                                    lsSet(
-                                        'mediary.ui.v1',
-                                        _sidebarCollapsed
-                                            ? 'collapsed'
-                                            : 'expanded');
-                                  }),
-                                  onAddStorageSource: _addStorageSourceDialog,
-                                  onOpenItem: _openPreview,
+                                // 宽度动画期间内容按目标宽排版再裁剪，
+                                // 不把展开内容挤进窄宽（溢出警示条根源）。
+                                child: ClipRect(
+                                  child: OverflowBox(
+                                    alignment: Alignment.centerLeft,
+                                    minWidth:
+                                        _sidebarCollapsed ? 56 : _sidebarWidth,
+                                    maxWidth:
+                                        _sidebarCollapsed ? 56 : _sidebarWidth,
+                                    child: Sidebar(
+                                      lib: lib,
+                                      collapsed: _sidebarCollapsed,
+                                      onToggleCollapsed: () => setState(() {
+                                        _sidebarInstant = false;
+                                        _sidebarCollapsed = !_sidebarCollapsed;
+                                        lsSet(
+                                            'mediary.ui.v1',
+                                            _sidebarCollapsed
+                                                ? 'collapsed'
+                                                : 'expanded');
+                                      }),
+                                      onAddStorageSource:
+                                          _addStorageSourceDialog,
+                                      onOpenItem: _openPreview,
+                                    ),
+                                  ),
                                 ),
                               ),
                               if (!_sidebarCollapsed)
-                                MouseRegion(
-                                  cursor: SystemMouseCursors.resizeColumn,
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.translucent,
-                                    onHorizontalDragUpdate: (d) => setState(() {
-                                      _sidebarWidth = (_sidebarWidth + d.delta.dx).clamp(260.0, 420.0);
-                                    }),
-                                    child: const SizedBox(width: 6, height: double.infinity),
-                                  ),
+                                // 与右栏同一把手：拖动只报候选宽画高亮线，
+                                // 文件板块不动；松手才落位，双击复位。
+                                PaneDragHandle(
+                                  width: _sidebarWidth,
+                                  minW: kSidebarMinW,
+                                  maxW: kSidebarMaxW,
+                                  side: PaneHandleSide.right,
+                                  onGhost: (w) => _sidebarGhost.value = w,
+                                  onCommit: _commitSidebarW,
+                                  onRestore: () =>
+                                      _commitSidebarW(kSidebarDefaultW),
                                 ),
                               Expanded(
                                 child: Column(
@@ -1060,6 +1133,10 @@ class _ShellState extends State<Shell> {
                         // 落点算在把手那条线的中心上，松手后面板左缘正好接上这根条。
                         Positioned.fill(
                           child: PaneGhostOverlay(ghost: _inspectorGhost),
+                        ),
+                        Positioned.fill(
+                          child: PaneGhostOverlay(
+                              ghost: _sidebarGhost, fromLeft: true),
                         ),
                         // 提示通道：底部 chrome 之上、右侧对齐、竖着排。
                         //

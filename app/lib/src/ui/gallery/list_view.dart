@@ -52,7 +52,7 @@ class _ListView extends StatelessWidget {
         controller: controller,
         itemExtent: rowH + 2,
         padding: EdgeInsets.fromLTRB(
-            Insets.xl, Insets.lg, Insets.xl + ScrollGutter.visual, Insets.x6l),
+            Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
         itemCount: items.length,
         itemBuilder: (context, index) {
           final item = items[index];
@@ -106,10 +106,10 @@ class _ListView extends StatelessWidget {
                           child: SizedBox(
                             width: thumb,
                             height: thumb,
-                            child: item.hasFrameThumb
-                                ? ContentThumb(
-                                    item: item, thumbs: thumbs, dense: true)
-                                : KindArtwork(item: item, compact: true),
+                            // 两档规则统一走 ContentThumb：内嵌预览/截图，
+                            // 否则软件图标，再否则类型字形。
+                            child: ContentThumb(
+                                item: item, thumbs: thumbs, dense: true),
                           ),
                         ),
                       SizedBox(width: doc ? 14 : 12),

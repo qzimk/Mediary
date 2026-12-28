@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../audio_quality.dart';
 import 'types.dart';
 
 /// 桌面端没有可嵌入的 Web 视图。
@@ -94,17 +95,31 @@ AudioClip? openAudioClip(
       } catch (_) {}
     }
 
-    // 显式 1.0：mpv 的 speed 是实例级的，上一个文件留下的 2× 会跟到下一个。
-    unawaited(player.open(Media(url), play: false));
-    unawaited(player.setRate(1.0));
-    unawaited(player.setVolume((volume * 100).clamp(0, 100)));
+    // 音质属性必须在 open 前装完：与 open 并发时 ao/exclusive 切换会
+    // 打断音频输出初始化（无声）。串行链：属性 → open → rate/volume/EQ，
+    // play() 等这条链完成再播，不丢播放意图。
+    final ready = () async {
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        for (final e in currentMpvAudioProperties().entries) {
+          try { await platform.setProperty(e.key, e.value); } catch (_) {}
+        }
+      }
+      if (!active()) return;
+      await player.open(Media(url), play: false);
+      // 显式 1.0：mpv 的 speed 是实例级的，上一个文件留下的 2× 会跟到下一个。
+      await player.setRate(1.0);
+      await player.setVolume((volume * 100).clamp(0, 100));
+    }();
     // 速率记在闭包里：mpv 是实例级的，每个新文件都该从 1.0 起，
     // 但用户在这一首里选过的倍速要能被 play() 重新装上（暂停再播不能回到原速）。
     var rate = 1.0;
     // 新句柄总是明确设置滤镜：普通试听也要清掉上一个预览留下的均衡器。
-    unawaited(applyEqualizer(equalizer));
+    unawaited(ready.then((_) => applyEqualizer(equalizer)));
     return AudioClip(
       play: () async {
+        if (!active()) return;
+        await ready;
         if (!active()) return;
         await player.setRate(rate);
         if (active()) await player.play();
@@ -354,6 +369,37 @@ Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
 Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
   if (absPath == null || absPath.isEmpty) return ExternalOpenResult.missing;
   if (!File(absPath).existsSync()) return ExternalOpenResult.missing;
+  if (Platform.isMacOS) {
+    // LaunchServices 无公开「打开方式」选择框 CLI；用 osascript 弹应用选择，
+    // 选中的应用以 open -a 打开。取消即 failed，不误开默认应用。
+    try {
+      final script = 'set f to POSIX file "${absPath.replaceAll('"', '')}"\n'
+          'set appName to choose application with prompt "选择打开方式"\n'
+          'tell application "Finder" to open f using appName';
+      final r = await Process.run('osascript', ['-e', script]);
+      return r.exitCode == 0
+          ? ExternalOpenResult.ok
+          : ExternalOpenResult.failed;
+    } catch (_) {
+      return ExternalOpenResult.failed;
+    }
+  }
+  if (Platform.isLinux) {
+    // mimeopen -a 弹应用选择；缺失退 xdg-open 默认打开。
+    try {
+      final r = await Process.run('which', ['mimeopen']);
+      if (r.exitCode == 0) {
+        await Process.start('mimeopen', ['-a', absPath],
+            mode: ProcessStartMode.detached);
+        return ExternalOpenResult.ok;
+      }
+      await Process.start('xdg-open', [absPath],
+          mode: ProcessStartMode.detached);
+      return ExternalOpenResult.ok;
+    } catch (_) {
+      return ExternalOpenResult.failed;
+    }
+  }
   if (!Platform.isWindows) return ExternalOpenResult.unsupported;
   final winPath = absPath.replaceAll('/', r'\');
   try {

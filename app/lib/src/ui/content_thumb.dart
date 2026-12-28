@@ -1,9 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
-import '../centers.dart';
 import '../design/tokens.dart';
 import '../design/placeholder.dart';
 import '../imps/audition_player.dart';
@@ -183,8 +184,15 @@ class _AuditionButton extends StatelessWidget {
   }
 }
 
-/// "其它可预览文件" card: the name and the description lead, the content peek
-/// is a secondary, dimmed layer underneath.
+/// 文本文件（.txt/.md/.log/.ass 等字符流）走「层级框」卡面：名字与描述在上，
+/// 内部框里是文本本身。网页不算——它有截图/浏览器图标两档，不进文本框。
+bool isFramedText(MediaItem item) =>
+    item.isTextLike && item.kind != MediaKind.html;
+
+/// "其它可打开"卡面。分工（2026-12-28 业主定）：
+/// - 文本文件：层级有用，保留——名/描述领衔，内部框显示文本内容；
+/// - 其余（设计稿/工程/文档）：废弃内部框，有缩略图铺满、没有落软件图标，
+///   名字由卡片信息层统一呈现。
 class DescriptionCard extends StatelessWidget {
   const DescriptionCard({
     super.key,
@@ -199,77 +207,62 @@ class DescriptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!isFramedText(item)) {
+      return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+    }
+    // 旧版内部框偏下：框从 58px 起、框内又垫 26px，文字 84px 才开始，
+    // 还压一层 0.66 暗纱。现在框是布局里的一格：头部多高框就从多高起，
+    // 占满剩余高度，四边同距，文本不压暗——框的位置由版式决定，不写死偏移。
+    final pad = dense ? 10.0 : 12.0;
     return DecoratedBox(
-      // 中性面。原来这里按文件名哈希取色相做对角渐变：颜色和「这份文档是什么」
-      // 没有任何关系，一屏文档卡就是一块随机调色板。
       decoration: BoxDecoration(color: Pal.bg2),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Secondary: content perspective, deliberately faint.
-          //
-          // 这里原来用 `Opacity(0.34)` 压暗，但那会给每张文档卡生成一个
-          // `Opacity` 图层（saveLayer + 离屏纹理）。一屏几十张文档卡 = 几十个
-          // 离屏面，光栅时间全耗在这上面。改成「先画内容、再盖一层半透明卡片
-          // 底色」：同样的观感，只是多画一个纯色矩形，不开图层。
-          Positioned.fill(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(10, dense ? 46 : 58, 10, 10),
-              child: ContentThumb(item: item, thumbs: thumbs, dense: true),
-            ),
-          ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(color: Pal.bg1.withValues(alpha: 0.66)),
+      child: Padding(
+        padding: EdgeInsets.all(pad),
+        child: Column(
+          // stretch：框必须撑满卡宽，start 会让框缩到最长一行文字的宽度。
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              item.name,
+              maxLines: dense ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: dense ? 10 : 12,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+                color: Pal.text,
               ),
             ),
-          ),
-          // Primary: name first, description second.
-          Positioned(
-            left: 10,
-            right: 10,
-            top: dense ? 9 : 12,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.name,
-                  maxLines: dense ? 1 : 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: dense ? 10 : 12,
-                    height: 1.3,
-                    fontWeight: FontWeight.w600,
-                    color: Pal.text,
+            const SizedBox(height: 3),
+            Text(
+              '${describeItem(item)} · ${humanSize(item.size)} · ${fmtDate(item.when)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
+            ),
+            SizedBox(height: dense ? 8 : 10),
+            Expanded(
+              child: DecoratedBox(
+                key: const ValueKey('text-preview-frame'),
+                // 框靠底色差分层（bg1 沉一档），不描边——描边策略见 tokens。
+                decoration: BoxDecoration(
+                  color: Pal.bg1,
+                  borderRadius: BorderRadius.circular(Radii.cardInner),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(Radii.cardInner),
+                  child: ContentThumb(
+                    item: item,
+                    thumbs: thumbs,
+                    dense: dense,
+                    framed: true,
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  describeItem(item),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            right: 8,
-            bottom: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-              decoration: BoxDecoration(
-                color: Pal.mediaWellFaint,
-                borderRadius: BorderRadius.circular(Radii.chip),
-              ),
-              child: Text(
-                item.ext.toUpperCase(),
-                style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -285,11 +278,16 @@ class ContentThumb extends StatefulWidget {
     required this.thumbs,
     this.dense = false,
     this.htmlRender = true,
+    this.framed = false,
   });
 
   final MediaItem item;
   final ThumbEngine thumbs;
   final bool dense;
+
+  /// 在 [DescriptionCard] 的内部框里呈现：框外已有名字/描述，框内只放文本
+  /// 本身，不再叠扩展名标签与行数胶囊，也不再垫为标签预留的顶部空白。
+  final bool framed;
 
   /// 网页缩略图失败时 `HtmlRenderThumb` 会退回来渲染源码。桌面端没有 iframe
   /// 探测，退回后必须**关掉**这条转发，否则两边互相转手，元素无限嵌套
@@ -303,9 +301,18 @@ class ContentThumb extends StatefulWidget {
 class _ContentThumbState extends State<ContentThumb> {
   bool _ready = false;
 
+  /// 缩略图规则两档结果：内嵌预览字节（第一档）/ 软件图标字节（第二档）。
+  Uint8List? _previewBytes;
+  Uint8List? _iconBytes;
+
   /// 上次请求被「滚动/拖动中」挡下来了。松手后要补一次，否则拖动过程中
   /// 建出来的卡片会一直停在占位状态——它们不会因为滚动结束而自动重建。
   bool _deferred = false;
+  Timer? _iconRetry;
+  int _iconTries = 0;
+  /// 缩略图/内容图已定论出不来，才许落应用图标（2026-12-28 业主
+  /// 纠正：能出的等缩略图替骨架，不能出的才图标，不许并行顶上）。
+  bool _thumbConcluded = false;
 
   @override
   void initState() {
@@ -316,6 +323,7 @@ class _ContentThumbState extends State<ContentThumb> {
 
   @override
   void dispose() {
+    _iconRetry?.cancel();
     ThumbEngine.scrollSignal.removeListener(_onScrollIdle);
     super.dispose();
   }
@@ -333,33 +341,117 @@ class _ContentThumbState extends State<ContentThumb> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.id == widget.item.id) return;
     _ready = widget.item.textPeek != null;
+    _previewBytes = null;
+    _iconBytes = null;
+    _iconRetry?.cancel();
+    _iconTries = 0;
+    _thumbConcluded = false;
     _load();
   }
 
   Future<void> _load() async {
-    if (widget.item.kind == MediaKind.other) return;
     if (widget.item.kind == MediaKind.audio) {
-      // 波形走缩略图队列（索引里已带 32 段包络，一般是缓存命中）；
-      // 专辑封面另取一次。两件事互不依赖，串着等也就几十毫秒。
+      // 波形走缩略图队列，专辑封面另取一次——两件事互不依赖，必须并行：
+      // 此前串着等，封面排在缩略图队列后面，队列一忙封面就迟迟不出现，
+      // 文件视图里音频卡长期停在无封面形态（2026-12-28 用户多次实测）。
+      unawaited(() async {
+        try {
+          await widget.thumbs.ensureCover(widget.item);
+        } catch (_) {}
+        if (mounted) setState(() {});
+      }());
       try {
         await widget.thumbs.request(widget.item);
-      } catch (_) {}
-      try {
-        await widget.thumbs.ensureCover(widget.item);
       } catch (_) {}
       if (mounted) setState(() => _ready = true);
       return;
     }
-    if (!widget.item.isTextLike && widget.item.kind != MediaKind.pdf) return;
+    final isWeb = const {'html', 'htm', 'url', 'webloc'}
+        .contains(widget.item.ext);
+    if (isWeb || !widget.item.isTextLike) {
+      // 手在滚/拖时不发起图标与截图请求：滚动中建出的几十张卡会同时
+      // 涌向服务（截图更是起浏览器进程），2026-12-28 卡死整机。停手后
+      // _onScrollIdle 补这一轮。
+      if (ThumbEngine.scrubbing || widget.thumbs.scrollPaused) {
+        _deferred = true;
+        return;
+      }
+      // 文档 / 设计稿 / 工程 / 网页文件：先第一档内容图（内嵌预览 /
+      // 网页截图），定论出不来才第二档软件图标（串行，不并行顶上）。
+      if (isWeb) {
+        // 不内置浏览器：服务端借本机已装浏览器的无头模式截图，
+        // 截不到回空，落浏览器图标；本地 HTML 还可退回源码呈现。
+        final snap = await widget.thumbs.webSnapFor(widget.item);
+        if (mounted && snap != null) {
+          setState(() => _previewBytes = snap);
+          return;
+        }
+        if (widget.item.ext == 'url' || widget.item.ext == 'webloc') {
+          if (mounted) setState(() => _thumbConcluded = true);
+          _fetchIcon();
+          return;
+        }
+        // html/htm 截不到：继续走下面的文本/渲染呈现。
+      } else {
+        try {
+          final r = await widget.thumbs.request(widget.item);
+          _deferred = r.deferred;
+          if (mounted && r.bytes != null) {
+            setState(() => _previewBytes = r.bytes);
+            return;
+          }
+          // 内容图定论无图（且无文本内图）才落图标；deferred 是
+          // 还没定论，骨架继续等，停手补取。
+          final peek = widget.item.textPeek;
+          if (!r.deferred && (peek == null || peek.trim().isEmpty)) {
+            if (mounted) setState(() => _thumbConcluded = true);
+            _fetchIcon();
+          }
+        } catch (_) {}
+        return;
+      }
+    }
     if (widget.item.textPeek != null) {
       _ready = true;
+      if (widget.item.textPeek!.trim().isEmpty) {
+        _thumbConcluded = true;
+        _fetchIcon();
+      }
       return;
     }
     try {
       final r = await widget.thumbs.request(widget.item);
       _deferred = r.deferred;
     } catch (_) {}
-    if (mounted) setState(() => _ready = true);
+    if (mounted) {
+      setState(() => _ready = true);
+      final peek = widget.item.textPeek;
+      if (peek == null || peek.trim().isEmpty) {
+        setState(() => _thumbConcluded = true);
+        _fetchIcon();
+      }
+    }
+  }
+
+  /// 图标未定论失败（旧服务 404/未连）负缓存 60 秒后重试，有界 3 次：
+  /// 不重试就永远停在占位图（.sesx 不回退 AU 图标根源，2026-12-28）。
+  void _fetchIcon() {
+    final item = widget.item;
+    unawaited(() async {
+      final icon = await widget.thumbs.appIconFor(item.ext);
+      if (!mounted || item.id != widget.item.id) return;
+      if (icon != null) {
+        setState(() => _iconBytes = icon);
+      } else {
+        // 先落内置真应用图标，后台退避重试本机已装真图标（见 MiniThumb）。
+        setState(() {});
+        _iconTries++;
+        _iconRetry?.cancel();
+        _iconRetry = Timer(Duration(seconds: _iconTries < 3 ? 65 : 300), () {
+          if (mounted && _iconBytes == null) _fetchIcon();
+        });
+      }
+    }());
   }
 
   @override
@@ -382,11 +474,88 @@ class _ContentThumbState extends State<ContentThumb> {
       );
     }
     if (item.kind == MediaKind.audio) return _audio(item);
+    // 第一档：内嵌预览 / 网页截图，铺满卡面。
+    if (_previewBytes != null) {
+      return Image.memory(
+        _previewBytes!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        cacheWidth: widget.dense ? 384 : 640,
+      );
+    }
+    // 表格/文档内图：包内 preview 没有时，解析出的首表/首段内容图
+    // （xlsx/ods 首表、docx/odt 首段，见 thumbs._officePeek）铺卡面，
+    // 比软件图标信息量高；解析不出才落图标。
+    if (item.kind == MediaKind.office &&
+        item.textPeek != null &&
+        item.textPeek!.trim().isNotEmpty) {
+      return DecoratedBox(
+        decoration: BoxDecoration(color: Pal.bg2),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 12),
+                child: _body(item),
+              ),
+            ),
+            Positioned(
+              left: 10,
+              top: 8,
+              child: Text(item.ext.toUpperCase(),
+                  style: Tx.faint
+                      .copyWith(fontSize: 8.5, letterSpacing: 1)),
+            ),
+          ],
+        ),
+      );
+    }
     if (item.kind == MediaKind.html && item.htmlDisplayable == true && widget.htmlRender) {
       return HtmlRenderThumb(item: item, thumbs: widget.thumbs);
     }
-    if (!item.isTextLike) return KindArtwork(item: item, dense: widget.dense);
+    if (!item.isTextLike) {
+      // 第二档：能打开它的软件的图标，居中陈列（不铺满，图标不是画面）；
+      // 图标也取不到才画类型字形。
+      if (_iconBytes != null) {
+        return DecoratedBox(
+          decoration: BoxDecoration(color: Pal.bg2),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(
+                child: FractionallySizedBox(
+                  widthFactor: 0.46,
+                  heightFactor: 0.46,
+                  child: Image.memory(
+                    _iconBytes!,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    cacheWidth: 256,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 8,
+                top: 8,
+                child: _pill(item.ext.toUpperCase(), Pal.mediaWellFaint),
+              ),
+            ],
+          ),
+        );
+      }
+      // 能出内容图：骨架占位等它来替；定论出不来：内置真应用图标。
+      return _thumbConcluded
+          ? BundledAppIcon(item: item)
+          : MediaPlaceholder(item: item);
+    }
 
+    if (widget.framed) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: _body(item),
+      );
+    }
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
@@ -412,7 +581,7 @@ class _ContentThumbState extends State<ContentThumb> {
           ),
           Positioned(
             right: 8,
-            bottom: 8,
+            top: 8,
             child: _pill(
               item.lineCount != null ? '${item.lineCount} 行' : (item.kind == MediaKind.html ? '可运行' : '文本'),
               Pal.mediaWellFaint,
@@ -429,11 +598,28 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     final peek = item.textPeek;
     if (peek == null || peek.trim().isEmpty) {
-      return Center(child: Icon(item.kind.icon, size: 26, color: Pal.text4));
+      // 文本也读不出内容时同样落应用图标，不停骨架/字形。
+      if (_iconBytes != null) {
+        return Center(
+          child: FractionallySizedBox(
+            widthFactor: 0.46,
+            heightFactor: 0.46,
+            child: Image.memory(_iconBytes!,
+                fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: 256),
+          ),
+        );
+      }
+      return _thumbConcluded
+          ? BundledAppIcon(item: item)
+          : MediaPlaceholder(item: item);
     }
     switch (item.kind) {
       case MediaKind.csv:
         return _csv(peek);
+      case MediaKind.office:
+        return const {'xlsx', 'xls', 'ods'}.contains(item.ext)
+            ? _csv(peek.replaceAll('\t', ','))
+            : _lines(item, peek);
       case MediaKind.json:
         return _json(peek);
       default:
@@ -442,31 +628,42 @@ class _ContentThumbState extends State<ContentThumb> {
   }
 
   Widget _lines(MediaItem item, String peek) {
-    final lines = peek.split('\n').take(widget.dense ? 7 : 11).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (final line in lines)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 2),
-            child: Text(
-              line.isEmpty ? ' ' : line,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: widget.dense ? 7.5 : 8.5,
-                height: 1.55,
-                color: line.startsWith('#')
-                    ? Pal.text
-                    : line.startsWith('<')
-                        ? Pal.text2
-                        : Pal.text3,
-                fontFamily: 'Consolas',
-                fontFamilyFallback: const ['NotoSansSC', 'monospace'],
+    // 行数按槽高算，不写死：写死 11 行时高卡底部空一半、矮槽又溢出。
+    // 框有多高就排多少行，排满为止（peek 上限见 thumbs 的 _textThumb）。
+    final fontSize = widget.dense ? 7.5 : 8.5;
+    final lineH = fontSize * 1.55 + 2;
+    return LayoutBuilder(
+      builder: (context, c) {
+        final maxLines = c.maxHeight.isFinite
+            ? (c.maxHeight / lineH).floor().clamp(1, 60)
+            : (widget.dense ? 7 : 11);
+        final lines = peek.split('\n').take(maxLines).toList();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  line.isEmpty ? ' ' : line,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: fontSize,
+                    height: 1.55,
+                    color: line.startsWith('#')
+                        ? Pal.text
+                        : line.startsWith('<')
+                            ? Pal.text2
+                            : Pal.text3,
+                    fontFamily: 'Consolas',
+                    fontFamilyFallback: const ['NotoSansSC', 'monospace'],
+                  ),
+                ),
               ),
-            ),
-          ),
-      ],
+          ],
+        );
+      },
     );
   }
 

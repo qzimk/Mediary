@@ -1,16 +1,38 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'models.dart';
 import 'plat/dom.dart';
+import 'plat/files.dart';
 
 /// 应用级播放队列：一条队列，音频和视频都往里塞。
 ///
 /// 它不属于任何页面，也不跟灯箱绑定：关掉预览、换页、换视图，队列都还在，
 /// 底栏那条播放条也还在。这一层只负责「有哪些、当前第几条」；真正出声的是
 /// 预览里的解码器，所以「从队列里点一条」的语义是「打开它并开始播」。
-class PlayQueue extends ChangeNotifier {
+/// build 期 notify 会触发 setState/markNeedsBuild during build：
+/// 影幕 initState 里 claimStage/follow 正是此路。延到帧后合并通知。
+mixin SafeNotify on ChangeNotifier {
+  bool _notifyPending = false;
+  @override
+  void notifyListeners() {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_notifyPending) return;
+      _notifyPending = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _notifyPending = false;
+        super.notifyListeners();
+      });
+      return;
+    }
+    super.notifyListeners();
+  }
+}
+
+class PlayQueue extends ChangeNotifier with SafeNotify {
   PlayQueue._();
 
   static final PlayQueue i = PlayQueue._();
@@ -74,6 +96,32 @@ class PlayQueue extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 追加到队尾。已在队列返回 false（不重复塞同一条）。
+  bool add(MediaItem item) {
+    if (!isPlayable(item)) return false;
+    if (_items.any((e) => e.id == item.id)) return false;
+    _items.add(item);
+    if (_index < 0) _index = 0;
+    notifyListeners();
+    return true;
+  }
+
+  /// 插到当前条目之后（下一首播放）。已在队列则挪到下一首位置。
+  bool insertNext(MediaItem item) {
+    if (!isPlayable(item)) return false;
+    final at = _items.indexWhere((e) => e.id == item.id);
+    if (at >= 0 && at == _index) return false;
+    if (at >= 0) {
+      _items.removeAt(at);
+      if (at < _index) _index--;
+    }
+    final pos = _index < 0 ? 0 : _index + 1;
+    _items.insert(pos.clamp(0, _items.length), item);
+    if (_index < 0) _index = 0;
+    notifyListeners();
+    return true;
+  }
+
   void jumpTo(int i) {
     if (i < 0 || i >= _items.length) return;
     _index = i;
@@ -111,6 +159,13 @@ class PlayQueue extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool removeById(String id) {
+    final at = _items.indexWhere((e) => e.id == id);
+    if (at < 0) return false;
+    removeAt(at);
+    return true;
+  }
+
   void clear() {
     if (_items.isEmpty && _index < 0) return;
     _items.clear();
@@ -129,19 +184,55 @@ bool isPlayable(MediaItem item) =>
 /// 一份命名的播放队列：可保存、可切换的清单。只存条目 id，
 /// 装载时 id 对不上的条目跳过，不让旧队列把应用带崩。
 class NamedQueue {
-  NamedQueue({required this.id, required this.name, required this.itemIds, required this.createdAt});
+  NamedQueue({required this.id, required this.name, required this.itemIds, required this.createdAt, Map<String,String>? itemPaths, Map<String,String>? itemNames})
+      : itemPaths = itemPaths ?? {}, itemNames = itemNames ?? {};
   final String id;
   String name;
   final List<String> itemIds;
+  /// id → 原文件绝对路径。队列不能只存 id：索引没载入/没返存时，
+  /// 点播放要顺路径找原文件；路径也不在了才是丢失。
+  final Map<String, String> itemPaths;
+  final Map<String, String> itemNames;
   final DateTime createdAt;
-  Map<String, Object?> toJson() => {'id': id, 'name': name, 'items': itemIds, 'createdAt': createdAt.toIso8601String()};
+  Map<String, Object?> toJson() => {'id': id, 'name': name, 'items': itemIds, 'paths': itemPaths, 'names': itemNames, 'createdAt': createdAt.toIso8601String()};
   static NamedQueue? fromJson(Map map) {
     final id = '${map['id'] ?? ''}'.trim();
     final name = '${map['name'] ?? ''}'.trim();
     if (id.isEmpty || name.isEmpty) return null;
     final raw = map['items'];
-    return NamedQueue(id: id, name: name, itemIds: [if (raw is List) for (final e in raw) if ('$e'.isNotEmpty) '$e'], createdAt: DateTime.tryParse('${map['createdAt'] ?? ''}') ?? DateTime.now());
+    Map<String,String> strMap(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': '${e.value}'} : {};
+    return NamedQueue(id: id, name: name, itemIds: [if (raw is List) for (final e in raw) if ('$e'.isNotEmpty) '$e'], createdAt: DateTime.tryParse('${map['createdAt'] ?? ''}') ?? DateTime.now(), itemPaths: strMap(map['paths']), itemNames: strMap(map['names']));
   }
+  void remember(MediaItem item) {
+    if (item.absPath != null) itemPaths[item.id] = item.absPath!;
+    itemNames[item.id] = item.name;
+  }
+}
+
+/// 队列装载解析：先按 id 对当前索引，索引里没有就顺存下的路径重建条目
+/// （文件还在就能播）；路径也没有/文件不在的归入 missing，不静默吞掉。
+Future<({List<MediaItem> items, List<({String id, String name, String? path})> missing})>
+    resolveNamedQueue(NamedQueue queue, List<MediaItem> library) async {
+  final byId = {for (final e in library) e.id: e};
+  final items = <MediaItem>[];
+  final missing = <({String id, String name, String? path})>[];
+  for (final id in queue.itemIds) {
+    final hit = byId[id];
+    if (hit != null) { items.add(hit); continue; }
+    final path = queue.itemPaths[id];
+    final name = queue.itemNames[id] ?? (path == null ? id : path.replaceAll('\\','/').split('/').last);
+    if (path != null && await localFileExists(path)) {
+      final cut = id.indexOf('|');
+      items.add(MediaItem(
+        sourceId: cut > 0 ? id.substring(0, cut) : 'queue',
+        rel: cut > 0 ? id.substring(cut + 1) : name,
+        name: name, dir: '', kind: kindForName(name),
+        size: 0, modified: DateTime.fromMillisecondsSinceEpoch(0), absPath: path));
+    } else {
+      missing.add((id: id, name: name, path: path));
+    }
+  }
+  return (items: items, missing: missing);
 }
 
 /// 全部命名队列的存取。落盘走与集合同一 prefs 通道，键名独立。
@@ -171,6 +262,7 @@ class PlayQueueStore extends ChangeNotifier {
       if (!isPlayable(item)) { rejected++; } else if (!ids.contains(item.id)) { ids.add(item.id); }
     }
     final q = NamedQueue(id: 'q${DateTime.now().microsecondsSinceEpoch}', name: name.trim().isEmpty ? '未命名队列' : name.trim(), itemIds: ids, createdAt: DateTime.now());
+    for (final item in seed) { if (ids.contains(item.id)) q.remember(item); }
     _queues.add(q); _persist();
     return (queue: q, accepted: ids.length, rejected: rejected);
   }
@@ -181,11 +273,13 @@ class PlayQueueStore extends ChangeNotifier {
     for (final q in _queues) { if (q.id == id) target = q; }
     if (target == null) return 0;
     var added = 0;
-    for (final item in items) { if (isPlayable(item) && !target.itemIds.contains(item.id)) { target.itemIds.add(item.id); added++; } }
+    for (final item in items) { if (isPlayable(item)) { target.remember(item); if (!target.itemIds.contains(item.id)) { target.itemIds.add(item.id); added++; } } }
     if (added > 0) _persist();
     return added;
   }
-  void removeItem(String id, String itemId) { for (final q in _queues) { if (q.id == id) q.itemIds.remove(itemId); } _persist(); }
+  void removeItem(String id, String itemId) { for (final q in _queues) { if (q.id == id) { q.itemIds.remove(itemId); q.itemPaths.remove(itemId); q.itemNames.remove(itemId); } } _persist(); }
+  /// 清出所有命名队列（文件丢失时一键清）。
+  void removeItemEverywhere(String itemId) { load(); for (final q in _queues) { q.itemIds.remove(itemId); q.itemPaths.remove(itemId); q.itemNames.remove(itemId); } _persist(); }
 }
 
 /// 一组智能推荐：必须说明来源和参照。

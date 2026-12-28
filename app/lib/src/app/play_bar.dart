@@ -50,11 +50,15 @@ class _PlayBarState extends State<PlayBar> {
         if (cur == null) {
           return Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(color: Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+            decoration: BoxDecoration(
+                color: Pal.veil,
+                borderRadius: BorderRadius.circular(Radii.control)),
             child: Row(children: [
               Icon(Icons.queue_music, size: 14, color: Pal.text3),
               const SizedBox(width: 7),
-              Expanded(child: Text('播放队列', style: TextStyle(fontSize: 12, color: Pal.text3))),
+              Expanded(
+                  child: Text('播放队列',
+                      style: TextStyle(fontSize: 12, color: Pal.text3))),
               _queueMenu(context, q),
             ]),
           );
@@ -62,85 +66,140 @@ class _PlayBarState extends State<PlayBar> {
         if (_collapsed) {
           return Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(color: Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+            decoration: BoxDecoration(
+                color: Pal.veil,
+                borderRadius: BorderRadius.circular(Radii.control)),
             child: Row(children: [
               _Thumb(item: cur),
               const SizedBox(width: 8),
-              Expanded(child: Text(PlayBar._titleOf(cur), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Pal.text))),
-              _BarIcon(icon: Icons.keyboard_arrow_up_rounded, tooltip: '展开', onTap: () => setState(() => _collapsed = false)),
+              Expanded(
+                  child: Text(PlayBar._titleOf(cur),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: Pal.text))),
+              _BarIcon(
+                  icon: Icons.keyboard_arrow_up_rounded,
+                  tooltip: '展开',
+                  onTap: () => setState(() => _collapsed = false)),
             ]),
           );
         }
         return Container(
           padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
-          decoration: BoxDecoration(color: Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+          decoration: BoxDecoration(
+              color: Pal.veil,
+              borderRadius: BorderRadius.circular(Radii.control)),
           child: Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
-          Row(
-            children: [
-              _Thumb(item: cur),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      PlayBar._titleOf(cur),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 18 / 12,
-                        fontWeight: FontWeight.w500,
-                        color: Pal.text,
+            Row(
+              children: [
+                _Thumb(item: cur),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        PlayBar._titleOf(cur),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 18 / 12,
+                          fontWeight: FontWeight.w500,
+                          color: Pal.text,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      '${PlayBar._kindOf(cur)} · ${cur.name}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 10, height: 15 / 10, color: Pal.text4),
-                    ),
-                  ],
+                      const SizedBox(height: 1),
+                      Text(
+                        '${PlayBar._kindOf(cur)} · ${cur.name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 10, height: 15 / 10, color: Pal.text4),
+                      ),
+                    ],
+                  ),
                 ),
+              ],
+            ),
+            if (engine.error != null)
+              Container(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                decoration: BoxDecoration(color: Pal.veilStrong, borderRadius: BorderRadius.circular(Radii.control)),
+                child: Row(children: [
+                  Icon(Icons.error_outline, size: 13, color: Pal.text2),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text(engine.error!, style: TextStyle(fontSize: 11, color: Pal.text2))),
+                  TextButton(
+                    onPressed: () {
+                      PlayQueue.i.removeById(cur.id);
+                      PlayQueueStore.i.removeItemEverywhere(cur.id);
+                      engine.stop();
+                    },
+                    child: const Text('清出队列')),
+                ]),
               ),
-            ],
-          ),
-          if (engine.current?.id == cur.id && engine.dur > 0)
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(trackHeight: 2, activeTrackColor: Pal.accent2, inactiveTrackColor: Pal.veilStrong, thumbColor: Pal.text2, overlayShape: SliderComponentShape.noOverlay, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4)),
-              child: Slider(value: engine.pos.clamp(0.0, engine.dur), max: engine.dur, onChanged: engine.seek),
-            ),
-          Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            _BarIcon(icon: Icons.skip_previous_rounded, tooltip: '上一首', onTap: () => engine.step(-1)),
-            const SizedBox(width: 2),
-            _BarIcon(
-              icon: engine.playing && engine.current?.id == cur.id ? Icons.pause_rounded : Icons.play_arrow_rounded,
-              tooltip: engine.playing ? '暂停' : '播放',
-              primary: true,
-              onTap: () {
-                if (engine.current?.id == cur.id) { engine.toggle(); } else { engine.playItem(cur); }
-              },
-            ),
-            const SizedBox(width: 2),
-            _BarIcon(icon: Icons.skip_next_rounded, tooltip: '下一首', onTap: () => engine.step(1)),
-            const SizedBox(width: 2),
-            _BarIcon(icon: Icons.open_in_full_rounded, tooltip: '打开影幕', onTap: () => onOpen(cur)),
-            const SizedBox(width: 2),
-            _queueMenu(context, q),
-            const SizedBox(width: 2),
-            _trackMenu(context, q),
-            const SizedBox(width: 2),
-            _BarIcon(icon: Icons.keyboard_arrow_down_rounded, tooltip: '收起', onTap: () => setState(() => _collapsed = true)),
-          ]),
+            if (engine.current?.id == cur.id && engine.dur > 0)
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    activeTrackColor: Pal.accent2,
+                    inactiveTrackColor: Pal.veilStrong,
+                    thumbColor: Pal.text2,
+                    overlayShape: SliderComponentShape.noOverlay,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 4)),
+                child: Slider(
+                    value: engine.pos.clamp(0.0, engine.dur),
+                    max: engine.dur,
+                    onChanged: engine.seek),
+              ),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              _BarIcon(
+                  icon: Icons.skip_previous_rounded,
+                  tooltip: '上一首',
+                  onTap: () => engine.step(-1)),
+              const SizedBox(width: 2),
+              _BarIcon(
+                icon: engine.playing && engine.current?.id == cur.id
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                tooltip: engine.playing ? '暂停' : '播放',
+                primary: true,
+                onTap: () {
+                  if (engine.current?.id == cur.id) {
+                    engine.toggle();
+                  } else {
+                    engine.playItem(cur);
+                  }
+                },
+              ),
+              const SizedBox(width: 2),
+              _BarIcon(
+                  icon: Icons.skip_next_rounded,
+                  tooltip: '下一首',
+                  onTap: () => engine.step(1)),
+              const SizedBox(width: 2),
+              _BarIcon(
+                  icon: Icons.open_in_full_rounded,
+                  tooltip: '打开影幕',
+                  onTap: () => onOpen(cur)),
+              const SizedBox(width: 2),
+              _queueMenu(context, q),
+              const SizedBox(width: 2),
+              _trackMenu(context, q),
+              const SizedBox(width: 2),
+              _BarIcon(
+                  icon: Icons.keyboard_arrow_down_rounded,
+                  tooltip: '收起',
+                  onTap: () => setState(() => _collapsed = true)),
+            ]),
           ]),
         );
       },
     );
   }
-
 
   Widget _queueMenu(BuildContext context, PlayQueue q) {
     PlayQueueStore.i.load();
@@ -149,39 +208,52 @@ class _PlayBarState extends State<PlayBar> {
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
         elevation: const WidgetStatePropertyAll(24),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
         if (queues.isEmpty)
-          Padding(padding: const EdgeInsets.fromLTRB(12, 6, 12, 6), child: Text('还没有保存的队列', style: Tx.faint)),
+          Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+              child: Text('还没有保存的队列', style: Tx.faint)),
         for (final queue in queues)
           MenuItemButton(
             style: menuItemStyle(),
-            onPressed: () {
-              final byId = {for (final e in lib.items) e.id: e};
-              final items = [for (final id in queue.itemIds) if (byId[id] != null) byId[id]!];
-              if (items.isEmpty) { lib.toast('队列「${queue.name}」里的文件在当前索引中找不到'); return; }
-              q.seed(items, items.first);
-              PlaybackEngine.i.playItem(items.first);
-            },
+            onPressed: () => _loadNamedQueue(lib, queue),
             leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-            child: Text('${queue.name} · ${queue.itemIds.length} 项', style: Tx.body2),
+            child: Text('${queue.name} · ${queue.itemIds.length} 项',
+                style: Tx.body2),
           ),
         Divider(height: 9),
-        MenuItemButton(style: menuItemStyle(), onPressed: () => _createQueueDialog(context, q), leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3), child: Text('新建队列（用当前队列）', style: Tx.body2)),
-        MenuItemButton(style: menuItemStyle(), onPressed: () => _manageQueuesDialog(context), leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3), child: Text('管理队列', style: Tx.body2)),
-        MenuItemButton(style: menuItemStyle(), onPressed: q.clear, leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3), child: Text('清空队列', style: Tx.body2)),
+        MenuItemButton(
+            style: menuItemStyle(),
+            onPressed: () => _createQueueDialog(context, q),
+            leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3),
+            child: Text('新建队列（用当前队列）', style: Tx.body2)),
+        MenuItemButton(
+            style: menuItemStyle(),
+            onPressed: () => _manageQueuesDialog(context),
+            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
+            child: Text('管理队列', style: Tx.body2)),
+        MenuItemButton(
+            style: menuItemStyle(),
+            onPressed: q.clear,
+            leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3),
+            child: Text('清空队列', style: Tx.body2)),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
           message: '队列',
           child: GestureDetector(
-            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            onTap: () =>
+                controller.isOpen ? controller.close() : controller.open(),
             child: Container(
               height: 28,
               padding: const EdgeInsets.symmetric(horizontal: 5),
-              decoration: BoxDecoration(color: hover ? Pal.veilStrong : Pal.veil, borderRadius: BorderRadius.circular(Radii.control)),
+              decoration: BoxDecoration(
+                  color: hover ? Pal.veilStrong : Pal.veil,
+                  borderRadius: BorderRadius.circular(Radii.control)),
               child: Icon(Icons.queue_music, size: 14, color: Pal.text2),
             ),
           ),
@@ -212,7 +284,8 @@ class _PlayBarState extends State<PlayBar> {
               PlaybackEngine.i.playItem(q.items[i]);
             },
             child: SizedBox(
-              width: 320,
+              width:
+                  (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0),
               child: Row(
                 children: [
                   Icon(
@@ -226,13 +299,17 @@ class _PlayBarState extends State<PlayBar> {
                       PlayBar._titleOf(q.items[i]),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Tx.body2.copyWith(
-                          color: q.index == i ? Pal.text : Pal.text2),
+                      style: Tx.body2
+                          .copyWith(color: q.index == i ? Pal.text : Pal.text2),
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(PlayBar._kindOf(q.items[i]), style: Tx.faint),
-                  IconButton(icon: Icon(Icons.open_in_full_rounded, size: 13, color: Pal.text3), tooltip: '打开影幕', onPressed: () => onOpen(q.items[i])),
+                  Text(q.items[i].missing ? '已丢失' : PlayBar._kindOf(q.items[i]), style: Tx.faint),
+                  IconButton(
+                      icon: Icon(Icons.open_in_full_rounded,
+                          size: 13, color: Pal.text3),
+                      tooltip: '打开影幕',
+                      onPressed: () => onOpen(q.items[i])),
                 ],
               ),
             ),
@@ -254,7 +331,8 @@ class _PlayBarState extends State<PlayBar> {
         builder: (context, hover) => Tooltip(
           message: '曲目',
           child: GestureDetector(
-            onTap: () => controller.isOpen ? controller.close() : controller.open(),
+            onTap: () =>
+                controller.isOpen ? controller.close() : controller.open(),
             child: Container(
               height: 28,
               padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -280,47 +358,88 @@ class _PlayBarState extends State<PlayBar> {
   }
 }
 
+
+/// 装载命名队列：索引没有就顺路径找原文件；丢失的明确报数，不静默吞。
+Future<void> _loadNamedQueue(Library lib, NamedQueue queue) async {
+  final r = await resolveNamedQueue(queue, lib.items);
+  if (r.missing.isNotEmpty) {
+    lib.toast('队列「${queue.name}」有 ${r.missing.length} 个文件已丢失：${r.missing.map((e) => e.name).take(3).join('、')}');
+  }
+  if (r.items.isEmpty) return;
+  PlayQueue.i.seed(r.items, r.items.first);
+  PlaybackEngine.i.playItem(r.items.first);
+}
+
 /// 新建队列：以当前队列为种子，先问推荐组要不要一起加入。
 Future<void> _createQueueDialog(BuildContext context, PlayQueue q) async {
   final bar = context.findAncestorWidgetOfExactType<PlayBar>();
   if (bar == null) return;
   final lib = bar.lib;
   final seed = q.items;
-  final recs = recommendForQueue(seed: seed, library: lib.items, viewCounts: lib.viewCounts, favorites: lib.favorites);
-  final nameCtrl = TextEditingController(text: '队列 ${PlayQueueStore.i.queues.length + 1}');
+  final recs = recommendForQueue(
+      seed: seed,
+      library: lib.items,
+      viewCounts: lib.viewCounts,
+      favorites: lib.favorites);
+  final nameCtrl =
+      TextEditingController(text: '队列 ${PlayQueueStore.i.queues.length + 1}');
   final chosen = <int>{};
   final ok = await showDialog<bool>(
     context: context,
-    builder: (context) => StatefulBuilder(builder: (context, setState) => AlertDialog(
-      backgroundColor: Pal.bg2,
-      title: Text('新建播放队列', style: TextStyle(fontSize: 15, color: Pal.text)),
-      content: SizedBox(width: 440, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        TextField(controller: nameCtrl, style: TextStyle(fontSize: 13, color: Pal.text), decoration: const InputDecoration(labelText: '队列名')),
-        const SizedBox(height: 10),
-        Text('种子 ${seed.length} 项（只有音频、视频、动图能进队列）', style: Tx.faint.copyWith(fontSize: 11)),
-        if (recs.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Text('这些相关的文件要不要一起加入？', style: Tx.body2),
-          for (var i = 0; i < recs.length; i++)
-            CheckboxListTile(
-              dense: true, contentPadding: EdgeInsets.zero,
-              value: chosen.contains(i),
-              onChanged: (v) => setState(() => v == true ? chosen.add(i) : chosen.remove(i)),
-              title: Text('${recs[i].title} · ${recs[i].items.length} 项', style: Tx.body2),
-              subtitle: Text(recs[i].reason, style: Tx.faint.copyWith(fontSize: 10)),
-            ),
-        ],
-      ]))),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('创建')),
-      ],
-    )),
+    builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+              backgroundColor: Pal.bg2,
+              title: Text('新建播放队列',
+                  style: TextStyle(fontSize: 15, color: Pal.text)),
+              content: SizedBox(
+                  width: (MediaQuery.sizeOf(context).width - 96)
+                      .clamp(280.0, 440.0),
+                  child: SingleChildScrollView(
+                      child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        TextField(
+                            controller: nameCtrl,
+                            style: TextStyle(fontSize: 13, color: Pal.text),
+                            decoration:
+                                const InputDecoration(labelText: '队列名')),
+                        const SizedBox(height: 10),
+                        Text('种子 ${seed.length} 项（只有音频、视频、动图能进队列）',
+                            style: Tx.faint.copyWith(fontSize: 11)),
+                        if (recs.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          Text('这些相关的文件要不要一起加入？', style: Tx.body2),
+                          for (var i = 0; i < recs.length; i++)
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              value: chosen.contains(i),
+                              onChanged: (v) => setState(() =>
+                                  v == true ? chosen.add(i) : chosen.remove(i)),
+                              title: Text(
+                                  '${recs[i].title} · ${recs[i].items.length} 项',
+                                  style: Tx.body2),
+                              subtitle: Text(recs[i].reason,
+                                  style: Tx.faint.copyWith(fontSize: 10)),
+                            ),
+                        ],
+                      ]))),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('取消')),
+                TextButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('创建')),
+              ],
+            )),
   );
   if (ok != true) return;
   final extra = [for (final i in chosen) ...recs[i].items];
   final result = PlayQueueStore.i.create(nameCtrl.text, [...seed, ...extra]);
-  lib.toast('已创建队列「${result.queue.name}」，${result.accepted} 项${result.rejected > 0 ? '，拦下 ${result.rejected} 项不可播文件' : ''}');
+  lib.toast(
+      '已创建队列「${result.queue.name}」，${result.accepted} 项${result.rejected > 0 ? '，拦下 ${result.rejected} 项不可播文件' : ''}');
 }
 
 /// 管理队列：切换装载、看推荐一键加入、删除。
@@ -331,52 +450,89 @@ Future<void> _manageQueuesDialog(BuildContext context) async {
   PlayQueueStore.i.load();
   await showDialog<void>(
     context: context,
-    builder: (context) => AnimatedBuilder(animation: PlayQueueStore.i, builder: (context, _) {
-      final queues = PlayQueueStore.i.queues;
-      return AlertDialog(
-        backgroundColor: Pal.bg2,
-        title: Text('播放队列', style: TextStyle(fontSize: 15, color: Pal.text)),
-        content: SizedBox(width: 460, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (queues.isEmpty) Text('还没有保存的队列。用底栏队列菜单「新建队列」从当前队列创建。', style: Tx.faint.copyWith(fontSize: 11)),
-          for (final queue in queues) ...[
-            Row(children: [
-              Expanded(child: Text('${queue.name} · ${queue.itemIds.length} 项', style: Tx.body2)),
-              TextButton(onPressed: () {
-                final byId = {for (final e in lib.items) e.id: e};
-                final items = [for (final id in queue.itemIds) if (byId[id] != null) byId[id]!];
-                if (items.isEmpty) { lib.toast('队列「${queue.name}」里的文件在当前索引中找不到'); return; }
-                PlayQueue.i.seed(items, items.first);
-                Navigator.pop(context);
-                PlaybackEngine.i.playItem(items.first);
-              }, child: const Text('播放')),
-              IconButton(icon: Icon(Icons.delete_outline, size: 15, color: Pal.text3), tooltip: '删除队列', onPressed: () => PlayQueueStore.i.delete(queue.id)),
-            ]),
-            ..._recommendationRows(lib, queue),
-            const Divider(height: 16),
-          ],
-        ]))),
-        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))],
-      );
-    }),
+    builder: (context) => AnimatedBuilder(
+        animation: PlayQueueStore.i,
+        builder: (context, _) {
+          final queues = PlayQueueStore.i.queues;
+          return AlertDialog(
+            backgroundColor: Pal.bg2,
+            title:
+                Text('播放队列', style: TextStyle(fontSize: 15, color: Pal.text)),
+            content: SizedBox(
+                width:
+                    (MediaQuery.sizeOf(context).width - 96).clamp(280.0, 460.0),
+                child: SingleChildScrollView(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      if (queues.isEmpty)
+                        Text('还没有保存的队列。用底栏队列菜单「新建队列」从当前队列创建。',
+                            style: Tx.faint.copyWith(fontSize: 11)),
+                      for (final queue in queues) ...[
+                        Row(children: [
+                          Expanded(
+                              child: Text(
+                                  '${queue.name} · ${queue.itemIds.length} 项',
+                                  style: Tx.body2)),
+                          TextButton(
+                              onPressed: () {
+                                Navigator.pop(context);
+                                _loadNamedQueue(lib, queue);
+                              },
+                              child: const Text('播放')),
+                          IconButton(
+                              icon: Icon(Icons.delete_outline,
+                                  size: 15, color: Pal.text3),
+                              tooltip: '删除队列',
+                              onPressed: () =>
+                                  PlayQueueStore.i.delete(queue.id)),
+                        ]),
+                        ..._recommendationRows(lib, queue),
+                        const Divider(height: 16),
+                      ],
+                    ]))),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('关闭'))
+            ],
+          );
+        }),
   );
 }
 
 List<Widget> _recommendationRows(Library lib, NamedQueue queue) {
   final byId = {for (final e in lib.items) e.id: e};
-  final seed = [for (final id in queue.itemIds) if (byId[id] != null) byId[id]!];
-  final recs = recommendForQueue(seed: seed, library: lib.items, viewCounts: lib.viewCounts, favorites: lib.favorites);
+  final seed = [
+    for (final id in queue.itemIds)
+      if (byId[id] != null) byId[id]!
+  ];
+  final recs = recommendForQueue(
+      seed: seed,
+      library: lib.items,
+      viewCounts: lib.viewCounts,
+      favorites: lib.favorites);
   return [
     for (final rec in recs)
-      Padding(padding: const EdgeInsets.only(left: 12, top: 2), child: Row(children: [
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${rec.title} · ${rec.items.length} 项', style: Tx.body2.copyWith(fontSize: 11)),
-          Text(rec.reason, style: Tx.faint.copyWith(fontSize: 10)),
-        ])),
-        TextButton(onPressed: () {
-          final added = PlayQueueStore.i.addItems(queue.id, rec.items);
-          lib.toast('已加入 $added 项到「${queue.name}」');
-        }, child: const Text('一键加入')),
-      ])),
+      Padding(
+          padding: const EdgeInsets.only(left: 12, top: 2),
+          child: Row(children: [
+            Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                  Text('${rec.title} · ${rec.items.length} 项',
+                      style: Tx.body2.copyWith(fontSize: 11)),
+                  Text(rec.reason, style: Tx.faint.copyWith(fontSize: 10)),
+                ])),
+            TextButton(
+                onPressed: () {
+                  final added = PlayQueueStore.i.addItems(queue.id, rec.items);
+                  lib.toast('已加入 $added 项到「${queue.name}」');
+                },
+                child: const Text('一键加入')),
+          ])),
   ];
 }
 

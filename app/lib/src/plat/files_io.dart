@@ -80,6 +80,16 @@ Future<PickedFile?> localFileAt(String path) async {
   }
 }
 
+/// 路径上的原文件还在不在（异步 stat，不占主线程）。队列/影幕打开前用：
+/// 索引里有记录不等于文件还在，删了/移动了必须走丢失异常态。
+Future<bool> localFileExists(String path) async {
+  try { return await File(path).exists(); } catch (_) { return false; }
+}
+
+/// 桌面播放直读原文件路径交给 libmpv，不绕索引服务 HTTP：
+/// 服务没起/没缓存时，顺路径照样播得到原文件。
+String? directMediaSource(String absPath) => absPath;
+
 String? objectUrlFor(Uint8List bytes, String mime) => null;
 
 void revokeObjectUrl(String url) {}

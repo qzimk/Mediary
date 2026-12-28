@@ -723,15 +723,9 @@ class _VirtualGridState extends State<VirtualGrid> {
     final sw = BuildProbe.on ? (Stopwatch()..start()) : null;
     final result = LayoutBuilder(
       builder: (context, constraints) {
-        // 内容宽度 = 可用宽度 - 左留白 - 右留白 - 滚动区。
-        //
-        // 这里原来写死 `- 44`，而下面的 padding 是 Insets.xl（20）× 2 = 40：
-        // 网格比它该占的地方窄了 4px，右边缘永远比左边缘多出 4px 的空白。
-        // 现在右边在 20 之外再让 ScrollGutter（12）：滚动条贴窗口右缘画，
-        // 不给它留位置的话，最后列卡片的右缘会被那条横线压住。
-        final width = constraints.maxWidth -
-            Insets.xl -
-            (Insets.xl + ScrollGutter.visual);
+        // 内容宽度 = 可用宽度 - 左留白 - 右留白。滚动条在视口外占独立
+        // 轨道（ScrollMemory 并排布局），不占内容宽度、不用内容让位。
+        final width = constraints.maxWidth - Insets.xl - Insets.xl;
         if (width <= 0) return const SizedBox.shrink();
         final key = _key(width);
         if (_requestedKey != key) {
@@ -770,7 +764,7 @@ class _VirtualGridState extends State<VirtualGrid> {
         return SingleChildScrollView(
           controller: _controller,
           padding: const EdgeInsets.fromLTRB(
-              Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x5l),
+              Insets.xl, 0, Insets.xl, Insets.x5l),
           child: SizedBox(
             width: width,
             height: math.max(1, geometry.contentHeight),

@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../plat/net.dart';
+import '../plat/perms.dart';
 
 /// PRD 2.1 · File Access Layer, desktop backend.
 ///
@@ -41,24 +42,67 @@ class LocalService {
 
   /// Probe a small port range once per session. Returns true when a service
   /// answering with our tag is found.
-  static Future<bool> probe({bool force = false}) async {
-    if (_base != null && !force) return true;
-    _base = null;
-    for (final port in _cachedPorts ?? ports) {
-      final url = 'http://127.0.0.1:$port/api/health';
-      try {
-        final body =
-            await _getText(url, timeout: const Duration(milliseconds: 900));
-        if (body == null || !body.contains('"$tag"')) continue;
-        final platformMatch =
-            RegExp(r'"platform"\s*:\s*"([^"]+)"').firstMatch(body);
-        _base = 'http://127.0.0.1:$port';
-        _platform = platformMatch?.group(1);
-        _cachedPorts = [port];
-        return true;
-      } catch (_) {
-        continue;
+  static Future<bool>? _probeInFlight;
+  static DateTime _probeFailedAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 探活：并发去重 + 失败负缓存 5 秒 + 十端口并行。
+  /// 旧版串行十端口各等 900ms，服务不在时每次调用挂 ~9 秒；
+  /// 缩略图/封面逐卡调用会堆成连锁卡顿。负缓存内直接回 false 降级，
+  /// force（用户点连接/重试）绕过负缓存。
+  static Future<bool> probe({bool force = false}) {
+    if (_base != null && !force) return Future.value(true);
+    if (!force &&
+        DateTime.now().difference(_probeFailedAt) <
+            const Duration(seconds: 5)) {
+      return Future.value(false);
+    }
+    return _probeInFlight ??= _probeNow().whenComplete(() {
+      _probeInFlight = null;
+    });
+  }
+
+  static DateTime _autoStartAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static Future<bool> _probeNow() async {
+    if (await _probePorts()) return true;
+    // 旧端口失效（服务重启换了端口）：放开全范围再探一次，别误判不在。
+    if (_cachedPorts != null) {
+      _cachedPorts = null;
+      if (await _probePorts()) return true;
+    }
+    // 服务不在就自己拉起来：flutter run / 双击应用即带服务，用户不用单开。
+    // 拉起尝试有冷却，免得二进制缺失时每次探活都白等；拉起后轮询等它
+    // 绑端口（冷启动要读索引缓存，给足时间但有界）。
+    final now = DateTime.now();
+    if (now.difference(_autoStartAt) > const Duration(seconds: 30)) {
+      _autoStartAt = now;
+      if (await ServiceHost.start()) {
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          if (await _probePorts()) return true;
+        }
       }
+    }
+    _base = null;
+    _probeFailedAt = DateTime.now();
+    return false;
+  }
+
+  static Future<bool> _probePorts() async {
+    final candidates = _cachedPorts ?? ports;
+    final results = await Future.wait(candidates.map((port) async {
+      final body = await _getText('http://127.0.0.1:$port/api/health',
+          timeout: const Duration(milliseconds: 900));
+      return (port, body);
+    }));
+    for (final (port, body) in results) {
+      if (body == null || !body.contains('"$tag"')) continue;
+      final platformMatch =
+          RegExp(r'"platform"\s*:\s*"([^"]+)"').firstMatch(body);
+      _base = 'http://127.0.0.1:$port';
+      _platform = platformMatch?.group(1);
+      _cachedPorts = [port];
+      return true;
     }
     return false;
   }
@@ -143,13 +187,13 @@ class LocalService {
     if (!await probe()) return false;
     final result = await httpText(
         '$_base/api/excludes/remove?p=${Uri.encodeComponent(path)}',
-        method: 'POST');
+        method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
   static Future<bool> requestRescan() async {
     if (!await probe()) return false;
-    final result = await httpText('$_base/api/rescan', method: 'POST');
+    final result = await httpText('$_base/api/rescan', method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
@@ -161,14 +205,14 @@ class LocalService {
     final suffix = (drive == null || drive.isEmpty)
         ? ''
         : '?d=${Uri.encodeComponent(drive)}';
-    final result = await httpText('$_base/api/scan/start$suffix', method: 'POST');
+    final result = await httpText('$_base/api/scan/start$suffix', method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
   /// 取消正在跑的那一轮索引。服务端不会把已经扫完的目录丢掉。
   static Future<bool> cancelScan() async {
     if (!await probe()) return false;
-    final result = await httpText('$_base/api/scan/cancel', method: 'POST');
+    final result = await httpText('$_base/api/scan/cancel', method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
@@ -177,7 +221,7 @@ class LocalService {
     if (!await probe()) return false;
     final result = await httpText(
         '$_base/api/${pause ? 'pause' : 'resume'}',
-        method: 'POST');
+        method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
@@ -231,6 +275,7 @@ class LocalService {
     final result = await httpBytes(
       fileUrl(absPath),
       headers: maxBytes != null ? {'Range': 'bytes=0-${maxBytes - 1}'} : null,
+      timeout: const Duration(seconds: 15),
     );
     if (result == null) return null;
     // 206 = partial content served for a Range request.
@@ -240,7 +285,7 @@ class LocalService {
 
   static Future<String?> readText(String absPath) async {
     if (!await probe()) return null;
-    final result = await httpText(fileUrl(absPath));
+    final result = await httpText(fileUrl(absPath), timeout: const Duration(seconds: 15));
     if (result == null || result.status != 200) return null;
     return result.body;
   }
@@ -260,7 +305,7 @@ class LocalService {
       String absPath) async {
     if (!await probe()) return (settled: false, bytes: null);
     final result =
-        await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}');
+        await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}', timeout: const Duration(seconds: 8));
     if (result == null) return (settled: false, bytes: null);
     if (result.status == 200) return (settled: true, bytes: result.bytes);
     // 204 = 服务端确认这个文件里没有可取的图，是最终答案。
@@ -268,8 +313,60 @@ class LocalService {
     return (settled: false, bytes: null);
   }
 
+  /// 软件图标（缩略图规则第二档）：取不到内嵌预览的格式，显示能打开它的
+  /// 软件的图标（如 .psd → Photoshop）。服务端按本机已装软件识别，
+  /// 只传扩展名。204 = 本机没有可取的图标，是结论（settled）。
+  static Future<({bool settled, Uint8List? bytes})> appIconOf(
+      String ext) async {
+    if (!await probe()) return (settled: false, bytes: null);
+    final result = await httpBytes(
+        '$_base/api/appicon?ext=${Uri.encodeComponent(ext.toLowerCase())}',
+        timeout: const Duration(seconds: 8));
+    if (result == null) return (settled: false, bytes: null);
+    if (result.status == 200) return (settled: true, bytes: result.bytes);
+    if (result.status == 204) return (settled: true, bytes: null);
+    return (settled: false, bytes: null);
+  }
+
+  /// 网页截图（缩略图规则第一档，网页文件）：服务端借本机浏览器无头截图，
+  /// 不内置浏览器。204 = 截不到（无浏览器/打不开），是结论，落浏览器图标。
+  static Future<({bool settled, Uint8List? bytes})> webSnapOf(
+      String absPath) async {
+    if (!await probe()) return (settled: false, bytes: null);
+    final result = await httpBytes(
+        '$_base/api/websnap?p=${Uri.encodeComponent(absPath)}',
+        timeout: const Duration(seconds: 40));
+    if (result == null) return (settled: false, bytes: null);
+    if (result.status == 200) return (settled: true, bytes: result.bytes);
+    if (result.status == 204) return (settled: true, bytes: null);
+    return (settled: false, bytes: null);
+  }
+
+  /// 影幕高密波形（2026-12-28）：打开影幕即向服务要 1024 段峰值，
+  /// 服务端 isolate/ffmpeg 解析+落盘缓存，应用主线程只等结果。
+  /// null = 解析不出/服务未连，影幕退回索引 32 段包络。
+  static Future<List<double>?> waveOf(String absPath, {int segs = 1024}) async {
+    if (!await probe()) return null;
+    final text = await _getText(
+        '$_base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
+        timeout: const Duration(seconds: 45));
+    if (text == null) return null;
+    try {
+      final m = _decodeObject(text);
+      final raw = m['peaks'];
+      if (raw is! List || raw.isEmpty) return null;
+      return [
+        for (final v in raw) ((v as num).toDouble()).clamp(0.0, 1.0),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<String?> _getText(String url, {Duration? timeout}) async {
-    final result = await httpText(url, timeout: timeout);
+    // 无超时 = 服务假死时无限等待，所有路径默认 8 秒封顶。
+    final result =
+        await httpText(url, timeout: timeout ?? const Duration(seconds: 8));
     if (result == null || result.status != 200) return null;
     return result.body;
   }

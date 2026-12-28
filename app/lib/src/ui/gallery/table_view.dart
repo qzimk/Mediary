@@ -76,8 +76,8 @@ class _TableViewState extends State<TableView> {
   /// 按它的位移做同样的平移——表头与表体因此永远同步，不会「表头走了、格子没走」。
   final ScrollController _h = ScrollController();
 
-  /// 竖向滚动线悬停/拖动广播：SlimScrollbar 只接指针不画竖滑块，
-  /// 位置线由 ScrollLineIndicator 画（与其它视图同一套）。
+  /// 竖向滚动悬停/拖动广播：滚动杆形态位置线由 ScrollLineIndicator 画、
+  /// 经典形态比例滑块由 SlimScrollbar 画（自适应判据 scrollBarForm，与其它视图同一套）。
   final ValueNotifier<bool> _sbHot = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _sbDrag = ValueNotifier<bool>(false);
 
@@ -240,8 +240,8 @@ class _TableViewState extends State<TableView> {
         }
         _queueDockPublish();
         return Padding(
-          // 右缘只留 20：竖向滚动条装在外框里面（见 table_render 的 _frame），
-          // 外框因此整体向右多走了 12px，不再借外层 ScrollGutter 的轨道。
+          // 右缘只留 20：竖向滚动条装在外框右侧独立槽里（见 table_render），
+          // 在视口外，不占内容宽度。
           padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
           child: LayoutBuilder(
             builder: (context, lc) {

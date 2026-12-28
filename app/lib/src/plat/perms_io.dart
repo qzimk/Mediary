@@ -73,8 +73,16 @@ List<String> helperCandidates() {
     out.add('$dir/mediary_service');
     out.add('$dir/../../service/mediary_service');
     out.add('$dir/../../service/build/mediary_service');
+  } else if (Platform.isWindows) {
+    // 开发态 flutter run：exe 在 app/build/windows/x64/runner/Debug，
+    // 仓库根在其上六级。优先 service/build 里的那份——服务的缓存路径
+    // 按二进制位置推导（parent.parent/.cache），只有它落在 service/.cache，
+    // 与手动单开时同一份索引；Debug 里的副本会把缓存劈到 runner/.cache。
+    out.add('$dir\\..\\..\\..\\..\\..\\..\\service\\build\\mediary_service.exe');
+    // 安装态：二进制与应用 exe 同目录。
+    out.add('$dir\\mediary_service.exe');
+    out.add('$dir\\..\\..\\..\\service\\build\\mediary_service.exe');
   }
-  // Web / Windows 刻意留空：Windows 的启动链路已经验证过，不在这里另开一条。
   return out;
 }
 
@@ -98,9 +106,11 @@ class ServiceHost {
     if (_child != null) return true;
     final helper = findHelper();
     if (helper == null) return false;
-    try {
-      await Process.run('chmod', ['+x', helper]);
-    } catch (_) {}
+    if (!Platform.isWindows) {
+      try {
+        await Process.run('chmod', ['+x', helper]);
+      } catch (_) {}
+    }
     try {
       _child = await Process.start(
         helper,

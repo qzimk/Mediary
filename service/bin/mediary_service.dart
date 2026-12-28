@@ -20,9 +20,12 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:mediary_service/apply_update.dart';
+import 'package:mediary_service/app_icon.dart';
 import 'package:mediary_service/audio_probe.dart';
 import 'package:mediary_service/image_probe.dart';
 import 'package:mediary_service/query.dart';
+import 'package:mediary_service/web_snap.dart';
 
 const String kTag = 'mediary-local-scan';
 /// v3：条目多了 `t`（EXIF 拍摄时间）与 `c`（相机）。
@@ -1009,7 +1012,8 @@ const Set<String> _mediaExts = {
   'docx', 'doc', 'rtf', 'xlsx', 'xls', 'pptx', 'ppt', 'pps', 'ppsx', 'key',
   'odt', 'ods', 'odp',
   // web pages (kept: renderable page stays in the visual centre)
-  'html', 'htm',
+  // 网页快捷方式同规则收纳：能截图作缩略图，截不到显示浏览器图标。
+  'html', 'htm', 'url', 'webloc',
   // design / model
   'psd', 'ai', 'fig', 'sketch', 'glb', 'gltf', 'obj', 'fbx', 'stl',
   // 工程源文件（v3.10 起收纳）。只收「打开的工程」，不收编译/导入中间产物
@@ -1248,6 +1252,7 @@ class Scanner {
       rgb: pixel?.rgb24 ?? base?.rgb,
       luma: pixel?.luma100 ?? base?.luma,
       audio: audio,
+      audioProbed: kVideoAudioExts.contains(ext),
     );
   }
 
@@ -1474,7 +1479,7 @@ class Scanner {
         final prev = store.entries[path];
         // 视频旧条目没有音轨元数据（探针扩展前索引的）：不复用，重新探一次，
         // 否则听觉中心永远看不到带音轨视频。探过仍无音频的用 audioProbed 标记防反复探。
-        final needAudioReprobe = kVideoAudioExts.contains(ext) && prev != null && prev.audio == null && !prev.audioProbed;
+        final needAudioReprobe = kVideoAudioExts.contains(ext) && prev != null && !prev.audioProbed && (prev.audio == null || (prev.audio!.sampleRate == null && !prev.audio!.hasTrack));
         if (prev != null && prev.size == size && prev.modifiedMs == mtime && !needAudioReprobe) {
           found[path] = prev;
           _reused++;
@@ -1936,13 +1941,43 @@ class DirWatcher {
   final void Function(String drive, List<String> dirs, bool overflow) onEvent;
 
   final Map<String, Isolate> _isolates = {};
+  final Map<String, StreamSubscription<FileSystemEvent>> _subs = {};
   final Set<String> _dead = {};
 
-  bool watching(String drive) => _isolates.containsKey(drive);
+  bool watching(String drive) =>
+      _isolates.containsKey(drive) || _subs.containsKey(drive);
 
   Future<void> watchRoot(String root) async {
     final drive = driveKeyOf(root);
-    if (_isolates.containsKey(drive)) return;
+    if (_isolates.containsKey(drive) || _subs.containsKey(drive)) return;
+    if (!Platform.isWindows) {
+      // macOS FSEvents / Linux inotify：Dart Directory.watch(recursive) 在
+      // 两平台分别落到 FSEvents 与 inotify，事件同样只标脏目录。
+      final stats = kWatchStats.putIfAbsent(drive, () => WatchStats());
+      try {
+        final sub = Directory(root).watch(recursive: true).listen((e) {
+          stats.messages++;
+          stats.events++;
+          stats.lastAt = DateTime.now();
+          final p = e.path.replaceAll('\\', '/');
+          final cut = p.lastIndexOf('/');
+          onEvent(drive, [cut > 0 ? p.substring(0, cut) : root], false);
+        }, onError: (Object e) {
+          stats.fatal = true;
+          stats.error = '$e';
+          _dead.add(drive);
+          _subs.remove(drive);
+          onEvent(drive, const [], true);
+        });
+        _subs[drive] = sub;
+        stats.ready = true;
+        _log('watch · $drive: 递归监听中（${Platform.operatingSystem}）');
+      } catch (e) {
+        stats.error = '$e';
+        _log('watch · $drive 起不来：$e');
+      }
+      return;
+    }
     final rp = ReceivePort();
     final errors = ReceivePort();
     final stats = kWatchStats.putIfAbsent(drive, () => WatchStats());
@@ -2133,6 +2168,35 @@ Future<Map<String, dynamic>> permsPayload(ServiceConfig config) async {
   };
 }
 
+/// 并发闸：图标抽取/网页截图这类重活的上限。2026-12-28 卡死事故：
+/// 截图无上限时一屏网页卡同时起几十个无头浏览器，整机 CPU 打满。
+class _Gate {
+  _Gate(this.max);
+  final int max;
+  int _live = 0;
+  final List<Completer<void>> _waiting = <Completer<void>>[];
+  int get waiting => _waiting.length;
+
+  Future<T> run<T>(Future<T> Function() body) async {
+    if (_live < max) {
+      _live++;
+    } else {
+      final c = Completer<void>();
+      _waiting.add(c);
+      await c.future;
+    }
+    try {
+      return await body();
+    } finally {
+      if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete();
+      } else {
+        _live--;
+      }
+    }
+  }
+}
+
 class ApiServer {
   ApiServer(this.store, this.scanner);
 
@@ -2144,6 +2208,18 @@ class ApiServer {
   /// 封面内存缓存：key = 路径+大小+mtime 的摘要。null 值表示「这首歌确实没有
   /// 内嵌封面」，也缓存——否则每次滚动到这首都要再读一遍文件才知道没有。
   final Map<String, AudioCover?> _coverMem = {};
+
+  /// 软件图标内存缓存：扩展名 → PNG 字节（null = 本机没有可取的图标）。
+  /// 图标只取决于本机装了什么软件，与具体文件无关，所以按扩展名缓存，
+  /// 服务重启后重新识别（装/卸软件自然生效）。
+  final Map<String, Uint8List?> _appIconMem = {};
+
+  /// 图标/截图在飞去重 + 并发闸：同扩展名/同文件只算一次，
+  /// 图标最多 2 路 isolate、截图最多 1 个浏览器进程。
+  final Map<String, Future<Uint8List?>> _appIconFlight = {};
+  final Map<String, Future<Uint8List?>> _webSnapFlight = {};
+  final _Gate _iconGate = _Gate(2);
+  final _Gate _snapGate = _Gate(1);
 
   Future<void> bind() async {
     Object? lastError;
@@ -2298,6 +2374,15 @@ class ApiServer {
           return;
         case '/api/cover':
           await _cover(req, res);
+          return;
+        case '/api/appicon':
+          await _appIcon(req, res);
+          return;
+        case '/api/websnap':
+          await _webSnap(req, res);
+          return;
+        case '/api/wave':
+          await _wave(req, res);
           return;
         default:
           res.statusCode = HttpStatus.notFound;
@@ -2471,6 +2556,207 @@ class ApiServer {
 
     res.headers
       ..set('Content-Type', mime)
+      ..set('Cache-Control', 'public, max-age=604800')
+      ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
+    res.add(bytes);
+    await res.close();
+  }
+
+  /// 影幕高密波形：`GET /api/wave?p=<path>&segs=1024`（2026-12-28）。
+  ///
+  /// 索引期包络只有 32 段，影幕打开时按需高密解析（WAV 解 PCM、其它借
+  /// 本机 ffmpeg），结果落 `.waves/` 缓存；解析在 isolate 里跑，不堵事件
+  /// 循环。204 = 解析不出（无 ffmpeg/坏文件），影幕退回索引包络，不重试风暴。
+  Future<void> _wave(HttpRequest req, HttpResponse res) async {
+    final raw = req.uri.queryParameters['p'];
+    if (raw == null || raw.isEmpty) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'error': 'missing p'});
+      return;
+    }
+    final path = raw.replaceAll('\\', '/');
+    if (!store.entries.containsKey(path)) {
+      res.statusCode = HttpStatus.forbidden;
+      await _json(res, {'error': 'not indexed'});
+      return;
+    }
+    final file = File(path);
+    if (!file.existsSync()) {
+      res.statusCode = HttpStatus.notFound;
+      await _json(res, {'error': 'file missing'});
+      return;
+    }
+    final segs = (int.tryParse(req.uri.queryParameters['segs'] ?? '') ?? 1024)
+        .clamp(64, 4096);
+    final stat = file.statSync();
+    final key =
+        '${_coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch)}-$segs';
+    final sep = Platform.pathSeparator;
+    final dir = Directory(
+        '${File(Platform.script.toFilePath()).parent.parent.path}$sep.waves');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final cache = File('${dir.path}$sep$key.json');
+    final none = File('${dir.path}$sep$key.none');
+    if (cache.existsSync()) {
+      res.headers.set('Content-Type', 'application/json; charset=utf-8');
+      res.add(cache.readAsBytesSync());
+      await res.close();
+      return;
+    }
+    if (none.existsSync()) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    }
+    final peaks = await Isolate.run(() => probeWavePeaks(path, segs: segs));
+    if (peaks == null || peaks.isEmpty) {
+      try {
+        none.writeAsStringSync('');
+      } catch (_) {}
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    }
+    final body = jsonEncode({
+      'segs': peaks.length,
+      'peaks': [for (final v in peaks) double.parse(v.toStringAsFixed(3))],
+    });
+    try {
+      cache.writeAsStringSync(body);
+    } catch (_) {}
+    res.headers.set('Content-Type', 'application/json; charset=utf-8');
+    res.write(body);
+    await res.close();
+  }
+
+  /// 软件图标：`GET /api/appicon?ext=psd`（缩略图规则第二档）。
+  ///
+  /// 只收扩展名、不收路径：图标取决于本机装了什么软件，与具体文件无关。
+  /// 取不到回 204——「本机没有可取的图标」是结论，前端据此画类型字形，
+  /// 不反复重试。识别逻辑见 `lib/app_icon.dart`。
+  Future<void> _appIcon(HttpRequest req, HttpResponse res) async {
+    final ext = (req.uri.queryParameters['ext'] ?? '').toLowerCase();
+    if (!RegExp(r'^[a-z0-9]{1,12}$').hasMatch(ext)) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'error': 'bad ext'});
+      return;
+    }
+    Uint8List? bytes;
+    if (_appIconMem.containsKey(ext)) {
+      bytes = _appIconMem[ext];
+    } else {
+      // 注册表 + 图标抽取是同步 FFI，挪到 isolate，别堵索引接口；
+      // 同扩展名在飞只算一次，最多 2 路并发。
+      bytes = await _appIconFlight.putIfAbsent(ext, () async {
+        try {
+          final got =
+              await _iconGate.run(() => Isolate.run(() => appIconPng(ext)));
+          _appIconMem[ext] = got;
+          return got;
+        } finally {
+          _appIconFlight.remove(ext);
+        }
+      });
+    }
+    if (bytes == null || bytes.isEmpty) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    }
+    res.headers
+      ..set('Content-Type', 'image/png')
+      ..set('Cache-Control', 'public, max-age=604800')
+      ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
+    res.add(bytes);
+    await res.close();
+  }
+
+  /// 网页截图：`GET /api/websnap?p=<path>`（缩略图规则第一档，网页文件）。
+  ///
+  /// 不内置浏览器：借本机已装浏览器无头截图。只服务索引内文件；
+  /// .url/.webloc 先解析目标 URL，本地 html 直接截文件。
+  /// 结果落盘 `.websnaps/`，失败记 `.none` 不反复起浏览器进程。
+  Future<void> _webSnap(HttpRequest req, HttpResponse res) async {
+    final raw = req.uri.queryParameters['p'];
+    if (raw == null || raw.isEmpty) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'error': 'missing p'});
+      return;
+    }
+    final path = raw.replaceAll('\\', '/');
+    if (!store.entries.containsKey(path)) {
+      res.statusCode = HttpStatus.forbidden;
+      await _json(res, {'error': 'not indexed'});
+      return;
+    }
+    final file = File(path);
+    if (!file.existsSync()) {
+      res.statusCode = HttpStatus.notFound;
+      await _json(res, {'error': 'file missing'});
+      return;
+    }
+    final stat = file.statSync();
+    final key = _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
+    final dir = Directory(
+        '${File(Platform.script.toFilePath()).parent.parent.path}${Platform.pathSeparator}.websnaps');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final sep = Platform.pathSeparator;
+    final img = File('${dir.path}$sep$key.png');
+    final none = File('${dir.path}$sep$key.none');
+    Uint8List? bytes;
+    if (img.existsSync()) {
+      bytes = img.readAsBytesSync();
+    } else if (none.existsSync()) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    } else {
+      final ext = path.split('.').last.toLowerCase();
+      String? target;
+      var isLocal = false;
+      if (ext == 'html' || ext == 'htm') {
+        target = path;
+        isLocal = true;
+      } else if (ext == 'url' || ext == 'webloc') {
+        final head = await file.openRead(0, 65536).fold<BytesBuilder>(
+            BytesBuilder(), (b, chunk) => b..add(chunk));
+        target = parseWebShortcut(ext, head.toBytes());
+      }
+      if (target == null) {
+        bytes = null;
+      } else if (!_webSnapFlight.containsKey(key) &&
+          _snapGate.waiting >= 4) {
+        // 排队已满：回 503 让前端负缓存一阵再试，不写 .none
+        // （不是截不到，是现在太忙），更不新起浏览器进程。
+        res.statusCode = HttpStatus.serviceUnavailable;
+        await res.close();
+        return;
+      } else {
+        // 同文件在飞只截一次；全局最多 1 个无头浏览器。
+        bytes = await _webSnapFlight.putIfAbsent(key, () async {
+          try {
+            return await _snapGate
+                .run(() => snapWebPage(target!, isLocalFile: isLocal));
+          } finally {
+            _webSnapFlight.remove(key);
+          }
+        });
+      }
+      try {
+        if (bytes != null) {
+          img.writeAsBytesSync(bytes, flush: true);
+        } else {
+          none.writeAsStringSync('');
+        }
+      } catch (_) {}
+    }
+    if (bytes == null || bytes.isEmpty) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    }
+    res.headers
+      ..set('Content-Type', 'image/png')
       ..set('Cache-Control', 'public, max-age=604800')
       ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
     res.add(bytes);
@@ -2677,6 +2963,17 @@ String _setBackgroundPriority() {
 }
 
 Future<void> main(List<String> args) async {
+  // 静默更新 helper 模式：应用退出后由本二进制的临时副本等旧进程退出、
+  // 静默安装、拉起新版，全程无窗口（见 lib/apply_update.dart）。
+  final applyUpdate = parseApplyUpdateArgs(args);
+  if (applyUpdate != null) {
+    exit(await runApplyUpdate(
+      installerPath: applyUpdate.installer,
+      parentPid: applyUpdate.parentPid,
+      appExe: applyUpdate.app,
+      appImagePath: applyUpdate.appImage,
+    ));
+  }
   final priorityLabel = _setBackgroundPriority();
   final cliRoots = args.where((a) => a.startsWith('--root=')).map((a) => a.substring(7).replaceAll('\\', '/')).toList();
   final cliWorkers = args

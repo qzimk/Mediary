@@ -443,9 +443,7 @@ extension on _TableViewState {
               borderRadius: BorderRadius.circular(Radii.chip),
             ),
             clipBehavior: Clip.antiAlias,
-            child: item.hasFrameThumb
-                ? ContentThumb(item: item, thumbs: widget.thumbs, dense: true)
-                : Icon(item.kind.icon, size: 15, color: Pal.text3),
+            child: ContentThumb(item: item, thumbs: widget.thumbs, dense: true),
           ),
           const SizedBox(width: 10),
           Expanded(

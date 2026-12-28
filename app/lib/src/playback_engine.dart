@@ -18,7 +18,7 @@ import 'play_queue.dart';
 ///
 /// 音频走这里（libmpv 单例，见 plat/dom_io.dart 的 openAudioClip）。
 /// 视频和动图需要画面，仍走预览打开；队列里点到它们时由调用方开预览。
-class PlaybackEngine extends ChangeNotifier {
+class PlaybackEngine extends ChangeNotifier with SafeNotify {
   PlaybackEngine._();
 
   static final PlaybackEngine i = PlaybackEngine._();
@@ -33,6 +33,8 @@ class PlaybackEngine extends ChangeNotifier {
   MediaItem? current;
   bool playing = false;
   bool boot = false;
+  /// 播放失败的异常态文案（文件丢失等），null=无异常。UI 显示+清出队列。
+  String? error;
   double pos = 0;
   double dur = 0;
   double volume = 0.85;
@@ -116,7 +118,11 @@ class PlaybackEngine extends ChangeNotifier {
   }
 
   Future<String?> _urlFor(MediaItem item) async {
-    if (item.absPath != null) return LocalService.fileUrl(item.absPath!);
+    if (item.absPath != null) {
+      // 顺路径直读原文件，不依赖索引服务/缓存；文件不在=丢失异常。
+      if (!await localFileExists(item.absPath!)) return null;
+      return directMediaSource(item.absPath!) ?? LocalService.fileUrl(item.absPath!);
+    }
     if (item.file != null) {
       return objectUrlFor(await item.file!.readBytes(), item.mime);
     }
@@ -152,6 +158,7 @@ class PlaybackEngine extends ChangeNotifier {
       onStageToggle = null;
     }
     current = item;
+    error = null;
     boot = true;
     pos = startAt;
     dur = item.duration ?? 0;
@@ -165,9 +172,15 @@ class PlaybackEngine extends ChangeNotifier {
     _clip = url == null ? null : openAudioClip(url, volume: volume, equalizer: eq);
     boot = false;
     if (_clip == null) {
+      playing = false;
+      item.missing = item.absPath != null;
+      error = item.absPath != null
+          ? '文件已丢失：${item.name}（${item.absPath} 不在了，可能已删除或移动）'
+          : '无法播放：${item.name}';
       notifyListeners();
       return;
     }
+    item.missing = false;
     _clip!.setRate?.call(rate);
     if (startAt > 0) _clip!.seek(startAt);
     if (autoplay) _clip!.play();
@@ -295,6 +308,7 @@ class PlaybackEngine extends ChangeNotifier {
     if (_url != null) revokeObjectUrl(_url!);
     _url = null;
     current = null;
+    error = null;
     playing = false;
     pos = 0;
     dur = 0;

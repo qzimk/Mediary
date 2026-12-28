@@ -215,7 +215,9 @@ class _MediaCardState extends State<MediaCard> {
                     // ContentThumb 的音频版式自己写（宽条写右侧、方图写底部、
                     // 波形卡写渐变底）。再叠一层「文件名 + 音频 · 1.09 MB」
                     // 就是同一张卡上两套字，行式瀑布流里会直接压住波形。
-                    if (item.kind != MediaKind.audio)
+                    // 文本层级卡同理跳过：名字/描述/体积/时间都在卡头，
+                    // 底部再压一层只会盖住内部文本框。
+                    if (item.kind != MediaKind.audio && !isFramedText(item))
                       Positioned.fill(
                       child: AnimatedOpacity(
                         duration: Motion.hoverIn,
@@ -241,9 +243,9 @@ class _MediaCardState extends State<MediaCard> {
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // 其它可预览文件的卡片已经把文件名放在首位，
-                                  // 这里不再重复名字，只补充体积与时间。
-                                  if (!isOther(item)) ...[
+                                  // 文本层级卡已在上面整层跳过；走到这里的
+                                  // 卡面没有名字，必须在这里写。
+                                  if (true) ...[
                                     Text(
                                       item.name,
                                       maxLines: 1,
@@ -341,6 +343,20 @@ class _MediaCardState extends State<MediaCard> {
                       ),
                     ),
 
+                    if (item.missing)
+                      Positioned(
+                        top: 6,
+                        left: 36,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(color: Pal.mediaScrimSoft, borderRadius: BorderRadius.circular(Radii.chip)),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.error_outline, size: 11, color: Pal.inkStrong),
+                            const SizedBox(width: 3),
+                            Text('已丢失', style: TextStyle(fontSize: 10, color: Pal.inkStrong)),
+                          ]),
+                        ),
+                      ),
                     Positioned(
                       top: 6,
                       right: 6,

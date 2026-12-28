@@ -76,7 +76,7 @@ class MonthGrid extends StatelessWidget {
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(
-          Insets.xl, Insets.sm, Insets.xl + ScrollGutter.visual, Insets.x6l),
+          Insets.xl, Insets.sm, Insets.xl, Insets.x6l),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

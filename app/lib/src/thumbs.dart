@@ -12,8 +12,10 @@ import 'models.dart';
 import 'classify.dart';
 import 'imps/audition.dart';
 import 'imps/cover.dart';
+import 'imps/embedded_preview.dart';
 import 'imps/local_service.dart';
 import 'imps/mesh.dart';
+import 'imps/office_peek.dart';
 import 'imps/mesh_texture.dart';
 import 'imps/zip.dart';
 import 'perf.dart';
@@ -598,9 +600,11 @@ class ThumbEngine {
       case MediaKind.model:
         return true;
       case MediaKind.office:
-        return kPresentationExts.contains(item.ext) || item.isTextLike;
+        return kPresentationExts.contains(item.ext) ||
+            kEmbeddedPreviewExts.contains(item.ext) ||
+            item.isTextLike;
       default:
-        return item.isTextLike;
+        return item.isTextLike || kEmbeddedPreviewExts.contains(item.ext);
     }
   }
 
@@ -744,9 +748,14 @@ class ThumbEngine {
       case MediaKind.model:
         break;
       case MediaKind.office:
-        if (!kPresentationExts.contains(item.ext)) return null;
+        if (!kPresentationExts.contains(item.ext) &&
+            !kEmbeddedPreviewExts.contains(item.ext)) {
+          return null;
+        }
       default:
-        return null;
+        // 内嵌预览（PSD 合成图 / zip 包内 preview / Blender REND）也是
+        // 文件内容的纯函数，同样进磁盘缓存。
+        if (!kEmbeddedPreviewExts.contains(item.ext)) return null;
     }
     // 目标参数进键：解码宽度变了（`_thumbW` 依赖索引里的原始宽高）旧图不能
     // 直接拿来用；`params` 里带上类别与扩展名，不同管线的产物不互相冒充。
@@ -796,10 +805,19 @@ class ThumbEngine {
           if (kPresentationExts.contains(item.ext)) {
             return await _deckThumb(item);
           }
+          if (kEmbeddedPreviewExts.contains(item.ext)) {
+            return await _embeddedThumb(item);
+          }
           if (item.isTextLike) return await _textThumb(item);
           return _placeholder(item);
         default:
           if (item.isTextLike) return await _textThumb(item);
+          // 缩略图规则第一档：设计稿 / 工程文件能取内嵌预览就取
+          // （PSD 合成图、Sketch/Krita 包内 preview、Blender REND…）；
+          // 取不到回占位，卡片再落第二档软件图标。
+          if (kEmbeddedPreviewExts.contains(item.ext) || item.ext == 'ai') {
+            return await _embeddedThumb(item);
+          }
           return _placeholder(item);
       }
     } catch (e) {
@@ -821,9 +839,11 @@ class ThumbEngine {
       case MediaKind.video:
         return true;
       case MediaKind.office:
-        return kPresentationExts.contains(item.ext);
+        return kPresentationExts.contains(item.ext) ||
+            kEmbeddedPreviewExts.contains(item.ext);
       default:
-        return false;
+        // 内嵌预览要读整包（zip 中央目录在尾部），按重型串行限流。
+        return kEmbeddedPreviewExts.contains(item.ext);
     }
   }
 
@@ -1602,8 +1622,9 @@ class ThumbEngine {
     final split = const LineSplitter().convert(text);
     item.lineCount = split.length;
     item.language = languageOf(item.ext);
+    // 40 行：文本卡内部框按槽高排版，高卡能排二十来行，16 行会空着底。
     final head = split
-        .take(16)
+        .take(40)
         .map((l) => l.length > 90 ? '${l.substring(0, 90)}…' : l)
         .join('\n')
         .trim();
@@ -1630,10 +1651,14 @@ class ThumbEngine {
   }
 
   Future<ThumbResult> _pdfThumb(MediaItem item) async {
-    final bytes = await _bytesOf(item);
-    _sniff(item, bytes);
+    // 本地文件走路径直渲首页，大 PDF 不整份读进内存；渲染失败（无 pdfium/
+    // 加密/坏文件）标 failed，卡片落第二档软件图标（Acrobat 等），不落空。
+    final path = item.absPath;
+    final bytes =
+        (path == null || path.isEmpty) ? await _bytesOf(item) : null;
+    if (bytes != null) _sniff(item, bytes);
     try {
-      final r = await renderPdfPage(bytes);
+      final r = await renderPdfPage(bytes, path: path);
       if (r == null) throw StateError('pdf renderer unavailable');
       return ThumbResult(
         bytes: r.png,
@@ -1678,26 +1703,20 @@ class ThumbEngine {
   /// already embedded in the package. When there is none, we fall back to a
   /// placeholder rather than pretending to show the deck.
   Future<ThumbResult> _deckThumb(MediaItem item) async {
-    if (item.size > 96 * 1024 * 1024) return _placeholder(item);
+    if (item.size > 48 * 1024 * 1024) return _placeholder(item);
     final bytes = await _bytesOf(item);
     _sniff(item, bytes);
 
-    final entry = zipFind(bytes, kOfficePreviewNames);
-    if (entry == null) return _placeholder(item);
+    final raw = bytes.length > 1024 * 1024
+        ? await compute(_deckPreviewBytes, bytes)
+        : await _deckPreviewBytes(bytes);
+    if (raw == null) return _placeholder(item);
 
-    Uint8List? raw;
-    if (entry.isStored) {
-      raw = entry.data;
-    } else if (entry.isDeflated) {
-      raw = await inflateRaw(entry.data);
-    }
-    if (raw == null || !isDecodableImage(raw)) return _placeholder(item);
-
-    final codec = await ui.instantiateImageCodec(raw);
-    final frame = await codec.getNextFrame();
-    final w = frame.image.width, h = frame.image.height;
-    frame.image.dispose();
-    codec.dispose();
+    final buffer = await ui.ImmutableBuffer.fromUint8List(raw);
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final w = descriptor.width, h = descriptor.height;
+    descriptor.dispose();
+    buffer.dispose();
     if (w <= 0 || h <= 0) return _placeholder(item);
 
     item.deckPreview = true;
@@ -1710,6 +1729,205 @@ class ThumbEngine {
     );
   }
 
+  /* ---------------- 内嵌预览 / 软件图标 ----------------
+     缩略图生成规则（2026-12-28 业主定）：文档 / 设计稿 / 工程文件，
+     能生成缩略图（视觉稿）就生成；不能生成的取能打开它的软件的图标，
+     多软件时识别本机装了哪个。第一档在这里，第二档走服务端
+     `/api/appicon`（见 [appIconFor]），再不行卡片画类型字形。 */
+
+  Future<ThumbResult> _embeddedThumb(MediaItem item) async {
+    // zip 容器要读完整文件找中央目录；PSD/Blender 预览在前部，只读前缀，
+    // 大工程文件不整包进内存。
+    final isZip = isZipPreviewExt(item.ext);
+    // 上限收紧（2026-12-28 卡死事故）：整包读进内存再同步扫描，几十 MB
+    // 一张、bulk 串行也够把主线程钉住。超限直接落软件图标档。
+    if (isZip && item.size > 48 * 1024 * 1024) return _placeholder(item);
+    final bytes = await _bytesOf(item,
+        maxBytes: isZip ? null : 16 * 1024 * 1024);
+    _sniff(item, bytes);
+    // AI 多数是 PDF 兼容格式：按 PDF 首页渲染，就是它的视觉稿。
+    if (item.ext == 'ai' &&
+        bytes.length > 4 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46) {
+      try {
+        final r = await renderPdfPage(bytes);
+        if (r != null) {
+          return ThumbResult(
+            bytes: r.png,
+            aspect: r.height <= 0 ? 0.72 : (r.height / r.width).toDouble(),
+            color: '#181818',
+            width: r.width.toInt(),
+            height: r.height.toInt(),
+          );
+        }
+      } catch (_) {}
+      return _placeholder(item);
+    }
+    // 提取（扫 zip 中央目录/PSD 资源链 + inflate）是同步重活：大包移
+    // isolate，绝不压 UI 主线程；小包直接跑省一次拷贝。
+    final foundBytes = bytes.length > 1024 * 1024
+        ? await compute(_extractEmbeddedBytes, (item.ext, bytes))
+        : await _extractEmbeddedBytes((item.ext, bytes));
+    if (foundBytes == null) {
+      // 包内 preview 没有：表格/文档解析首表/首段当内容图
+      // （xlsx 能截到表内图就截，截不到卡片落 Excel 图标）。
+      await _officePeek(item, bytes);
+      return _placeholder(item);
+    }
+    final found = EmbeddedPreview(foundBytes);
+    // 只读图头拿真实宽高校验可解码，不整图解码一帧（预览图可能是
+    // 几千像素，整图解码只为量尺寸是纯浪费）。
+    try {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(found.bytes);
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width, h = descriptor.height;
+      descriptor.dispose();
+      buffer.dispose();
+      if (w <= 0 || h <= 0) return _placeholder(item);
+      return ThumbResult(
+        bytes: found.bytes,
+        aspect: w / h,
+        width: w,
+        height: h,
+        color: _hueColor(item),
+      );
+    } catch (_) {
+      return _placeholder(item);
+    }
+  }
+
+  /// xlsx/ods 首表、docx/odt 首段 → item.textPeek（卡面内容图）。
+  /// 只读包内 XML 条目，inflate 走平台层，不占主线程同步解压大包：
+  /// 条目解压后上限 4MB，超限放弃落图标。
+  Future<void> _officePeek(MediaItem item, Uint8List bytes) async {
+    if (item.textPeek != null) return;
+    Future<String?> entryText(List<String> names) async {
+      final e = zipFind(bytes, names);
+      if (e == null || e.uncompressedSize > 4 * 1024 * 1024) return null;
+      final raw = e.isStored
+          ? e.data
+          : e.isDeflated
+              ? await inflateRaw(e.data)
+              : null;
+      if (raw == null) return null;
+      return utf8.decode(raw, allowMalformed: true);
+    }
+
+    try {
+      String? peek;
+      switch (item.ext) {
+        case 'xlsx':
+          final sheet = await entryText(
+              ['xl/worksheets/sheet1.xml', 'xl/worksheets/sheet.xml']);
+          if (sheet != null) {
+            peek = xlsxPeek(await entryText(['xl/sharedStrings.xml']), sheet);
+          }
+        case 'docx':
+          final doc = await entryText(['word/document.xml']);
+          if (doc != null) peek = docxPeek(doc);
+        case 'odt':
+          final c = await entryText(['content.xml']);
+          if (c != null) peek = odfPeek(c, table: false);
+        case 'ods':
+          final c = await entryText(['content.xml']);
+          if (c != null) peek = odfPeek(c, table: true);
+      }
+      if (peek != null && peek.trim().isNotEmpty) item.textPeek = peek;
+    } catch (_) {}
+  }
+
+  /// 软件图标缓存：扩展名 → PNG（null = 本机没有可取的图标，已定论）。
+  /// 图标只取决于本机软件，一种格式全库共用一份。
+  ///
+  /// 限流与负缓存（2026-12-28 卡死事故）：此前图标/截图不走任何队列，
+  /// 一屏网页卡同时起几十个无头浏览器、服务旧版 404 时每张卡重建都
+  /// 重试，CPU 打满整机。现在：图标最多 2 路、截图最多 1 路且排队
+  /// 超过 4 直接放弃本轮；未定论失败（404/超时/服务未连）负缓存
+  /// 一段时间，绝不重试风暴。
+  final Map<String, Uint8List?> _appIconCache = {};
+  final Map<String, Future<Uint8List?>> _appIconPending = {};
+  final Map<String, DateTime> _appIconRetryAt = {};
+  final _Gate _iconGate = _Gate(2);
+  final _Gate _snapGate = _Gate(1);
+
+  Future<Uint8List?> appIconFor(String ext) {
+    final e = ext.toLowerCase();
+    if (_appIconCache.containsKey(e)) {
+      return Future.value(_appIconCache[e]);
+    }
+    final retryAt = _appIconRetryAt[e];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) {
+      return Future.value(null);
+    }
+    return _appIconPending.putIfAbsent(e, () async {
+      try {
+        final r = await _iconGate.run(() => LocalService.appIconOf(e));
+        if (r.settled) {
+          _appIconCache[e] = r.bytes;
+          _appIconRetryAt.remove(e);
+        } else {
+          _appIconRetryAt[e] =
+              DateTime.now().add(const Duration(seconds: 60));
+        }
+        return r.bytes;
+      } catch (_) {
+        _appIconRetryAt[e] = DateTime.now().add(const Duration(seconds: 60));
+        return null;
+      } finally {
+        _appIconPending.remove(e);
+      }
+    });
+  }
+
+  /// 网页截图缓存：条目 id → PNG（null = 截不到，已定论，落浏览器图标）。
+  final Map<String, Uint8List?> _webSnapCache = {};
+  final Map<String, Future<Uint8List?>> _webSnapPending = {};
+  final Map<String, DateTime> _webSnapRetryAt = {};
+
+  Future<Uint8List?> webSnapFor(MediaItem item) {
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return Future.value(null);
+    if (_webSnapCache.containsKey(item.id)) {
+      return Future.value(_webSnapCache[item.id]);
+    }
+    final retryAt = _webSnapRetryAt[item.id];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) {
+      return Future.value(null);
+    }
+    if (!_webSnapPending.containsKey(item.id) && _snapGate.waiting >= 4) {
+      // 截图是起浏览器进程的重活：一屏网页卡不许排几十个。放弃本轮，
+      // 30 秒后卡片重建/停手再试，先落浏览器图标。
+      _webSnapRetryAt[item.id] =
+          DateTime.now().add(const Duration(seconds: 30));
+      return Future.value(null);
+    }
+    return _webSnapPending.putIfAbsent(item.id, () async {
+      try {
+        final r = await _snapGate.run(() => LocalService.webSnapOf(path));
+        if (r.settled) {
+          _webSnapCache[item.id] = r.bytes;
+          _webSnapRetryAt.remove(item.id);
+          while (_webSnapCache.length > 96) {
+            _webSnapCache.remove(_webSnapCache.keys.first);
+          }
+        } else {
+          _webSnapRetryAt[item.id] =
+              DateTime.now().add(const Duration(seconds: 120));
+        }
+        return r.bytes;
+      } catch (_) {
+        _webSnapRetryAt[item.id] =
+            DateTime.now().add(const Duration(seconds: 120));
+        return null;
+      } finally {
+        _webSnapPending.remove(item.id);
+      }
+    });
+  }
+
   /* ---------------- 3D models ---------------- */
   /// 3D files are visual, so they must produce a real picture. We read the mesh
   /// and rasterise a three-quarter view ourselves — no WebGL context per card,
@@ -1718,6 +1936,8 @@ class ThumbEngine {
   /// 缩略图也带文件自带的材质：白模在网格里根本分不清是哪个文件。贴图只解
   /// 一张 256 见方（见 `imps/mesh_texture.dart`），解不出来就退回基色。
   Future<ThumbResult> _modelThumb(MediaItem item) async {
+    // Blender 没有内置网格解析器，但文件自带 REND 缩略图，先取它。
+    if (item.ext == 'blend') return _embeddedThumb(item);
     // A thumbnail is not worth decoding a huge scene for.
     if (item.size > 64 * 1024 * 1024) return _placeholder(item);
     final bytes = await _bytesOf(item);
@@ -1788,6 +2008,41 @@ class _PrefetchJob {
   final bool heavy;
 }
 
+/// 演示稿包内首页图提取（isolate 入口，同上）。
+Future<Uint8List?> _deckPreviewBytes(Uint8List bytes) async {
+  final entry = zipFind(bytes, kOfficePreviewNames);
+  if (entry == null) return null;
+  Uint8List? raw;
+  if (entry.isStored) {
+    raw = entry.data;
+  } else if (entry.isDeflated) {
+    if (entry.uncompressedSize > 16 * 1024 * 1024) return null;
+    raw = await inflateRaw(entry.data);
+  }
+  if (raw == null || !isDecodableImage(raw)) return null;
+  return raw;
+}
+
+/// 内嵌预览提取的 isolate 入口：扫包 + inflate 都在这里，不占 UI 线程。
+Future<Uint8List?> _extractEmbeddedBytes((String, Uint8List) job) async {
+  final (ext, bytes) = job;
+  final direct = extractEmbeddedPreview(ext, bytes);
+  if (direct != null) return direct.bytes;
+  if (!isZipPreviewExt(ext)) return null;
+  final entry = embeddedPreviewEntry(ext, bytes);
+  if (entry == null) return null;
+  Uint8List? raw;
+  if (entry.isStored) {
+    raw = entry.data;
+  } else if (entry.isDeflated) {
+    // 预览图本身过大就不解：缩略图用不上几十 MB 的原图。
+    if (entry.uncompressedSize > 16 * 1024 * 1024) return null;
+    raw = await inflateRaw(entry.data);
+  }
+  if (raw == null || !isDecodableImage(raw)) return null;
+  return raw;
+}
+
 class _ThumbPixels {
   _ThumbPixels(this.rgba, this.width, this.height);
   final Uint8List rgba;
@@ -1805,6 +2060,34 @@ class _ThumbPixels {
 ///
 /// 这些活不是「解一张图」而是起 ffmpeg / PDF 光栅 / 模型渲染，6 路并发就是
 /// 6 个 CPU 密集进程。用户要快，但也不能让一屏视频把机器打死。
+/// 简单信号量：图标抽取/网页截图的并发上限（见 appIconFor 注释）。
+class _Gate {
+  _Gate(this.max);
+  final int max;
+  int _live = 0;
+  final List<Completer<void>> _waiting = <Completer<void>>[];
+  int get waiting => _waiting.length;
+
+  Future<T> run<T>(Future<T> Function() body) async {
+    if (_live < max) {
+      _live++;
+    } else {
+      final c = Completer<void>();
+      _waiting.add(c);
+      await c.future;
+    }
+    try {
+      return await body();
+    } finally {
+      if (_waiting.isNotEmpty) {
+        _waiting.removeAt(0).complete();
+      } else {
+        _live--;
+      }
+    }
+  }
+}
+
 class _HeavyGate {
   _HeavyGate._();
 

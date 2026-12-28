@@ -128,6 +128,7 @@ class Library extends ChangeNotifier {
   /// 重复 / 相似图片报告。null = 还没取过。
   DupReport? dups;
   bool dupsLoading = false;
+  String? dupsError;
 
   String? filterCategory;
   bool filterFav = false;
@@ -722,6 +723,7 @@ class Library extends ChangeNotifier {
 
   // ---- collections / classification state ----
   List<ManualCollection> manualCollections = [];
+  List<UserCategory> userCategories = [];
   Map<String, bool> smartPinned = {};
   Map<String, bool> smartHidden = {};
   final Set<String> _dismissed = {};
@@ -836,7 +838,7 @@ class Library extends ChangeNotifier {
     final raw = Uri.base.queryParameters['limit'];
     if (raw == 'all') return 0;
     final n = int.tryParse(raw ?? '');
-    return (n != null && n > 0) ? n : 5000;
+    return (n != null && n > 0) ? n : 0; // 默认全量：5000 切片会把排在后面的带音轨视频等整类吞掉
   }
 
   /* ---------------- 存储源 = scope ----------------
@@ -1421,6 +1423,15 @@ class Library extends ChangeNotifier {
             .map((k, v) => MapEntry(k as String, v == true));
       } catch (_) {}
     }
+    final catRaw = lsGet(_categoriesKey);
+    if (catRaw != null) {
+      try {
+        userCategories = ((jsonDecode(catRaw) as List?) ?? [])
+            .map((e) => UserCategory.fromJson(e as Map<String, dynamic>))
+            .where((c) => c.valid)
+            .toList();
+      } catch (_) {}
+    }
     final clsRaw = lsGet(_classificationKey);
     if (clsRaw != null) {
       try {
@@ -1485,6 +1496,45 @@ class Library extends ChangeNotifier {
           'hidden': smartHidden,
         }),
       );
+
+  void _persistCategories() => lsSet(_categoriesKey,
+      jsonEncode(userCategories.map((c) => c.toJson()).toList()));
+
+  UserCategory? categoryById(String id) {
+    for (final c in userCategories) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  bool addUserCategory(String name, List<String> exts, String dirContains) {
+    final c = UserCategory(
+        id: 'u${DateTime.now().millisecondsSinceEpoch}',
+        name: name.trim(),
+        exts: exts,
+        dirContains: dirContains.trim());
+    if (c.name.isEmpty || !c.valid) return false;
+    userCategories.add(c);
+    _persistCategories();
+    _touchData();
+    notifyListeners();
+    return true;
+  }
+
+  void removeUserCategory(String id) {
+    userCategories.removeWhere((c) => c.id == id);
+    _persistCategories();
+    if (page == 'cat:$id') setPage('all');
+    _touchData();
+    notifyListeners();
+  }
+
+  /// 自定义分类命中的 rels，走集合页同一条构视图通道。
+  Set<String> categoryRels(String id) {
+    final c = categoryById(id);
+    if (c == null) return const {};
+    return {for (final i in items) if (c.matches(i)) i.rel};
+  }
 
   void _persistClassification() => lsSet(
         _classificationKey,
@@ -2187,6 +2237,9 @@ class Library extends ChangeNotifier {
       final view = collectionById(page.substring(4));
       return view?.collection.name ?? '集合';
     }
+    if (page.startsWith('cat:')) {
+      return categoryById(page.substring(4))?.name ?? '分类';
+    }
     if (page.startsWith('smart:')) {
       for (final s in kSmartSets) {
         if (s.id == page.substring(6)) return s.label;
@@ -2656,7 +2709,9 @@ class Library extends ChangeNotifier {
   Future<void> _runViewJob(int generation, String key) async {
     try {
       Set<String>? collectionIds;
-      if (page.startsWith('col:')) {
+      if (page.startsWith('cat:')) {
+        collectionIds = categoryRels(page.substring(4));
+      } else if (page.startsWith('col:')) {
         final id = page.substring(4);
         // 手动集合的成员就写在他自己身上（rels），直接取，不等后台那份
         // 「按数据版本算出来的集合视图」——那份要跑智能/标签集合的全表分桶，
@@ -3212,6 +3267,7 @@ class Library extends ChangeNotifier {
     // 累加成子树计数，点开目录就不用再扫全库。
     final byDirFileCounts = <String, int>{};
     var all = 0, fav = 0, recentCount = 0, detailCount = 0;
+    final byCategory = <String, int>{};
     var yields = 0;
     final slice = Stopwatch()..start();
     final snapshot = List<MediaItem>.from(items);
@@ -3239,8 +3295,20 @@ class Library extends ChangeNotifier {
                 (byCenter[MediaCenter.audio] ?? 0) + 1;
           }
           final bucket = groups.putIfAbsent(center, () => <MediaGroup, int>{});
-          final group = groupOf(i);
+          final group = groupOfIn(i, center);
           bucket[group] = (bucket[group] ?? 0) + 1;
+          // 双归属视频在听觉中心也要有分组计数，否则视频胶囊恒 0。
+          if (hasAudibleAudio(i)) {
+            final ab = groups.putIfAbsent(
+                MediaCenter.audio, () => <MediaGroup, int>{});
+            ab[MediaGroup.videoAudio] =
+                (ab[MediaGroup.videoAudio] ?? 0) + 1;
+          }
+          for (final cat in userCategories) {
+            if (cat.matches(i)) {
+              byCategory[cat.id] = (byCategory[cat.id] ?? 0) + 1;
+            }
+          }
           if (favorites.contains(i.rel)) fav++;
           if (recent.containsKey(i.rel)) recentCount++;
           if (detailSeen.containsKey(i.rel)) detailCount++;
@@ -3267,6 +3335,9 @@ class Library extends ChangeNotifier {
       for (final e in byKind.entries) e.key.category: e.value,
       for (final e in byCenter.entries) 'center:${e.key.name}': e.value,
     };
+    for (final e in byCategory.entries) {
+      c['cat:${e.key}'] = e.value;
+    }
     c['all'] = all;
     c['favorites'] = fav;
     c['recent'] = recentCount;
@@ -3624,13 +3695,31 @@ class Library extends ChangeNotifier {
   Future<void> loadDups({bool force = false}) async {
     if (dupsLoading) return;
     if (!force && dups != null) return;
-    if (!localOnline) return;
+    if (!localOnline) {
+      // 无服务绝不无限转圈：落错误空态，页面给可操作提示。
+      dupsError = '本机索引服务未连接';
+      notifyListeners();
+      return;
+    }
     dupsLoading = true;
+    dupsError = null;
     notifyListeners();
-    final report = await LocalService.fetchDups();
-    dupsLoading = false;
-    if (report != null) dups = report;
-    notifyListeners();
+    try {
+      final report = await LocalService.fetchDups()
+          .timeout(const Duration(seconds: 20));
+      if (report != null) {
+        dups = report;
+      } else {
+        dupsError = '索引服务无响应';
+      }
+    } on TimeoutException {
+      dupsError = '比对超时，索引服务可能正忙';
+    } catch (_) {
+      dupsError = '比对失败';
+    } finally {
+      dupsLoading = false;
+      notifyListeners();
+    }
   }
 
   /// Search the full machine index, not just the slice already loaded.

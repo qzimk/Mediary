@@ -12,6 +12,7 @@ import '../meta/task_source.dart';
 import '../perf/tasks.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'scroll_memory.dart';
 
 class TaskPanel extends StatefulWidget {
   const TaskPanel({super.key, MetaTaskSource? source}) : _source = source;
@@ -119,7 +120,7 @@ class _TaskPanelState extends State<TaskPanel> {
   }
 }
 
-class _PanelBody extends StatelessWidget {
+class _PanelBody extends StatefulWidget {
   const _PanelBody({
     required this.source,
     required this.snapshots,
@@ -131,6 +132,23 @@ class _PanelBody extends StatelessWidget {
   final List<MetaTaskSnapshot> snapshots;
   final Set<String> collapsed;
   final void Function(String id) onToggleCollapse;
+
+  @override
+  State<_PanelBody> createState() => _PanelBodyState();
+}
+
+class _PanelBodyState extends State<_PanelBody> {
+  final _scroll = ScrollController();
+  final _hot = ValueNotifier<bool>(false);
+  final _drag = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _hot.dispose();
+    _drag.dispose();
+    super.dispose();
+  }
 
   /// 浮层宽度 320（= 40 × 8，8 的整数倍；间距标尺以 4 起步、以 4 递增，见
   /// tokens.dart `Insets`）。宽度预算逐项落账：
@@ -155,7 +173,7 @@ class _PanelBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final roots = snapshots.where((s) => s.parentId == null).toList();
+    final roots = widget.snapshots.where((s) => s.parentId == null).toList();
     return SizedBox(
       width: _panelWidth,
       child: Column(
@@ -166,33 +184,58 @@ class _PanelBody extends StatelessWidget {
             children: [
               Text('任务', style: Tx.section),
               const Spacer(),
-              Text('${snapshots.where((s) => s.inFlight).length} 进行中 · '
-                  '${snapshots.where((s) => !s.inFlight).length} 已结束',
+              Text('${widget.snapshots.where((s) => s.inFlight).length} 进行中 · '
+                  '${widget.snapshots.where((s) => !s.inFlight).length} 已结束',
                   style: Tx.faint),
               const SizedBox(width: Insets.sm),
               _PanelButton(
                 label: '清空',
-                onTap: source.clear,
+                onTap: widget.source.clear,
               ),
             ],
           ),
           const SizedBox(height: Insets.sm),
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: _listMaxHeight),
-            child: Scrollbar(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final root in roots)
-                    _TaskRow(
-                      snapshot: root,
-                      source: source,
-                      depth: 0,
-                      collapsed: collapsed,
-                      onToggleCollapse: onToggleCollapse,
-                    ),
-                ],
-              ),
+            // 滚动条在视口外（2026-12-28 业主定）：滑轨占独立轨道与
+            // 列表并排，不用原生 Scrollbar 浮层压内容。
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: ListView(
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    children: [
+                      for (final root in roots)
+                        _TaskRow(
+                          snapshot: root,
+                          source: widget.source,
+                          depth: 0,
+                          collapsed: widget.collapsed,
+                          onToggleCollapse: widget.onToggleCollapse,
+                        ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 24,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ScrollLineIndicator(
+                              controller: _scroll, hot: _hot, drag: _drag),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: SlimScrollbar(
+                            controller: _scroll, hot: _hot, drag: _drag),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ],

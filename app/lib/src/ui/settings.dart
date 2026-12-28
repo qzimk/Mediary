@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../audio_quality.dart';
 import '../library.dart';
 import '../core/library/storage_source.dart';
 import '../design/palette.dart';
@@ -14,6 +15,7 @@ import '../plat/perms.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'common.dart';
+import 'scroll_memory.dart';
 
 /// 存储源按载体类型取图标。
 IconData _storageIcon(StorageSourceKind kind) => switch (kind) {
@@ -38,11 +40,21 @@ class SettingsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    // 设置页滚动条与其它区域同一套：ScrollMemory 的滑轨+位置线。
+    return ScrollMemory(
+      lib: lib,
+      progressive: false,
+      builder: (context, controller) => ListView(
+      controller: controller,
       padding: const EdgeInsets.fromLTRB(
           Insets.xl, Insets.lg, Insets.xl, Insets.x6l),
-      // 设置页也按组虚拟化：首屏不创建屏外几十组扩展名和高级设置控件。
-      scrollCacheExtent: const ScrollCacheExtent.pixels(240),
+      // 设置页不虚拟化：只有几十组，全部布局后 maxScrollExtent 是真值，
+      // 滚动条高度稳定。虚拟化时总高靠估算，滚动中估算抖动会让
+      // 滑块高度忽长忽短（2026-12-28 实测），设置页元素偶尔增减，
+      // 不值得为省首屏构建换来不稳定的滚动条。
+      // 2400 足够覆盖全页总高量级保滑块稳定，又不把整页栅格成一张巨图
+      // 拖着滚（100000 时滚轮每帧重栅整页，实测卡）。分组另有 RepaintBoundary。
+      scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
       children: [
         _Group(
           title: '外观',
@@ -51,6 +63,7 @@ class SettingsPage extends StatelessWidget {
               '「跟随系统」不是第五套：系统是浅色就用浅色；系统开了高对比，就优先用高对比。',
           children: const [_ThemeRow()],
         ),
+        const _AudioQualityGroup(),
         _Group(
           title: '文件类型',
           info: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
@@ -303,6 +316,7 @@ class SettingsPage extends StatelessWidget {
           ],
         ),
       ],
+      ),
     );
   }
 
@@ -395,7 +409,8 @@ class _Group extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    // 每组独立图层：滚轮滚动只移动图层，不重栅整页。
+    return RepaintBoundary(child: Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
@@ -426,7 +441,7 @@ class _Group extends StatelessWidget {
           ...children,
         ],
       ),
-    );
+    ));
   }
 }
 
@@ -1366,6 +1381,58 @@ class _PermGroupState extends State<_PermGroup> {
             ),
         const SizedBox(height: 10),
         Row(children: actions),
+      ],
+    );
+  }
+}
+
+
+/// 音质：输出模式 + 音量归一化。改完下一首生效（音频输出在 open 时初始化）。
+class _AudioQualityGroup extends StatefulWidget {
+  const _AudioQualityGroup();
+  @override
+  State<_AudioQualityGroup> createState() => _AudioQualityGroupState();
+}
+
+class _AudioQualityGroupState extends State<_AudioQualityGroup> {
+  AudioQuality _q = AudioQuality.load();
+
+  void _set(AudioQuality q) {
+    q.save();
+    setState(() => _q = q);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _Group(
+      title: '音质',
+      info: '自动：共享输出，安全出声优先；要直通选独占。'
+          '独占：WASAPI 独占直通，绕过系统混音与系统重采样，设备采样率跟随源文件，'
+          '是无损直通（bit-perfect）路径；代价是播放期间其它应用无声。'
+          '均衡器非零、音量归一化、数字音量小于 100 都会离开直通，这是显式选择。'
+          '改完下一首生效。',
+      children: [
+        _ChoiceRow<AudioOutputMode>(
+          title: '输出模式',
+          subtitle: switch (_q.mode) {
+            AudioOutputMode.auto => '共享输出，高质量重采样',
+            AudioOutputMode.exclusive => '独占直通，其它应用无声',
+            AudioOutputMode.shared => '系统混音，兼容优先',
+          },
+          value: _q.mode,
+          options: const {
+            AudioOutputMode.auto: '自动',
+            AudioOutputMode.exclusive: '独占',
+            AudioOutputMode.shared: '共享',
+          },
+          onChanged: (m) => _set(_q.copyWith(mode: m)),
+        ),
+        _SwitchRow(
+          title: '音量归一化',
+          info: '按文件内嵌的 ReplayGain 标签拉平各首响度；无标签的文件不受影响。开启即非直通。',
+          value: _q.normalize,
+          onChanged: (v) => _set(_q.copyWith(normalize: v)),
+        ),
       ],
     );
   }

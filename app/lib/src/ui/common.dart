@@ -462,12 +462,22 @@ class _MiniThumbState extends State<MiniThumb>
   Uint8List? _bytes;
   bool _failed = false;
 
+  /// 第二档回退：缩略图定论无图时，能打开它的软件的图标（PDF→Acrobat、
+  /// 工程→对应软件）。此前 MiniThumb 失败只剩一块占位底色，PDF/PPT 卡
+  /// 「拿不到缩略图也没有回退图标」（2026-12-28 用户实测）。
+  Uint8List? _iconBytes;
+  Timer? _iconRetry;
+  int _iconTries = 0;
+
+  /// 缩略图已定论出不来（2026-12-28 业主纠正）：能出缩略图的等
+  /// 缩略图替掉骨架占位，**不许**提前并行问图标顶上；定论无图
+  /// 才落应用图标（本机已装真图标优先，取不到内置真图）。
+  bool _thumbConcluded = false;
+
   /// 源图宽度（像素）。图标、表情这类小图会小到 16px，若照卡片宽度解码，
   /// 引擎会把它们放大成 400px 的纹理——纯浪费显存和上传带宽。
   int? _srcW;
 
-  /// 该条目是否已经拿到过结论（有没有图、成没成功都算）。
-  bool _settled = false;
 
   /// 淡入是否正在跑（只用于计数器，避免重复加减）。
   bool _fading = false;
@@ -519,6 +529,7 @@ class _MiniThumbState extends State<MiniThumb>
 
   @override
   void dispose() {
+    _iconRetry?.cancel();
     _endFade();
     _fade.dispose();
     _releaseHold();
@@ -561,8 +572,11 @@ class _MiniThumbState extends State<MiniThumb>
     _releaseHold();
     _bytes = null;
     _failed = false;
+    _iconBytes = null;
+    _iconRetry?.cancel();
+    _iconTries = 0;
+    _thumbConcluded = false;
     _srcW = null;
-    _settled = false;
     _fade.value = 0;
     _load();
   }
@@ -607,12 +621,15 @@ class _MiniThumbState extends State<MiniThumb>
           _srcW = result.width;
           _aspect = result.aspect;
           _noted = false;
-          // 不论有没有图，这一次生成已经"有结论"了。没有字节又没有失败时
-          // （比如纯占位类文件），也必须停掉转圈，否则就是永远的等待态。
-          _settled = true;
         });
         widget.onLoaded?.call(result);
         _startFade();
+        // 无图定论 → 第二档软件图标。能出的等缩略图替骨架，不能出的
+        // 才用应用图标（2026-12-28 业主纠正）。
+        if (result.bytes == null) {
+          _thumbConcluded = true;
+          _fetchIcon(item);
+        }
       }
 
       if (result.cached && widget.thumbs.scrollPaused) {
@@ -621,6 +638,31 @@ class _MiniThumbState extends State<MiniThumb>
         ThumbPace.schedule(apply);
       }
     } catch (e, st) {}
+  }
+
+  /// 第二档图标取不到不能停在占位图：旧服务 404/服务未连属未定论，
+  /// 负缓存 60 秒后必须重试（.sesx 一直占位不回退 AU 图标的根源，
+  /// 2026-12-28）。有界重试 3 次，间隔盖过负缓存。
+  void _fetchIcon(MediaItem item) {
+    unawaited(() async {
+      final icon = await widget.thumbs.appIconFor(item.ext);
+      if (!mounted || item.id != widget.item.id) return;
+      if (icon != null) {
+        setState(() => _iconBytes = icon);
+      } else {
+        // 先落内置真应用图标，再后台退避重试本机已装真图标（服务后起/
+        // 换新版时能自动升级），重试间隔封顶 5 分钟、按扩展名去重。
+        setState(() {});
+        _iconTries++;
+        _iconRetry?.cancel();
+        final secs = _iconTries < 3 ? 65 : 300;
+        _iconRetry = Timer(Duration(seconds: secs), () {
+          if (mounted && _iconBytes == null && _bytes == null) {
+            _fetchIcon(widget.item);
+          }
+        });
+      }
+    }());
   }
 
   /// 图到了：起跑 150ms 淡入。滚动 / 拖滚动条期间直接满不透明度——
@@ -672,8 +714,9 @@ class _MiniThumbState extends State<MiniThumb>
 
   Widget _build(BuildContext context) {
     // 这一帧是否由 [Placeholder] 表达占位（未到货、没失败、没定性、可预览）。
-    final _waiting =
-        _bytes == null && !_failed && !_settled && widget.item.previewable;
+    // 三态：缩略图 / 软件图标 / 占位图。没出图一律占位图（含失败、定论
+    // 无图、不可预览），不再只剩一块无信息底色。
+    final _waiting = _bytes == null && _iconBytes == null;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -682,8 +725,6 @@ class _MiniThumbState extends State<MiniThumb>
         // 只在没有画面时才画：图一旦到位，`BoxFit.cover` 会整块盖住它，
         // 这时候每帧再铺一层就是纯浪费的着色器填充（一屏上百张卡加起来是
         // 实打实的光栅时间）。淡入那 150ms 露出的底就是同一档中性面。
-        if (_bytes == null && !_waiting)
-          ColoredBox(color: placeholderTone(widget.item)),
         if (_bytes != null)
           ClipRRect(
             borderRadius: BorderRadius.circular(widget.radius),
@@ -761,10 +802,28 @@ class _MiniThumbState extends State<MiniThumb>
               );
             }),
           )
+        else if (_iconBytes != null)
+          // 软件图标居中陈列不铺满（图标不是画面），与 ContentThumb 同口径。
+          DecoratedBox(
+            decoration: BoxDecoration(color: Pal.bg2),
+            child: Center(
+              child: FractionallySizedBox(
+                widthFactor: 0.46,
+                heightFactor: 0.46,
+                child: Image.memory(
+                  _iconBytes!,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                  cacheWidth: 256,
+                ),
+              ),
+            ),
+          )
         else if (_waiting)
-          // 占位由「单色中性面」表达：不画小转圈，也不再扫光。尺寸和真实图
-          // 同一槽位，所以图到货不跳。
-          MediaPlaceholder(item: widget.item),
+          // 能出缩略图：骨架占位等它来替；定论出不来：内置真应用图标。
+          _thumbConcluded
+              ? BundledAppIcon(item: widget.item)
+              : MediaPlaceholder(item: widget.item),
       ],
     );
   }
@@ -852,17 +911,13 @@ class KindArtwork extends StatelessWidget {
             child:
                 Icon(item.kind.icon, size: dense ? 26 : 36, color: Pal.text4),
           ),
+        // 类型标签放左上：左下是卡片信息层（文件名/大小）的地盘，
+        // 放底部必重合（2026-12-28 业主实测）。
         Positioned(
-          left: 13,
-          bottom: 11,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(item.kind.label,
-                  style: TextStyle(fontSize: 10, color: Pal.text3)),
-            ],
-          ),
+          left: 12,
+          top: 11,
+          child: Text(item.kind.label,
+              style: TextStyle(fontSize: 10, color: Pal.text3)),
         ),
       ],
     );

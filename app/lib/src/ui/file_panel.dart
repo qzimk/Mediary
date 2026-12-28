@@ -1861,9 +1861,7 @@ class _FileRow extends StatelessWidget {
                 child: _VisibleThumb(
                   width: 36,
                   height: 36,
-                  child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
-                      ? ContentThumb(item: item, thumbs: thumbs, dense: true)
-                      : KindArtwork(item: item, compact: true),
+                  child: ContentThumb(item: item, thumbs: thumbs, dense: true),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1951,9 +1949,7 @@ class _SimilarTile extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(Radii.card),
             child: _VisibleThumb(
-              child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
-                  ? ContentThumb(item: item, thumbs: thumbs, dense: true)
-                  : KindArtwork(item: item, compact: true),
+              child: ContentThumb(item: item, thumbs: thumbs, dense: true),
             ),
           ),
         ),

@@ -1065,12 +1065,7 @@ class _BrowseRow extends StatelessWidget {
                   child: SizedBox(
                     width: 34,
                     height: 26,
-                    child: item.hasFrameThumb ||
-                            item.isTextLike ||
-                            item.kind == MediaKind.pdf ||
-                            item.kind == MediaKind.audio
-                        ? ContentThumb(item: item, thumbs: thumbs, dense: true)
-                        : KindArtwork(item: item, compact: true),
+                    child: ContentThumb(item: item, thumbs: thumbs, dense: true),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1224,13 +1219,8 @@ class _ListBody extends StatelessWidget {
                       child: SizedBox(
                         width: 38,
                         height: 30,
-                        child: item.hasFrameThumb ||
-                                item.isTextLike ||
-                                item.kind == MediaKind.pdf ||
-                                item.kind == MediaKind.audio
-                            ? ContentThumb(
-                                item: item, thumbs: thumbs, dense: true)
-                            : KindArtwork(item: item, compact: true),
+                        child: ContentThumb(
+                            item: item, thumbs: thumbs, dense: true),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1407,13 +1397,8 @@ class _HomeTileState extends State<HomeTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  item.hasFrameThumb ||
-                          item.isTextLike ||
-                          item.kind == MediaKind.pdf ||
-                          isAudio
-                      ? ContentThumb(
-                          item: item, thumbs: widget.thumbs, dense: true)
-                      : KindArtwork(item: item, dense: true),
+                  ContentThumb(
+                      item: item, thumbs: widget.thumbs, dense: true),
                   if (item.kind == MediaKind.video)
                     Center(
                       child: Container(

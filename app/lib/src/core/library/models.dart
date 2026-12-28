@@ -11,6 +11,7 @@ const String _detailKey = 'mediary.detailseen.v1';
 const String _collectionsKey = 'mediary.collections.v1';
 const String _classificationKey = 'mediary.classification.v1';
 const String _activityKey = 'mediary.activity.v1';
+const String _categoriesKey = 'mediary.categories.v1';
 
 class NavPage {
   const NavPage(this.id, this.label, this.icon);
@@ -177,6 +178,39 @@ class Collection {
 
   /// 按标签生成的集合：标签增删即时反映进来，属于「标签 × 集合」整合机制。
   final bool tag;
+}
+
+/// 用户自建分类：保存的筛选规则（扩展名 / 目录包含），与默认三分类
+/// （视觉/听觉/其它可打开）同在左栏「分类」模块。命中按 AND：写了的
+/// 条件都要满足；至少写一个条件才成立。
+class UserCategory {
+  UserCategory({required this.id, required this.name, this.exts = const [],
+      this.dirContains = ''});
+  final String id;
+  String name;
+  List<String> exts;
+  String dirContains;
+  bool get valid => exts.isNotEmpty || dirContains.isNotEmpty;
+  bool matches(MediaItem i) {
+    if (exts.isNotEmpty && !exts.contains(i.ext)) return false;
+    if (dirContains.isNotEmpty &&
+        !i.dir.toLowerCase().contains(dirContains.toLowerCase())) {
+      return false;
+    }
+    return valid;
+  }
+  String get ruleLabel => [
+        if (exts.isNotEmpty) exts.map((e) => '.$e').join(' '),
+        if (dirContains.isNotEmpty) '目录含「$dirContains」',
+      ].join(' · ');
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'exts': exts, 'dir': dirContains};
+  static UserCategory fromJson(Map<String, dynamic> m) => UserCategory(
+        id: m['id'] as String,
+        name: m['name'] as String,
+        exts: ((m['exts'] as List?) ?? []).cast<String>(),
+        dirContains: (m['dir'] as String?) ?? '',
+      );
 }
 
 class CollectionView {

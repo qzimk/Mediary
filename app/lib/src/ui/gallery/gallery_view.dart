@@ -216,19 +216,16 @@ class GallerySkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始，
-      // 右缘同样让出 ScrollGutter，否则骨架会比真网格宽 12px。
-      //
-      // 表格是一个例外：它的竖向滚动条装在自己的右缘窄槽里，不再占
-      // ScrollGutter 那条轨道，所以骨格的右缘要和 TableView 一样只留 20。
+      // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始。
+      // 滚动条在视口外占独立轨道，内容右缘只留页面留白，不再让位。
       padding: kind == SkeletonKind.table
           ? const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl)
           : const EdgeInsets.fromLTRB(
-              Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x5l),
+              Insets.xl, 0, Insets.xl, Insets.x5l),
       child: LayoutBuilder(builder: (context, c) {
         if (kind == SkeletonKind.calendar) return _calendarBones(c.maxWidth);
         if (kind == SkeletonKind.table) return _tableBones(c);
-        if (header) return _listBones(c.maxWidth);
+        if (header) return _listBones(c);
         return _gridBones(c.maxWidth);
       }),
     );
@@ -289,11 +286,15 @@ class GallerySkeleton extends StatelessWidget {
   }
 
   /// 列表骨：行高与真实列表一致（42 缩略图 + 12 行距）。
-  Widget _listBones(double maxWidth) {
+  Widget _listBones(BoxConstraints c) {
+    // 行数按可用高算：写死 10 行在矮视口溢出（439 高溢 81px 实测）。
+    final rows = c.maxHeight.isFinite
+        ? (c.maxHeight / 52).floor().clamp(1, 10)
+        : 10;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < rows; i++)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Row(

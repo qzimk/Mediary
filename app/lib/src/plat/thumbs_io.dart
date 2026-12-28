@@ -12,6 +12,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'pdf_io.dart';
+import 'pdf_types.dart';
 import 'types.dart';
 import 'trace.dart';
 
@@ -314,7 +316,44 @@ Future<double?> audioDurationOf(String url) async => null;
 /// 不会让波形消失，只是 MP3/FLAC 暂时没有真实包络。
 Future<List<double>?> audioSamples(Uint8List bytes, {int maxSamples = 200000}) async => null;
 
-/// PDF 首页渲染：需要 pdfium。
-///
-/// TODO(桌面): 首版不做，PDF 卡片显示占位，预览给出"用系统阅读器打开"。
-Future<PageRender?> renderPdfPage(Uint8List bytes) async => null;
+/// PDF 首页渲染：走随包分发的 pdfium（与影幕阅读同一条链，worker isolate
+/// 渲染，不占 UI 线程）。此前这里是 `return null` 的空桩——影幕能读 PDF，
+/// 卡片却永远拿不到首页图（2026-12-28 用户实测）。本地文件优先传 [path]，
+/// 大 PDF 不整份读进内存；pdfium 不在/解析失败返回 null，上层落软件图标档。
+Future<PageRender?> renderPdfPage(Uint8List? bytes, {String? path}) async {
+  if (!pdfAvailable) return null;
+  if ((path == null || path.isEmpty) && (bytes == null || bytes.isEmpty)) {
+    return null;
+  }
+  PdfDoc? doc;
+  try {
+    doc = await openPdf(path: path, bytes: bytes);
+    if (doc == null || doc.info.pageCount <= 0) return null;
+    final bmp = await doc.renderPage(0, width: 480);
+    if (bmp == null) return null;
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      bmp.rgba,
+      bmp.width,
+      bmp.height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    final image = await completer.future;
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) return null;
+      return PageRender(
+        png: data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        width: bmp.width.toDouble(),
+        height: bmp.height.toDouble(),
+      );
+    } finally {
+      image.dispose();
+    }
+  } catch (_) {
+    return null;
+  } finally {
+    doc?.dispose();
+  }
+}

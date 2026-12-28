@@ -42,7 +42,15 @@ bool get pdfAvailable {
         : Platform.isMacOS
             ? ['libpdfium.dylib']
             : ['libpdfium.so'];
-    final dirs = [exeDir, '$exeDir${sep}lib', '/usr/lib', '/usr/local/lib'];
+    final dirs = [
+      exeDir,
+      '$exeDir${sep}lib',
+      '$exeDir$sep..${sep}Frameworks', // macOS .app 打包位
+      '$exeDir$sep..${sep}Resources',
+      '/opt/homebrew/lib',
+      '/usr/lib',
+      '/usr/local/lib',
+    ];
     for (final d in dirs) {
       for (final n in names) {
         final p = '$d$sep$n';

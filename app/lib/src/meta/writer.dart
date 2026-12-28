@@ -499,7 +499,16 @@ class ExifToolWriter implements MetaWriter {
       out.add('$exeDir${sep}exiftool.exe');
     } else {
       // Linux/macOS：系统包管理器装的 exiftool 优先，其次 exe 同级自带。
-      out.addAll(['/usr/bin/exiftool', '/usr/local/bin/exiftool', '$exeDir${sep}exiftool']);
+      // 打包位优先：macOS .app/Contents/Resources 与 exe 同级 third_party，
+      // 其次 Homebrew（Apple Silicon /opt/homebrew、Intel /usr/local）与系统。
+      out.addAll([
+        '$exeDir$sep..${sep}Resources${sep}exiftool',
+        '$exeDir${sep}third_party${sep}exiftool',
+        '$exeDir${sep}exiftool',
+        '/opt/homebrew/bin/exiftool',
+        '/usr/local/bin/exiftool',
+        '/usr/bin/exiftool',
+      ]);
     }
     final cwd = Directory.current.path;
     final plat = Platform.isWindows ? 'windows' : (Platform.isMacOS ? 'macos' : 'linux');

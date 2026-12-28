@@ -1,7 +1,10 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../theme.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+
+import 'app_icon_assets.dart';
 
 /// 载入占位：一块**单色**中性面，尺寸与真实画面完全一致。
 ///
@@ -26,8 +29,83 @@ class MediaPlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 三态之一（缩略图/软件图标/占位图，2026-12-28 业主定）：没加载出
+    // 缩略图的图片、视频等所有类型都上占位图，给预期、增信息量——
+    // 中心类型图标 + 扩展名。标签不放左下角：卡片信息层（文件名/大小）
+    // 就压在底部，左下标签必重合；中心偏上排，底部整段让给信息层。
     return IgnorePointer(
-      child: ColoredBox(color: placeholderTone(item)),
+      child: ColoredBox(
+        color: placeholderTone(item),
+        child: item == null
+            ? null
+            : LayoutBuilder(builder: (context, c) {
+                final small = c.maxWidth < 64 || c.maxHeight < 64;
+                return Align(
+                  alignment: const Alignment(0, -0.18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(item!.kind.icon,
+                          size: small ? 16 : 34, color: Pal.text4),
+                      if (!small && item!.ext.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(item!.ext.toUpperCase(),
+                            style: TextStyle(
+                                fontSize: 10,
+                                color: Pal.text3,
+                                letterSpacing: 1.2)),
+                      ],
+                    ],
+                  ),
+                );
+              }),
+      ),
+    );
+  }
+}
+
+/// 内置真应用图标（2026-12-28 业主纠正）：自备图标不许自绘假图，
+/// 必须是网上搜到的真应用图标（官方产品图标/App Store artwork/官方
+/// 站点图标，来源见 assets/app_icons/SOURCES.md）。
+///
+/// 只在缩略图**定论出不来**时才出现：能出缩略图的先等缩略图替掉
+/// 骨架占位，不能出的才落图标。本机已装软件的真图标（服务端抽取）
+/// 优先于这里的业内标准软件真图。
+class BundledAppIcon extends StatelessWidget {
+  const BundledAppIcon({super.key, required this.item});
+  final MediaItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = item.ext.toLowerCase();
+    final app = kExtStandardApp[ext];
+    final asset = app == null ? null : kBundledAppIconAsset[app];
+    if (asset == null) return MediaPlaceholder(item: item);
+    return DecoratedBox(
+      decoration: BoxDecoration(color: Pal.bg2),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: FractionallySizedBox(
+              widthFactor: 0.46,
+              heightFactor: 0.46,
+              child: asset.endsWith('.svg')
+                  ? SvgPicture.asset(asset, fit: BoxFit.contain)
+                  : Image.asset(asset,
+                      fit: BoxFit.contain, cacheWidth: 256),
+            ),
+          ),
+          if (ext.isNotEmpty)
+            Positioned(
+              left: 8,
+              top: 8,
+              child: Text(ext.toUpperCase(),
+                  style: TextStyle(
+                      fontSize: 8.5, color: Pal.text4, letterSpacing: 1)),
+            ),
+        ],
+      ),
     );
   }
 }

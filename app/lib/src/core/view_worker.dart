@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import '../imps/local_service.dart' show AudioInfo;
 import '../models.dart';
 import '../perf/tasks.dart' show TaskScheduler;
 import '../plat/trace.dart';
@@ -26,7 +27,7 @@ import 'view_job.dart';
 /// 结果一律作废并回退到 UI 路径，绝不拿错位的下标去取文件。
 
 const int _kMagic = 0x4D444952; // 'MDIR'
-const int _kSchema = 2;
+const int _kSchema = 3; // v3: 88..91 带音轨视频标记
 const int _kHeader = 28;
 const int _kRecord = 92;
 
@@ -57,7 +58,9 @@ class _F {
 
   /// 主色在主色表里的下标，-1 = 还没取到。色调 / 相似要它。
   static const int dominantIdx = 84;
-  // 88..91 保留：记录按 4 字节对齐，留白方便以后加字段而不动既有偏移。
+  /// 带音频的视频标记（1=有音轨）。听觉中心双归属靠它；镜子不带，
+  /// 后台 inCenter 恒假，听觉列表永远没有视频（2026-12-28 反复问题）。
+  static const int audibleVideo = 88;
 }
 
 /// 紧凑镜子：把 `MediaItem` 摊成「定长表 + 字符串池」。
@@ -75,6 +78,7 @@ class _F {
 class ViewMirror {
   /// 上一份镜子的可复用编码。只保留一份，池子涨到 64MB 就整份重来。
   static _MirrorBase? _base;
+  static int _baseSchema = 0;
 
   /// 开一份**可续跑**的镜子编码。
   ///
@@ -87,6 +91,7 @@ class ViewMirror {
   static TransferableTypedData encode(List<MediaItem> rows) {
     final n = rows.length;
     var base = _base;
+    if (_baseSchema != _kSchema) base = _base = null;
     if (base != null && base.poolLen > 64 << 20) base = _base = null;
 
     final sources = <String>[...?base?.sources];
@@ -143,6 +148,7 @@ class ViewMirror {
     blob.setRange(at, at += domBytes.length, domBytes);
     blob.setRange(at, at + strBytes.length, strBytes);
     // 留一份给下一次增量用。字符串池留整块缓冲区（不是视图），下次直接接管。
+    _baseSchema = _kSchema;
     _base = _MirrorBase(List<MediaItem>.of(rows), fixed, pool.rawBuffer,
         pool.length, sources, doms);
     return TransferableTypedData.fromList([blob]);
@@ -163,6 +169,7 @@ class ViewMirror {
       a.avgRgb == b.avgRgb &&
       a.luma == b.luma &&
       a.duration == b.duration &&
+      hasAudibleAudio(a) == hasAudibleAudio(b) &&
       a.htmlDisplayable == b.htmlDisplayable &&
       a.width == b.width &&
       a.height == b.height &&
@@ -248,6 +255,9 @@ class ViewMirror {
         pixelHeight: _maybeInt(data.getInt32(o + _F.pixelHeight, Endian.little)),
         avgRgb: _maybeInt(data.getInt32(o + _F.avgRgb, Endian.little)),
         luma: _maybeInt(data.getInt32(o + _F.luma, Endian.little)),
+        audio: data.getInt32(o + _F.audibleVideo, Endian.little) == 1
+            ? const AudioInfo(hasTrack: true)
+            : null,
       );
       if (duration > 0) item.duration = duration / 1000;
       if (html != 0) item.htmlDisplayable = html == 2;
@@ -336,6 +346,7 @@ void _writeMirrorRow(
     }
   }
   fd.setInt32(o + _F.dominantIdx, di, Endian.little);
+  fd.setInt32(o + _F.audibleVideo, hasAudibleAudio(r) ? 1 : 0, Endian.little);
 }
 
 /// 可续跑的镜子编码游标（见 [ViewMirror.begin]）。
@@ -353,6 +364,7 @@ class _MirrorEncoder {
   _MirrorEncoder(this.rows) {
     n = rows.length;
     var base = ViewMirror._base;
+    if (ViewMirror._baseSchema != _kSchema) base = ViewMirror._base = null;
     if (base != null && base.poolLen > 64 << 20) base = ViewMirror._base = null;
     baseline = base;
 
@@ -444,6 +456,7 @@ class _MirrorEncoder {
     blob.setRange(at, at += domBytes.length, domBytes);
     blob.setRange(at, at + strBytes.length, strBytes);
     // 整表编完才提交基准：半成品绝不能成为下一次增量的参照。
+    ViewMirror._baseSchema = _kSchema;
     ViewMirror._base = _MirrorBase(List<MediaItem>.of(rows), fixed,
         pool.rawBuffer, pool.length, sources, doms);
     _out = TransferableTypedData.fromList([blob]);

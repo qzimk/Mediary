@@ -1,0 +1,81 @@
+# 内置真应用图标来源
+
+2026-12-28 按业主纠正：自备图标不自绘，全部为网上搜到的真应用图标。商标归各权利方，仅用于标识能打开该格式的软件。
+
+- 3dsmax: https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Autodesk_3ds_Max_Logo.svg/330px-Autodesk_3ds_Max_Logo.svg.png
+- 7zip: https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f2/7ziplogo.svg/330px-7ziplogo.svg.png
+- ableton: https://upload.wikimedia.org/wikipedia/commons/b/bf/Ableton_Live_logo.png
+- acrobat: Apple App Store artwork: Acrobat Reader: PDF Editor / Adobe Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/9d/8d/6b/9d8d6ba6-f370-de26-ea09-5faa796f8523/ReleaseAppIcon-0-0-1x_U007emarketing-0-8-0-sRGB-85-220.png/256x256bb.jpg
+- adobe-xd: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/xd-64.svg
+- affinity-designer: https://static.canva.com/domain-assets/affinity/static/images/android-192x192-2.png
+- affinity-photo: https://static.canva.com/domain-assets/affinity/static/images/android-192x192-2.png
+- affinity-publisher: https://static.canva.com/domain-assets/affinity/static/images/android-192x192-2.png
+- after-effects: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/after-effects-64.svg
+- arc: Apple App Store artwork: Arc Search — Find it, Faster / The Browser Company of New York Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/d1/d1/fc/d1d1fce6-6da5-79ac-d3c7-b0c76ff6bdc3/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/256x256bb.jpg
+- archicad: https://graphisoft.com/content/public/images/apple-touch-icon.png?v=2025
+- audition: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/audition-64.svg
+- autocad: Apple App Store artwork: AutoCAD / Autodesk Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/76/87/7f/76877f05-07d8-de8b-274c-6681f3ace41f/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/256x256bb.jpg
+- bandizip: Apple App Store artwork: Bandizip 365: Archiver / Bandisoft https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/b4/9d/83/b49d8312-f21f-0046-5c2c-e21e3877dbce/Bandizip365-0-0-85-220-0-6-0-2x.png/256x256bb.png
+- blender: https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0c/Blender_logo_no_text.svg/330px-Blender_logo_no_text.svg.png
+- brave: https://brave.com/static-assets/images/cropped-brave_appicon_release-192x192.png
+- bricscad: https://www.bricsys.com/apple-touch-icon-180x180.png
+- c4d: https://thumb.wikimedia.org/wikipedia/commons/thumb/0/04/Cinema_4D_Logo_2026.svg/330px-Cinema_4D_Logo_2026.svg.png
+- calibre: https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/Calibre_logo_SVG_version.svg/330px-Calibre_logo_SVG_version.svg.png
+- chrome: Apple App Store artwork: Google Chrome / Google https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/9d/73/13/9d73139c-5b2b-1196-dfb9-29c1defe095e/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-85-220.png/256x256bb.jpg
+- clip-studio: Apple App Store artwork: Clip Studio Paint for iPhone / CELSYS,Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/85/60/ca/8560ca37-df64-c309-609d-78c5f4d91cdb/AppIcon-0-0-1x_U007ephone-0-1-85-220.png/256x256bb.jpg
+- coreldraw: Apple App Store artwork: CorelDRAW / Corel Corporation https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/e7/46/77/e7467784-0a07-520f-b70f-3ad2f248a488/CorelDraw.png/256x256bb.png
+- cubase: Apple App Store artwork: Cubase iC Pro / Steinberg Media Technologies GmbH https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/09/f0/00/09f00016-b27e-8052-0f5c-f827903d9a3c/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/256x256bb.jpg
+- davinci-resolve: Apple App Store artwork: DaVinci Resolve / Blackmagic Design Inc https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/bd/73/d2/bd73d2ae-48de-bf19-5a9f-4c1e812a562c/Resolve.png/256x256bb.png
+- edge: Apple App Store artwork: Microsoft Edge / Microsoft Corporation https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/52/f2/8b/52f28b24-6512-d71f-d1f2-28791b4d0cd6/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-0-85-220.png/256x256bb.jpg
+- excel: Apple App Store artwork: Microsoft Excel / Microsoft Corporation https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/2c/ba/2a/2cba2ae8-fb43-d7e5-e0f7-e1d9edfb57e1/Excel_macOS-0-0-85-220-0-0-0-6-0-2x.png/256x256bb.png
+- figma: https://static.figma.com/app/icon/2/icon-256.png
+- final-cut: Apple App Store artwork: Final Cut Pro / Apple https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/af/31/ab/af31ab65-ed6c-24b6-21ee-912cb6586f55/AppIcon-0-85-220-0-6-0-0-2x-sRGB-0-0-0-0-0.png/256x256bb.png
+- firefox: Apple App Store artwork: Firefox Fast & Private Browser / Mozilla https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/31/16/aa/3116aa4f-92a3-115a-027c-d54515269dae/AppIcon-0-0-1x_U007epad-0-1-0-sRGB-85-220.png/256x256bb.jpg
+- fl-studio: Apple App Store artwork: FL Studio Mobile / Image Line Software https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/6d/22/19/6d221987-26f4-6c94-3025-8fbf0dfb6f2a/AppIcon-0-0-1x_U007epad-0-1-85-220.png/256x256bb.jpg
+- fontview: https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/Font_Book_Icon_%28macOS_27%29.png/330px-Font_Book_Icon_%28macOS_27%29.png
+- fusion: Apple App Store artwork: Autodesk Fusion / Autodesk Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/45/18/9a/45189ad5-a905-4dc1-f3d6-7e2cc0aa69a6/AppIcon-Fusino360_new-0-0-1x_U007emarketing-0-11-0-0-0-85-220.png/256x256bb.jpg
+- garageband: Apple App Store artwork: GarageBand / Apple https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/44/57/78/445778d6-2f06-054a-894d-1db188d194bf/AppIcon-0-85-220-6-0-0-2x-0-0.png/256x256bb.png
+- gimp: https://thumb.wikimedia.org/wikipedia/commons/thumb/6/67/The_GIMP_icon_-_v3.0.svg/330px-The_GIMP_icon_-_v3.0.svg.png
+- houdini: https://static.sidefx.com/images/apple-touch-icon.png
+- illustrator: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/illustrator-64.svg
+- indesign: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/indesign-64.svg
+- inkscape: https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0d/Inkscape_Logo.svg/330px-Inkscape_Logo.svg.png
+- kdenlive: https://kdenlive.org/apple-touch-icon.png
+- keynote: Apple App Store artwork: Keynote: Design Presentations / Apple https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/75/91/ec/7591ecb5-66fd-4a04-c8b1-dd3ca577ba4b/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-0-0-85-220-0.png/256x256bb.jpg
+- krita: Apple App Store artwork: Krita / Halla Rempt https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/b7/32/43/b7324303-6f17-4b62-a266-3d023224f408/krita-0-0-85-220-0-6-0-2x.png/256x256bb.png
+- libreoffice-calc: https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ef/LibreOffice_7.5_Calc_Icon.svg/330px-LibreOffice_7.5_Calc_Icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail
+- libreoffice-impress: https://thumb.wikimedia.org/wikipedia/commons/thumb/1/16/LibreOffice_7.5_Impress_Icon.svg/330px-LibreOffice_7.5_Impress_Icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail
+- libreoffice-writer: https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9e/LibreOffice_7.5_Writer_Icon.svg/330px-LibreOffice_7.5_Writer_Icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail
+- lightwave: https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b9/LightWave_Logo_Remake.png/330px-LightWave_Logo_Remake.png
+- maya: https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0e/Maya_logo_EP.svg/330px-Maya_logo_EP.svg.png
+- microstation: https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e9/MicroStation_2026_logo.jpg/330px-MicroStation_2026_logo.jpg
+- notepad: https://thumb.wikimedia.org/wikipedia/commons/thumb/0/07/Notepad_Win11.svg/330px-Notepad_Win11.svg.png
+- numbers: Apple App Store artwork: Numbers: Make Spreadsheets / Apple https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/4d/95/6e/4d956e60-f11e-6b76-9e68-d7e2bef18cd9/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-0-0-85-220-0.png/256x256bb.jpg
+- opera: Apple App Store artwork: Opera Browser with VPN / Opera Norway AS https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1b/a5/34/1ba534cb-3fcd-882e-1a4b-59ef5fad7ceb/AppIcon-0-0-1x_U007emarketing-0-11-0-0-85-220.png/256x256bb.jpg
+- pages: Apple App Store artwork: Pages: Create Documents / Apple https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/04/71/12/0471122e-c9eb-e326-0218-13eecab2fdbe/AppIcon-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-0-0-85-220-0.png/256x256bb.jpg
+- photos: https://upload.wikimedia.org/wikipedia/en/9/94/Microsoft_Photos_logo.png
+- photoshop: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/photoshop-64.svg
+- powerpoint: Apple App Store artwork: Microsoft PowerPoint / Microsoft Corporation https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/f0/c9/e3/f0c9e301-ec2c-2320-eb12-18b549e383a8/Powerpoint_macOS-0-0-85-220-0-0-0-6-0-2x.png/256x256bb.png
+- premiere: Adobe official product icon https://main--cc--adobecom.aem.live/cc-shared/assets/img/product-icons/svg/premiere-pro-64.svg
+- pro-tools: https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d6/PT2019.svg/330px-PT2019.svg.png
+- procreate: https://procreate-assets-cdn.procreate.com/_nuxt/android-icon-192x192.CWLrxfXY.png
+- reaper: https://thumb.wikimedia.org/wikipedia/en/thumb/9/9d/Reaper_Digital_Audio_Workstation_Logo.svg/330px-Reaper_Digital_Audio_Workstation_Logo.svg.png
+- revit: https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c6/Autodesk_Revit_Logo.svg/330px-Autodesk_Revit_Logo.svg.png
+- rhino: Rhino official favicon https://www.rhino3d.com/images/favicon.ico
+- safari: https://upload.wikimedia.org/wikipedia/en/7/71/Safari_Liquid_Glass_icon.png?utm_source=en.wikipedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled
+- sai: https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/SAI_icon.svg/330px-SAI_icon.svg.png
+- sketch: Apple App Store artwork: Sketch / Sketch B.V. https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/1a/b4/ea/1ab4ea86-9365-acc0-2460-c587b5dedd24/app-0-0-85-220-0-0-6-0-2x-sRGB.png/256x256bb.png
+- sketchup: Apple App Store artwork: SketchUp - 3D Modeling / Trimble Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/30/43/12/3043121d-1b9e-7a6e-aade-435ec9112456/AppIcon-0-0-1x_U007emarketing-0-8-0-85-220.png/256x256bb.jpg
+- solidworks: Apple App Store artwork: SOLIDWORKS Education / DASSAULT SYSTEMES https://is1-ssl.mzstatic.com/image/thumb/Purple116/v4/84/a7/52/84a75291-8ebe-4c84-d47b-806016a4a3a1/AppIcon-0-0-1x_U007emarketing-0-0-0-8-0-0-sRGB-0-0-0-GLES2_U002c0-512MB-85-220-0-0.png/256x256bb.jpg
+- unity: Unity official https://unity.com/icon.svg
+- unreal: Apple App Store artwork: Epic Games / Epic Games Inc. https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/5b/63/2b/5b632bca-c114-bf8d-cc8d-27db59550a3b/AppIcon-Companion-0-0-1x_U007emarketing-0-11-0-85-220.png/256x256bb.jpg
+- vegas: https://thumb.wikimedia.org/wikipedia/commons/thumb/4/45/Vegas_Pro_Logo_2026.svg/330px-Vegas_Pro_Logo_2026.svg.png
+- vivaldi: Apple App Store artwork: Vivaldi Powerful Web Browser / Vivaldi Technologies https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/25/bf/50/25bf506d-5a39-879a-8080-ccc0f851fae2/AppIcon-Final-0-0-1x_U007epad-0-0-0-1-0-0-sRGB-85-220.png/256x256bb.jpg
+- vlc: Apple App Store artwork: VLC media player / VideoLAN https://is1-ssl.mzstatic.com/image/thumb/Purple221/v4/8a/bc/8f/8abc8f02-7df8-3fd3-13c1-ebd03a61f9e2/AppIcon-0-0-1x_U007emarketing-0-0-0-8-0-0-85-220.png/256x256bb.jpg
+- vscode: https://thumb.wikimedia.org/wikipedia/commons/thumb/9/9a/Visual_Studio_Code_1.35_icon.svg/330px-Visual_Studio_Code_1.35_icon.svg.png
+- winrar: https://www.win-rar.com/fileadmin/images/apple-touch-icon.png
+- word: Apple App Store artwork: Microsoft Word / Microsoft Corporation https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/dc/72/32/dc7232a9-d0c2-d7c1-f690-fc07ba07220e/Word_macOS-0-0-85-220-0-0-0-6-0-2x.png/256x256bb.png
+- wps-sheet: Apple App Store artwork: WPS Office: AI Doc, PDF, Sheet / KINGSOFT OFFICE SOFTWARE CORPORATION LIMITED https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/73/9e/35/739e3557-9a0e-c2a3-29fb-c9937046bf5a/wpsoffice.png/256x256bb.png
+- wps-slides: Apple App Store artwork: WPS Office: AI Doc, PDF, Sheet / KINGSOFT OFFICE SOFTWARE CORPORATION LIMITED https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/73/9e/35/739e3557-9a0e-c2a3-29fb-c9937046bf5a/wpsoffice.png/256x256bb.png
+- wps-writer: Apple App Store artwork: WPS Office: AI Doc, PDF, Sheet / KINGSOFT OFFICE SOFTWARE CORPORATION LIMITED https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/73/9e/35/739e3557-9a0e-c2a3-29fb-c9937046bf5a/wpsoffice.png/256x256bb.png
+- zbrush: https://thumb.wikimedia.org/wikipedia/en/thumb/7/7f/ZBrush_Logo.svg/330px-ZBrush_Logo.svg.png

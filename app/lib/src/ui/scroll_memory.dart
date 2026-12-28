@@ -79,7 +79,7 @@ class ScrollMemory extends StatefulWidget {
   final Widget Function(BuildContext context, ScrollController controller)
       builder;
 
-  /// 滚动条距右边的距离（信息面板打开时可以让开）。
+  /// 轨道距右边的距离（信息面板打开时可以让开）；轨道本身在视口外。
   final double rightInset;
   final double bottomInset;
 
@@ -429,7 +429,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       return;
     }
     final origin = box.localToGlobal(Offset.zero);
-    final x = origin.dx + box.size.width - widget.rightInset - 12;
+    final x = origin.dx + box.size.width - widget.rightInset - 14;
     final top = origin.dy + 24;
     final bottom = origin.dy + box.size.height - widget.bottomInset - 24;
     if (bottom <= top) {
@@ -546,68 +546,80 @@ class _ScrollMemoryState extends State<ScrollMemory> {
           _drainWheel();
         }
       },
-      child: Stack(
+      // 滚动条在视口外（2026-12-28 业主定）：滑轨占独立轨道区与内容
+      // 并排布局，内容视口不含轨道、不被压、不靠内容内边距让位。
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Positioned.fill(
-            // 用户自己动手了：立刻放弃“补位置”，绝不和用户抢。
-            // 只认有方向的滚动——程序 jumpTo 结束时补发的 idle 通知不算。
-            child: NotificationListener<UserScrollNotification>(
-              onNotification: (n) {
-                if (n.direction != ScrollDirection.idle) {
-                  _restoring = false;
-                  _restored = true;
-                  // 用户真的在滚（滚轮 / 按住内容拖）：后台档、索引构视图、
-                  // 缩略图入场一起让路。程序化 jumpTo 的方向是 idle，不进这里。
-                  TaskScheduler.instance.noteInteraction();
-                }
-                return false;
-              },
-              child: widget.builder(context, _controller),
+          Expanded(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  // 用户自己动手了：立刻放弃“补位置”，绝不和用户抢。
+                  // 只认有方向的滚动——程序 jumpTo 结束时补发的 idle 通知不算。
+                  child: NotificationListener<UserScrollNotification>(
+                    onNotification: (n) {
+                      if (n.direction != ScrollDirection.idle) {
+                        _restoring = false;
+                        _restored = true;
+                        // 用户真的在滚（滚轮 / 按住内容拖）：后台档、索引构视图、
+                        // 缩略图入场一起让路。程序化 jumpTo 的方向是 idle，不进这里。
+                        TaskScheduler.instance.noteInteraction();
+                      }
+                      return false;
+                    },
+                    child: widget.builder(context, _controller),
+                  ),
+                ),
+                // 「又载入了一批」的可见回执，浮在列表底部中央。
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: widget.bottomInset + 40,
+                  // 恢复滚动位置时后台也在成批补内容，那不是用户动作，别弹提示。
+                  child: IgnorePointer(
+                    child: BatchNotice(
+                      lib: widget.lib,
+                      active: () => widget.progressive && !_restoring,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          // 竖向滚动指示：画在右缘那条 24px 轨道「里面」的一条纯白横线。
-          // 位置=进度（轨道内上下移动），粗细 3px（悬停 4 / 拖动 6）。
-          // 只画不吃指针——指针交互仍由下面那层 SlimScrollbar 接。
-          if (widget.bar) ...[
-            Positioned(
-              top: 0,
-              bottom: widget.bottomInset,
-              right: widget.rightInset + 2,
-              width: 24,
-              child: IgnorePointer(
-                child: ScrollLineIndicator(
-                  controller: _controller,
-                  hot: _sbHot,
-                  drag: _sbDrag,
+          // 竖向滚动指示自适应（scrollBarForm）：滚动杆形态画位置线
+          // （24px 独立轨道内纯白横线，粗细 3/4/6），经典形态由
+          // SlimScrollbar 画比例滑块。只画不吃指针——指针交互由
+          // SlimScrollbar 接。轨道在视口外，右缘留 2px。
+          if (widget.bar)
+            Padding(
+              padding: EdgeInsets.only(
+                  right: widget.rightInset + 2, bottom: widget.bottomInset),
+              child: SizedBox(
+                width: 24,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ScrollLineIndicator(
+                          controller: _controller,
+                          hot: _sbHot,
+                          drag: _sbDrag,
+                        ),
+                      ),
+                    ),
+                    Positioned.fill(
+                      // 整个命中区 24px：可点、可拖、可滚轮的区域，不只是把线画粗。
+                      child: SlimScrollbar(
+                        controller: _controller,
+                        hot: _sbHot,
+                        drag: _sbDrag,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            Positioned(
-              top: 0,
-              bottom: widget.bottomInset,
-              right: widget.rightInset + 2,
-              // 整个命中区 24px：可点、可拖、可滚轮的区域，不只是把线画粗。
-              width: 24,
-              child: SlimScrollbar(
-                controller: _controller,
-                hot: _sbHot,
-                drag: _sbDrag,
-              ),
-            ),
-          ],
-          // 「又载入了一批」的可见回执，浮在列表底部中央。
-          Positioned(
-            left: 0,
-            right: widget.rightInset,
-            bottom: widget.bottomInset + 40,
-            // 恢复滚动位置时后台也在成批补内容，那不是用户动作，别弹提示。
-            child: IgnorePointer(
-              child: BatchNotice(
-                lib: widget.lib,
-                active: () => widget.progressive && !_restoring,
-              ),
-            ),
-          ),
         ],
       ),
     );
@@ -718,9 +730,62 @@ class _ScrollMemoryState extends State<ScrollMemory> {
   );
 }
 
+/// 滚动杆的基准粗细（静止档）。悬停 4 / 拖动 6 只是反馈档。
+const double kScrollRodHeight = 3.0;
+
+/// 经典滑块的基准宽度（静止档）。悬停 7 / 拖动 8 只是反馈档，
+/// 自适应判据只认这个基准值，免得指针一悬停形态就翻面。
+const double kScrollThumbWidth = 6.0;
+
+/// 滚动条的两种形态（2026-12-28 业主定，滑轨组件层统一判，各视图自动生效）。
+enum ScrollBarForm {
+  /// 经典滚动条：滑块长度按 轨道 × 视口 ÷ 内容总高 的比例画。
+  classic,
+
+  /// 滚动杆：比例滑块长已不大于自身宽度（成圆形/方形），改画位置线只报进度。
+  rod,
+}
+
+/// 自适应判据（2026-12-28 业主放宽）：比例滑块长
+///   轨道 × 视口 ÷ 内容总高
+/// 一旦 ≤ 滑块自身宽度，滑块就成圆形/方形，失去承载「视口相对于
+/// 容器高度比例」的作用，改用滚动杆（位置线）；大于宽度才经典滚动条。
+/// 恰好相等（正方形/正圆）归滚动杆。横向同理，三个量换成宽度。
+/// 内容不满一屏 / 尺寸无效时归经典（那种情况根本不画滚动条，形态无所谓）。
+ScrollBarForm scrollBarForm({
+  required double contentExtent,
+  required double viewportExtent,
+  required double trackExtent,
+  double thumbWidth = kScrollThumbWidth,
+}) {
+  if (contentExtent <= 0 ||
+      viewportExtent <= 0 ||
+      trackExtent <= 0 ||
+      thumbWidth <= 0) {
+    return ScrollBarForm.classic;
+  }
+  final thumb = trackExtent * viewportExtent / contentExtent;
+  return thumb <= thumbWidth ? ScrollBarForm.rod : ScrollBarForm.classic;
+}
+
+/// 经典形态的比例滑块长：轨道 × 视口 ÷ 内容总高，不设下限撑大——
+/// 撑大就不再是比例，用户会误读内容量。判据保证经典形态下它长于自身宽度。
+double scrollThumbExtent({
+  required double contentExtent,
+  required double viewportExtent,
+  required double trackExtent,
+}) {
+  if (contentExtent <= 0 || viewportExtent <= 0 || trackExtent <= 0) {
+    return 0;
+  }
+  return (trackExtent * viewportExtent / contentExtent)
+      .clamp(0.0, trackExtent);
+}
+
 /// 自绘细滚动条：静止时隐去，滚动或悬停时出现，可拖拽、可点轨道。
 ///
-/// 竖向滚动区的滚动指示：右缘那条可拖拽轨道「里面」的一条横线。
+/// 竖向滚动杆形态的滚动指示：右缘那条可拖拽轨道「里面」的一条横线。
+/// 经典形态不画这条线，改由 [SlimScrollbar] 画比例滑块（见 [scrollBarForm]）。
 ///
 /// 为什么要一条横线而不是竖条：竖条会读成「第二根滚动条」，和轨道本身重复；
 /// 一条横线读起来是「进度游标」，Windows「照片」也是这个语言。
@@ -782,10 +847,28 @@ class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
             return const SizedBox.shrink();
           }
           final pos = widget.controller.position;
+          // 并排布局首帧轨道可能先于视口尺寸就绪：没尺寸就不画，
+          // 下一帧控制器通知会重建（旧浮层布局靠子序掩盖了这点）。
+          if (!pos.hasViewportDimension) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) setState(() {});
+            });
+            return const SizedBox.shrink();
+          }
           final viewport = pos.viewportDimension;
           final total = pos.maxScrollExtent + viewport;
           // 内容不满一屏：没有「滚到哪」这回事，不画。
           if (viewport <= 0 || total <= viewport + 1) {
+            return const SizedBox.shrink();
+          }
+          // 自适应：只有滚动杆形态才画位置线；经典形态由 SlimScrollbar
+          // 画比例滑块，两层共用同一判据，绝不同时出现。
+          if (scrollBarForm(
+                contentExtent: total,
+                viewportExtent: viewport,
+                trackExtent: track,
+              ) !=
+              ScrollBarForm.rod) {
             return const SizedBox.shrink();
           }
           final prog = pos.maxScrollExtent <= 0
@@ -799,7 +882,14 @@ class _ScrollLineIndicatorState extends State<ScrollLineIndicator> {
           // 线宽 = 轨道宽（父级给的 24px）。这条线只在轨道里上下走，
           // 绝不横贯内容区。
           final w = c.maxWidth;
-          final top = prog * math.max(0.0, track - h);
+          // 中心按基准杆粗走行程（与 SlimScrollbar 的拖拽几何同一口径），
+          // 悬停/拖动变粗只是往两边长，不改变中心位置。
+          final center =
+              prog * math.max(0.0, track - kScrollRodHeight) +
+                  kScrollRodHeight / 2;
+          final top = (center - h / 2)
+              .clamp(0.0, math.max(0.0, track - h))
+              .toDouble();
           // 纯白：滚动进度只表达「位置」，不该再带一个色相去和内容抢注意力。
           final color = Pal.scrollLine;
 
@@ -850,7 +940,6 @@ class SlimScrollbar extends StatefulWidget {
   const SlimScrollbar({
     super.key,
     required this.controller,
-    this.minThumb = 18,
     this.axis = Axis.vertical,
     this.hot,
     this.drag,
@@ -860,20 +949,14 @@ class SlimScrollbar extends StatefulWidget {
   /// 滚动方向。横向时轨道量宽度、滑块摆在底缘。
   final Axis axis;
 
-  /// 悬停/拖动状态对外广播：竖向那条位置线要跟着变粗变亮。
-  /// 竖向自己不再画竖条，状态只能由这里给出去。
+  /// 悬停/拖动状态对外广播：竖向滚动杆形态的位置线要跟着变粗。
+  /// 竖向杆形态的位置线由 [ScrollLineIndicator] 画，状态只能由这里给出去；
+  /// 经典形态的比例滑块本组件自己画。
   final ValueNotifier<bool>? hot;
 
   /// 单独广播「正在拖」：那条线的粗细要分 3 / 4 / 6 三档，只靠 [hot] 分不开
   /// 「指着」和「拖着」。
   final ValueNotifier<bool>? drag;
-
-  /// 滑块高度的下限，同时也是「块 / 线」两个形态的分界。
-  ///
-  /// 早先是 42，大列表里内容比视口高二十倍时，滑块本该 20px 却被撑到 42px，
-  /// 看起来就像「它以为只有这么多内容」，拖动换算也跟着偏；后来收到 16。
-  /// 现在定 18：块宽 6px，高度不到 3 倍宽就不读作「块」了。
-  final double minThumb;
 
   @override
   State<SlimScrollbar> createState() => _SlimScrollbarState();
@@ -885,11 +968,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   bool _dragging = false;
   bool _scrolling = false;
 
-  /// 当前是否退化成「一条线」的形态。
-  ///
-  /// 判据在 build 里按比例高度算（带回滞），这里只记结果：切片形/块形的
-  /// 切换不改滚动换算，只改画法。
-  bool _lineForm = false;
+  /// 当前是否滚动杆形态（[scrollBarForm] 判据，build 里算）。
+  /// 形态切换只改画法与滑块几何口径，不改拖拽换算方式。
+  bool _rodForm = false;
 
   /// 量测日志的节流时间戳（800ms 一条）。
   DateTime _lastGeomLog = DateTime.fromMillisecondsSinceEpoch(0);
@@ -917,6 +998,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   /// 拖动期间的目标像素：既是「待落地的跳转」，也用来画 thumb，
   /// 让滑块严格跟着指针走，而不是跟着（慢一帧的）实际偏移。
   double _dragTarget = 0;
+
+  /// 拖动期间冻结的滑块几何（按下瞬间快照）。
+  /// 虚拟化列表的 maxScrollExtent 是估算值，滚动中会抖动；若滑块高/
+  /// 行程/进度分母每帧重算，滑块高度不稳定且不跟手（设置页实测）。
+  /// 冻结后整段拖动几何不变，松手才按新估算重画。
+  double? _dragThumbH;
+  double? _dragTravel;
+  double? _dragMaxExtent;
 
   /// 一帧最多落地一次跳转。指针事件在 web 上可以到几百赫兹，
   /// 每个事件都 jumpTo 等于同一帧里反复重建视口——大跨度拖动最直接的开销。
@@ -1083,16 +1172,31 @@ class _SlimScrollbarState extends State<SlimScrollbar>
     super.dispose();
   }
 
+  DateTime _lastScrollAt = DateTime.fromMillisecondsSinceEpoch(0);
   void _onController() {
     if (!mounted) return;
-    // 这里必须无条件重绘：旧版只在「刚开始滚动」时 setState 一次，
-    // 拖动过程中 _scrolling 恒为 true，于是 thumb 整段拖动都不重绘——
-    // 内容在动、滑块钉在原地，看起来就是完全不跟手。
-    setState(() => _scrolling = true);
-    _idle?.cancel();
-    _idle = Timer(const Duration(milliseconds: 900), () {
-      if (mounted) setState(() => _scrolling = false);
-    });
+    // 滑块位置由 controller 通知驱动重绘（不能省）；但 _scrolling 标志
+    // 只在 false→true 时 setState，900ms 空闲计时只在快到期时续，
+    // 避免每个像素都 cancel/create Timer 占主线程（操作偏卡来源之一）。
+    _lastScrollAt = DateTime.now();
+    if (!_scrolling) {
+      setState(() => _scrolling = true);
+    } else {
+      setState(() {});
+    }
+    if (_idle == null || !_idle!.isActive) {
+      _idle = Timer(const Duration(milliseconds: 900), () {
+        if (!mounted) return;
+        final idleFor = DateTime.now().difference(_lastScrollAt);
+        if (idleFor < const Duration(milliseconds: 900)) {
+          _idle = Timer(const Duration(milliseconds: 900) - idleFor, () {
+            if (mounted) setState(() => _scrolling = false);
+          });
+        } else {
+          setState(() => _scrolling = false);
+        }
+      });
+    }
   }
 
   bool get _awake => _hover || _dragging || _scrolling;
@@ -1148,6 +1252,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       // 松手后不立刻挂回真卡：连续拖拽的间隙里，下一次拖动优先。
       ThumbEngine.endScrubSoon();
     }
+    _dragThumbH = null;
+    _dragTravel = null;
+    _dragMaxExtent = null;
     if (mounted) setState(() => _dragging = false);
     _pushHot();
   }
@@ -1164,63 +1271,70 @@ class _SlimScrollbarState extends State<SlimScrollbar>
         if (!controller.hasClients || trackLen <= 0)
           return const SizedBox.shrink();
         final pos = controller.position;
+        if (!pos.hasViewportDimension) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() {});
+          });
+          return const SizedBox.shrink();
+        }
         final viewport = pos.viewportDimension;
         final total = pos.maxScrollExtent + viewport;
         if (total <= viewport + 1 || viewport <= 0)
           return const SizedBox.shrink();
 
-        final ratio = (viewport / total).clamp(0.0, 1.0);
-        // 严格比例：滑块长 = 轨道 × 视口 ÷ 内容总高，也就是用户给的那个
-        // 等式（内容总高 ÷ 视口 = 视口 ÷ 滑块）。内容总高只由「已布局出来的
-        // 条目」累加得出，占位/未展开的批次不参与，所以拖到哪都窄得一致。
-        //
-        // 形态判据用**没兜底的比例高度**：内容少 → 比例接近 1 → 画成方块；
-        // 内容多到比例高度不足 minThumb（18）→ 才退化成一条线。
-        // 回滞 3px：低于 15 才切线形态、回到 18 才恢复块形态，内容高度在
-        // 阈值附近抖一下不会来回闪。
-        final rawThumb = trackLen * ratio;
-        if (rawThumb < widget.minThumb - 3) {
-          _lineForm = true;
-        } else if (rawThumb >= widget.minThumb) {
-          _lineForm = false;
-        }
-        final thumbH = math.min(trackLen, math.max(widget.minThumb, rawThumb));
-        final travel = math.max(1.0, trackLen - thumbH);
+        // 自适应形态（业主判据，见 [scrollBarForm]）：
+        // 比例滑块长 ≤ 自身宽度（成圆形/方形）→ 滚动杆（位置线）；
+        // 否则经典滚动条，滑块长严格按 轨道 × 视口 ÷ 内容总高，
+        // 不设下限撑大——撑大就不再是比例，会误读内容量。
+        // 杆形态的几何长就是杆粗本身，行程与位置线中心同一口径。
+        final rawThumb = scrollThumbExtent(
+          contentExtent: total,
+          viewportExtent: viewport,
+          trackExtent: trackLen,
+        );
+        _rodForm = scrollBarForm(
+              contentExtent: total,
+              viewportExtent: viewport,
+              trackExtent: trackLen,
+            ) ==
+            ScrollBarForm.rod;
+        final thumbH = _dragging && _dragThumbH != null
+            ? _dragThumbH!
+            : (_rodForm ? kScrollRodHeight : rawThumb);
+        final travel = _dragging && _dragTravel != null
+            ? _dragTravel!
+            : math.max(1.0, trackLen - thumbH);
         // 拖动中用「目标位置」画 thumb：滑块跟指针走，不等列表先落地。
+        // 进度分母同样冻结，估算抖动不传导到滑块位置。
         final shownPixels = _dragging ? _dragTarget : pos.pixels;
-        final progress = pos.maxScrollExtent <= 0
-            ? 0.0
-            : (shownPixels / pos.maxScrollExtent).clamp(0.0, 1.0);
+        final denom =
+            _dragging && _dragMaxExtent != null ? _dragMaxExtent! : pos.maxScrollExtent;
+        final progress =
+            denom <= 0 ? 0.0 : (shownPixels / denom).clamp(0.0, 1.0);
         final top = travel * progress;
         // 几何目标交给弹簧；拖拽时旁路快照，保证 1:1 跟手。
         _syncGeom(top, thumbH, _dragging);
         final rTop = _rTop;
         final rH = _rH;
-        // 滑块宽度：拖动 8、悬停 7、静默 6。
-        //
-        // 原来这里叫 lineH，是「线的粗细」2/3/4px，而且不管内容多少都只画
-        // 线——内容少时是一根贯通的细线、内容多时是一小截细线，两个状态都
-        // 不像滑块。现在宽度是块的宽度，只有高度真的不够（_lineForm）时才
-        // 把高度压到 2px 当线用，宽度不变、位置不变。
-        // 滑块宽度：按比例高度连续过渡，2px（线）→ 6px（块）。
-        //
-        // 不再「6 宽 / 2 宽」硬切：raw 从 6 到 18 的这段线性插值，所以内容
-        // 长度一点点变化时，滑块是慢慢变粗/变细的，跨过阈值那一下也不会
-        // 突兀地跳一半宽度。2px 就是原来那条线的粗细。
-        final barW = 2.0 + 4.0 * ((rawThumb - 6.0) / 12.0).clamp(0.0, 1.0);
+        // 经典滑块的横向粗细：静默 6、悬停 7、拖动 8。
+        // 横向时容器高只有 6px（表格横滚条），粗细封顶到容器高不溢出。
+        var barW = _dragging ? 8.0 : (_hover ? 7.0 : kScrollThumbWidth);
+        if (widget.axis != Axis.vertical) {
+          barW = math.min(barW, c.maxHeight);
+        }
         // 量测：视口、最大滚动量、轨道高、比例高度。排查「滚动区被压在中间」
         // 时看这四个数就知道是观感还是布局（视口 < 轨道 = 真的没占满）。
         //
-        // 前缀是 SBT（track），不是 SB：竖向真正的「滚动指示」已经换成
-        // [ScrollLineIndicator] 那条横线，它自己落 SB 行（w/h/top/prog）。
+        // 前缀是 SBT（track），不是 SB：竖向杆形态的位置线由
+        // [ScrollLineIndicator] 画，它自己落 SB 行（w/h/top/prog）。
         if (traceEnabled) {
           final now = DateTime.now();
           if (now.difference(_lastGeomLog) > const Duration(milliseconds: 800)) {
             _lastGeomLog = now;
             traceLog('SBT vp=${viewport.round()} max=${pos.maxScrollExtent.round()}'
                 ' track=${trackLen.round()} raw=${rawThumb.round()}'
-                ' thumb=${thumbH.round()} form=${_lineForm ? 'line' : 'block'}'
-                ' top=${(_lineForm ? rTop + rH / 2 - 1 : rTop).round()}'
+                ' thumb=${thumbH.round()} form=${_rodForm ? 'rod' : 'classic'}'
+                ' top=${rTop.round()}'
                 ' right=${((c.maxWidth - barW) / 2).round()}'
                 ' w=${barW.round()} h=${rH.round()}'
                 ' hov=${_hover ? 1 : 0} maxW=${c.maxWidth.round()}'
@@ -1241,32 +1355,6 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           ThumbEngine.scrollbarSeek = false;
         }
 
-        /// 拖动中落地：一帧最多一次。
-        ///
-        /// 指针事件比帧快得多（web 上可达数百赫兹），每个事件都 jumpTo 就是
-        /// 同一帧里反复重建整个视口。这里只记「想去哪」，把真正的那次跳转
-        /// 排到下一帧的起始回调——同一帧内的多次移动被合并成一次跳转。
-        void seekSoon(double pixels) {
-          if (!controller.hasClients) return;
-          _seekWanted = pixels.clamp(pos.minScrollExtent, pos.maxScrollExtent);
-          if (_seekQueued) return;
-          _seekQueued = true;
-          SchedulerBinding.instance.scheduleFrameCallback((_) {
-            _seekQueued = false;
-            final want = _seekWanted;
-            _seekWanted = null;
-            if (!mounted || !controller.hasClients || want == null) return;
-            final p = controller.position;
-            final target = want.clamp(p.minScrollExtent, p.maxScrollExtent);
-            if ((target - p.pixels).abs() < 0.5) return;
-            _scrubJumps++;
-            ThumbEngine.scrollbarSeek = true;
-            controller.jumpTo(target);
-            ThumbEngine.scrollbarSeek = false;
-          });
-          // 光登记回调不会自己产生帧，这里明确要一帧。
-          SchedulerBinding.instance.scheduleFrame();
-        }
 
         // 沿轴位置：竖向取 dy、横向取 dx。下面所有几何都只认这一个数，
         // 两个方向共用同一段拖拽逻辑（换算、回滞、落地时机完全一样）。
@@ -1313,6 +1401,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           }
           _dragStartY = p;
           _dragTarget = _dragStartPixels;
+          _dragThumbH = thumbH;
+          _dragTravel = travel;
+          _dragMaxExtent = pos.maxScrollExtent;
           // 冻结换算比例：拖动过程中列表可能继续变长，比例一变手感就飘。
           _scale = travel <= 0 ? 0 : pos.maxScrollExtent / travel;
           // ?perf=1 诊断：这一拖开始时滚动条眼里的几何。滑块长度是否
@@ -1356,7 +1447,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
             ThumbEngine.beginScrub();
           }
           if (_scrubArmed) _armHold();
-          seekSoon(_dragTarget);
+          // 立即落地，不延帧：jumpTo 只标脏、重建由框架按帧合并，
+          // 延到下一帧起始回调只会多一帧延迟，就是「不跟手」。
+          seekNow(_dragTarget);
         }
 
         /// 滑块本体：颜色与圆角只在这里写一次，两个方向共用。
@@ -1371,7 +1464,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                         : _awake
                             ? Pal.scrollGrabAwake
                             : Pal.scrollGrabIdle,
-                borderRadius: BorderRadius.circular(_lineForm ? 1 : barW / 2),
+                borderRadius: BorderRadius.circular(barW / 2),
                 boxShadow: _dragging || _hover
                     ? [
                         BoxShadow(
@@ -1395,8 +1488,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           },
           onHover: (d) {
             // 竖向才需要逐点更新：那是时间轴气泡的指针位置；横向只看在不在。
-            if (vertical && galleryTimeTicks.value.isEmpty) return;
-            setState(() => _hoverY = along(d.localPosition));
+            if (!vertical) return;
+            if (galleryTimeTicks.value.isEmpty) return;
+            final y = along(d.localPosition);
+            if ((y - _hoverY).abs() < 1) return;
+            setState(() => _hoverY = y);
           },
           onExit: (_) {
             setState(() => _hover = false);
@@ -1543,19 +1639,10 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                         ),
                       ),
                     ),
-                  // 高亮横线：滑块画成一条水平亮线，不做竖条。
-                  //
-                  // 纵向滚动的滑块用横线表达，沿用 Windows「照片」那条时间轴
-                  // 的语言：线在轨道上的高度 = 位置，线的亮度 = 是否可交互。
-                  // 静默时是一条淡横线，悬停变亮变粗，拖动时满亮度并带一点
-                  // 上下辉光。命中区仍是整条 24px 轨道，细线也抓得住。
-                  // 悬停时先铺一条 1px 的淡轨道（8% 白），两种形态都铺：
-                  //
-                  // 线形态只有 2px 高的一条，没有轨道的话根本看不出「这里能
-                  // 滚、能拖」；块形态虽然能看见，轨道也在告诉用户剩余行程
-                  // 有多长。8% 只在悬停出现，静止时完全不占视觉。
-                  // 位置与滑块同一中线，宽度 1px（竖向是那条 24px 窄带的正中，
-                  // 横向是窄带的正中），不会多出一个「两个东西」的错觉。
+                  // 悬停/拖动/刚滚过时先铺一条 1px 淡轨道，两种形态都铺：
+                  // 杆形态只有一条细线，没有轨道看不出「这里能滚、能拖」；
+                  // 经典形态轨道也在告诉用户剩余行程有多长。
+                  // 位置与滑块同一中线，不会多出「两个东西」的错觉。
                   if (_hover || _dragging || _awake)
                     vertical
                         ? Positioned(
@@ -1572,17 +1659,39 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                             height: 1,
                             child: ColoredBox(color: Pal.scrollTrack),
                           ),
-                  // 竖向这里不画竖滑块：位置由轨道里那条横线
-                  // （[ScrollLineIndicator]）表达，再画一根竖条就是同一件事两个
-                  // 形状。淡轨道照旧保留——它告诉用户「这条窄带能滚、能拖」。
-                  // 横向（表格列）保持原来的滑块。
-                  if (!vertical)
+                  // 经典形态：两轴都画比例滑块（长 = rH，严格比例）。
+                  // 滚动杆形态：竖向位置线由 [ScrollLineIndicator] 画
+                  // （它知道内缩宽度），这里不重复画；横向没有那一层，
+                  // 自己画一条竖位置线，粗细 3/4/6 与竖向同一口径。
+                  if (!_rodForm)
+                    vertical
+                        ? Positioned(
+                            top: rTop,
+                            left: (c.maxWidth - barW) / 2,
+                            width: barW,
+                            height: rH,
+                            child: grabBox(),
+                          )
+                        : Positioned(
+                            left: rTop,
+                            bottom: (c.maxHeight - barW) / 2,
+                            width: rH,
+                            height: barW,
+                            child: grabBox(),
+                          )
+                  else if (!vertical)
                     Positioned(
-                      left: rTop,
-                      bottom: (c.maxHeight - barW) / 2,
-                      width: rH,
-                      height: barW,
-                      child: grabBox(),
+                      left: rTop + rH / 2 - (_dragging ? 6.0 : (_hover ? 4.0 : kScrollRodHeight)) / 2,
+                      bottom: 0,
+                      width: _dragging ? 6.0 : (_hover ? 4.0 : kScrollRodHeight),
+                      height: c.maxHeight,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Pal.scrollLine,
+                          borderRadius: BorderRadius.circular(
+                              (_dragging ? 6.0 : (_hover ? 4.0 : kScrollRodHeight)) / 2),
+                        ),
+                      ),
                     ),
                 ],
               ),

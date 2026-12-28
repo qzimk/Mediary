@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
 
 /// 托盘常驻的桥。
 ///
@@ -25,10 +29,41 @@ class TrayBridge {
   static Future<void> Function(String path)? onOpenPath;
 
   static bool _attached = false;
+  static bool _paused = false;
+  static final _listener = _TrayListener();
+
+  static Future<void> _menu() async {
+    await trayManager.setContextMenu(Menu(items: [
+      MenuItem(key: 'show', label: '显示 Mediary'),
+      MenuItem(
+          key: 'pause', label: _paused ? '恢复索引' : '暂停索引'),
+      MenuItem.separator(),
+      MenuItem(key: 'quit', label: '退出'),
+    ]));
+  }
+
+  static Future<void> _initNative() async {
+    if (kIsWeb || !(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      return;
+    }
+    try {
+      await windowManager.ensureInitialized();
+      await windowManager.setPreventClose(true);
+      windowManager.addListener(_listener);
+      trayManager.addListener(_listener);
+      await trayManager.setIcon(
+          Platform.isWindows ? 'assets/tray_icon.png' : 'assets/tray_icon.png');
+      await trayManager.setToolTip('Mediary');
+      await _menu();
+    } catch (_) {
+      // 无托盘环境（无 DBus/状态栏）：安静降级，主流程不受影响。
+    }
+  }
 
   static void attach() {
     if (_attached) return;
     _attached = true;
+    _initNative();
     _channel.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'pauseIndex':
@@ -61,6 +96,10 @@ class TrayBridge {
 
   /// 把「索引是不是暂停着」同步给托盘菜单，菜单里的那一项据此改文案。
   static Future<void> setPaused(bool paused) async {
+    _paused = paused;
+    try {
+      await _menu();
+    } catch (_) {}
     try {
       await _channel.invokeMethod<void>('setPaused', paused);
     } catch (_) {
@@ -71,16 +110,58 @@ class TrayBridge {
   /// 主动收进托盘（等价于用户点了关闭）。
   static Future<void> hide() async {
     try {
+      await windowManager.hide();
+      return;
+    } catch (_) {}
+    try {
       await _channel.invokeMethod<void>('hide');
     } catch (_) {}
   }
 
   static Future<void> quit() async {
     try {
+      await trayManager.destroy();
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+      return;
+    } catch (_) {}
+    try {
       await _channel.invokeMethod<void>('quit');
     } catch (_) {}
+    exit(0);
   }
 
   /// 是否由原生 runner 提供托盘（跑在 Windows 桌面壳里）。
   static bool get supported => !kIsWeb;
+}
+
+class _TrayListener with TrayListener, WindowListener {
+  @override
+  void onWindowClose() => TrayBridge.hide();
+
+  @override
+  void onTrayIconMouseDown() async {
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (_) {}
+  }
+
+  @override
+  void onTrayIconRightMouseDown() {
+    trayManager.popUpContextMenu();
+  }
+
+  @override
+  void onTrayMenuItemClick(MenuItem menuItem) async {
+    switch (menuItem.key) {
+      case 'show':
+        onTrayIconMouseDown();
+      case 'pause':
+        await TrayBridge.onPauseChanged?.call(!TrayBridge._paused);
+        await TrayBridge.setPaused(!TrayBridge._paused);
+      case 'quit':
+        await TrayBridge.quit();
+    }
+  }
 }

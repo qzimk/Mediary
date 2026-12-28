@@ -47,7 +47,7 @@ void main() {
       expect(find.byType(Slider), findsNWidgets(audioEqualizerFrequencies.length));
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.tap(find.byIcon(Icons.expand_more_rounded));
       await tester.pumpAndSettle();
       await tester.tap(find.text('人声').last);
       await tester.pumpAndSettle();

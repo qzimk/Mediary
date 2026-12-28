@@ -52,7 +52,9 @@ class _DupsPageState extends State<DupsPage> {
   Widget build(BuildContext context) {
     final lib = widget.lib;
     final report = lib.dups;
-    if (report == null) return _loading();
+    if (report == null) {
+      return lib.dupsLoading ? _loading() : _offline();
+    }
     if (report.groups.isEmpty) return _empty(report);
 
     final groups = _groupsFor(report);
@@ -142,8 +144,35 @@ class _DupsPageState extends State<DupsPage> {
           ),
           const SizedBox(height: Insets.md),
           Text(
-            widget.lib.localOnline ? '正在比对索引里的 dHash…' : '本机索引服务未连接',
+            '正在比对索引里的 dHash…',
             style: TextStyle(fontSize: 12, color: Pal.text3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _offline() {
+    final lib = widget.lib;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off_outlined, size: 26, color: Pal.text4),
+          const SizedBox(height: Insets.md),
+          Text(lib.dupsError ?? '本机索引服务未连接',
+              style: TextStyle(fontSize: 13, color: Pal.text2)),
+          const SizedBox(height: Insets.xs),
+          Text('重复比对需要本机索引服务，连接后重试',
+              style: TextStyle(fontSize: 12, color: Pal.text4)),
+          const SizedBox(height: Insets.md),
+          ToolButton(
+            icon: Icons.refresh,
+            label: lib.localOnline ? '重新比对' : '连接索引服务',
+            onTap: () async {
+              if (!lib.localOnline) await lib.connectLocal(announce: true);
+              await lib.loadDups(force: true);
+            },
           ),
         ],
       ),
