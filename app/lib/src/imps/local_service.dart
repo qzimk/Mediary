@@ -342,14 +342,33 @@ class LocalService {
     return (settled: false, bytes: null);
   }
 
-  /// 影幕高密波形（2026-12-28）：打开影幕即向服务要 1024 段峰值，
+  /// 影幕高密波形：打开影幕即向服务要 4096 段峰值，
   /// 服务端 isolate/ffmpeg 解析+落盘缓存，应用主线程只等结果。
   /// null = 解析不出/服务未连，影幕退回索引 32 段包络。
-  static Future<List<double>?> waveOf(String absPath, {int segs = 1024}) async {
+  static Future<List<double>?> waveOf(String absPath, {int segs = 4096}) async {
     if (!await probe()) return null;
-    final text = await _getText(
+    var text = await _getText(
         '$_base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
         timeout: const Duration(seconds: 45));
+    if (text == null) {
+      // 多个旧服务进程抢端口时，探活可能钉在没有 /api/wave 的旧进程上。
+      // 逐端口找能回波形的那个，并把 _base 切过去，后续请求不再走旧的。
+      for (final port in ports) {
+        final base = 'http://127.0.0.1:$port';
+        if (base == _base) continue;
+        final health = await _getText('$base/api/health',
+            timeout: const Duration(milliseconds: 900));
+        if (health == null || !health.contains('"$tag"')) continue;
+        text = await _getText(
+            '$base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
+            timeout: const Duration(seconds: 45));
+        if (text != null) {
+          _base = base;
+          _cachedPorts = [port];
+          break;
+        }
+      }
+    }
     if (text == null) return null;
     try {
       final m = _decodeObject(text);

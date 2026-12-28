@@ -153,9 +153,13 @@ enum MediaGroup {
   // 听觉中心
   audio('audio', '音频', MediaCenter.audio),
   videoAudio('videoAudio', '视频', MediaCenter.audio),
-  // 其它可打开
-  code('code', '代码', MediaCenter.other),
+  // 其它可打开（2026-12-28 业主定：文本从文稿里分出来独立栏位，
+  // 设计稿、工程文件各有栏位，不用「其它文件」笼统概括）
   prose('prose', '文稿', MediaCenter.other),
+  text('text', '文本', MediaCenter.other),
+  design('design', '设计稿', MediaCenter.other),
+  project('project', '工程文件', MediaCenter.other),
+  code('code', '代码', MediaCenter.other),
   data('data', '数据与表格', MediaCenter.other),
   webSource('webSource', '网页源码', MediaCenter.other),
   font('font', '字体', MediaCenter.other),
@@ -196,7 +200,12 @@ MediaGroup groupOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
       return MediaGroup.code;
     case MediaKind.markdown:
     case MediaKind.text:
-      return MediaGroup.prose;
+      // 文本独立栏位，不再藏在「文稿」里（2026-12-28 业主定）。
+      return MediaGroup.text;
+    case MediaKind.design:
+      return MediaGroup.design;
+    case MediaKind.project:
+      return MediaGroup.project;
     case MediaKind.json:
     case MediaKind.csv:
       return MediaGroup.data;

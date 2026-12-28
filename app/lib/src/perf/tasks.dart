@@ -119,9 +119,19 @@ class TaskScheduler {
   /// 当前全部任务的只读快照（含已完成的）。
   List<TaskRecord> get taskSnapshot => List.unmodifiable(_records);
 
+  bool _publishQueued = false;
+
+  /// 发布合并：批量任务子项在同一同步段里逐个入队/登记，每次发布都让
+  /// 面板全量投影快照+重建。同一微任务段内的多次发布合并成一次；
+  /// 淘汰是记录表本身的语义，仍同步做。快照直读 [_records] 不受影响。
   void _publishTasks() {
     _pruneTerminal();
-    _tasks.value = List.unmodifiable(_records);
+    if (_publishQueued) return;
+    _publishQueued = true;
+    scheduleMicrotask(() {
+      _publishQueued = false;
+      _tasks.value = List.unmodifiable(_records);
+    });
   }
 
   /// 淘汰已结束记录：只保留最近 [terminalRecordLimit] 条，超出按最旧走。

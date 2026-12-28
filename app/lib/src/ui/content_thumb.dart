@@ -268,6 +268,57 @@ class DescriptionCard extends StatelessWidget {
   }
 }
 
+/// 文件板块与胶片栏的同一源头（2026-12-28 业主定）：显示档位只在这里
+/// 分一次，两个面不各自实现。此前胶片栏直走 [MiniThumb]，音频无封面、
+/// 文本、设计稿、工程文件在胶片栏全落软件图标，与文件板块的粗波形/
+/// 文本框/内容图不一致。档位：音频封面/粗波形 → 其它可打开走
+/// [DescriptionCard]（文本层级框、其余内容图/图标）→ 帧缩略图/PDF 首页
+/// 走 [MiniThumb] → 其余 [ContentThumb]。能出图等图，定论出不来才图标，
+/// 由各档组件内部串行保证，调用方不得绕过本组件另开一路。
+class MediaVisualThumb extends StatelessWidget {
+  const MediaVisualThumb({
+    super.key,
+    required this.item,
+    required this.thumbs,
+    this.dense = false,
+    this.surface = ThumbEngine.thumbSurfaceGrid,
+    this.onLoaded,
+  });
+
+  final MediaItem item;
+  final ThumbEngine thumbs;
+
+  /// 小槽（方卡/胶片格）用紧凑版式；只影响密度，不影响档位选择。
+  final bool dense;
+
+  /// 帧缩略图属于哪个面（网格/胶片条成品宽度不同，见 [MiniThumb.surface]）。
+  final String surface;
+
+  /// 帧缩略图到货回调（文件板块用它回填宽高比）；胶片栏不传。
+  final void Function(ThumbResult result)? onLoaded;
+
+  @override
+  Widget build(BuildContext context) {
+    // 听觉：波形/封面，不是软件图标。
+    if (isAudio(item)) {
+      return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+    }
+    // 其它可打开：文本层级框，其余内容图铺满/软件图标回退。
+    if (isOther(item)) {
+      return DescriptionCard(item: item, thumbs: thumbs, dense: dense);
+    }
+    if (item.hasFrameThumb || item.kind == MediaKind.pdf) {
+      return MiniThumb(
+        item: item,
+        thumbs: thumbs,
+        surface: surface,
+        onLoaded: onLoaded,
+      );
+    }
+    return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+  }
+}
+
 /// Content-first thumbnail (PRD 2.0 §7): instead of a generic file glyph the
 /// card shows what is inside — text lines, a JSON shape, a CSV table, a PDF
 /// page. Raster formats keep using [MiniThumb].

@@ -203,19 +203,25 @@ class _PanelBodyState extends State<_PanelBody> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: ListView(
+                  // 不能用 ListView(shrinkWrap: true)：MenuAnchor 打开时要量
+                  // 菜单的内在宽度，RenderShrinkWrappingViewport 拒绝给内在
+                  // 尺寸并抛异常，面板打不开、每帧重试还卡主线程（2026-12-29
+                  // 实测复现）。条目本来就全量构建，换普通滚动+Column。
+                  child: SingleChildScrollView(
                     controller: _scroll,
-                    shrinkWrap: true,
-                    children: [
-                      for (final root in roots)
-                        _TaskRow(
-                          snapshot: root,
-                          source: widget.source,
-                          depth: 0,
-                          collapsed: widget.collapsed,
-                          onToggleCollapse: widget.onToggleCollapse,
-                        ),
-                    ],
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final root in roots)
+                          _TaskRow(
+                            snapshot: root,
+                            source: widget.source,
+                            depth: 0,
+                            collapsed: widget.collapsed,
+                            onToggleCollapse: widget.onToggleCollapse,
+                          ),
+                      ],
+                    ),
                   ),
                 ),
                 SizedBox(

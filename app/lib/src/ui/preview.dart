@@ -37,6 +37,7 @@ import '../imps/pptx_deck.dart';
 import '../imps/zip.dart';
 import 'common.dart';
 import 'busy.dart';
+import 'content_thumb.dart';
 import 'file_panel.dart';
 import 'meta_editor.dart';
 import 'preview_3d.dart';
@@ -795,61 +796,25 @@ class _AnalysisPaneState extends State<_AnalysisPane> {
   }
 }
 
-/// 胶片条里的一格。音频要认专辑封面。
-///
-/// 音频的缩略图请求本来就不产图：`ThumbEngine.request` 对音频只回时长和包络，
-/// 所以 `MiniThumb` 在这里永远只能画占位底色。封面是另一趟请求
-/// （`ensureCover`，服务端按需解 ID3/FLAC/MP4 里的图），拿到才画。
-class _StripThumb extends StatefulWidget {
+/// 胶片条里的一格。与文件板块同一源头（[MediaVisualThumb]，2026-12-28
+/// 业主定）：档位只在那一处分，胶片栏不各自实现。此前这里直走
+/// [MiniThumb]，音频无封面、文本、设计稿、工程文件全落软件图标，
+/// 与文件板块的粗波形/文本框/内容图不一致。胶片格只多传 dense
+/// （紧凑版式）与 strip 面（帧缩略图成品宽度），不改档位。
+class _StripThumb extends StatelessWidget {
   const _StripThumb({required this.item, required this.thumbs});
 
   final MediaItem item;
   final ThumbEngine thumbs;
 
   @override
-  State<_StripThumb> createState() => _StripThumbState();
-}
-
-class _StripThumbState extends State<_StripThumb> {
-  @override
-  void initState() {
-    super.initState();
-    _cover();
-  }
-
-  /// 胶片条是 `ListView.builder`，没有 key，滚动时同一个 element 会被复用到
-  /// 另一个文件上——不重取就会停在上一个文件的封面上。
-  @override
-  void didUpdateWidget(covariant _StripThumb old) {
-    super.didUpdateWidget(old);
-    if (old.item.id != widget.item.id) _cover();
-  }
-
-  Future<void> _cover() async {
-    if (widget.item.kind != MediaKind.audio) return;
-    try {
-      await widget.thumbs.ensureCover(widget.item);
-    } catch (_) {}
-    if (mounted) setState(() {});
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final item = widget.item;
-    if (item.kind == MediaKind.audio && item.hasCover) {
-      return Image.memory(
-        item.coverBytes!,
-        fit: BoxFit.cover,
-        // 一格只有 58px 宽：封面原图常有上千像素，按格宽解码就够。
-        cacheWidth: 128,
-        gaplessPlayback: true,
-      );
-    }
-    return MiniThumb(
-        item: item,
-        thumbs: widget.thumbs,
-        fit: BoxFit.cover,
-        surface: ThumbEngine.thumbSurfaceStrip);
+    return MediaVisualThumb(
+      item: item,
+      thumbs: thumbs,
+      dense: true,
+      surface: ThumbEngine.thumbSurfaceStrip,
+    );
   }
 }
 
@@ -3560,7 +3525,7 @@ class _PdfPageBoxState extends State<_PdfPageBox> {
 /// highlighted so the most recognisable passage is findable at a glance.
 /// When no envelope is available we draw a flat baseline — never a fabricated
 /// shape, because a made-up waveform would misrepresent the sound.
-class _Waveform extends StatelessWidget {
+class _Waveform extends StatefulWidget {
   const _Waveform({
     required this.peaks,
     required this.progress,
@@ -3578,42 +3543,73 @@ class _Waveform extends StatelessWidget {
   final double? auditionTo;
 
   @override
+  State<_Waveform> createState() => _WaveformState();
+}
+
+class _WaveformState extends State<_Waveform> {
+  double? _dragFrac;
+
+  @override
   Widget build(BuildContext context) {
-    // 细条（2026-12-28 用户定，参考 Figma 细版）：条宽只占槽位不到一半，
-    // 缝比条宽。段数随宽度走（约 2.2px 一段），数据源是影幕打开即解析的
-    // 1024 段高密峰值，不再拿 32 段索引包络拉伸充数。
-    final buckets = 440;
+    final peaks = widget.peaks;
+    final progress = _dragFrac ?? widget.progress;
+    final onSeek = widget.onSeek;
+    final enabled = widget.enabled;
+    final auditionFrom = widget.auditionFrom;
+    final auditionTo = widget.auditionTo;
+    // 细条：段数随宽度走（约 1.4px 一段，上限 720），数据源是影幕打开即
+    // 解析的 4096 段高密峰值；粗包络（索引 32 段/缩略图 96 段）只在细化
+    // 到达前垫着，不再拉伸充数当终态。
     final src = peaks;
-    final bars = (src == null || src.isEmpty)
-        ? List<double>.filled(buckets, 0.14)
-        : List<double>.generate(buckets, (i) {
-            // Peak-hold resampling keeps transients visible when shrinking.
-            final a = (i * src.length / buckets).floor();
-            final b = math.max(a + 1, ((i + 1) * src.length / buckets).ceil());
-            var m = 0.0;
-            for (var j = a; j < b && j < src.length; j++) {
-              if (src[j] > m) m = src[j];
-            }
-            return m.clamp(0.05, 1.0);
-          });
     return LayoutBuilder(builder: (context, c) {
+      // 条宽随采样密度走：粗包络（≤128 段）配粗条，细峰值配细条，
+      // 不拿粗数据拉成一排细条假装精细。
+      final fine = src != null && src.length > 128;
+      final buckets = fine
+          ? (c.maxWidth / 1.2).round().clamp(220, 860).toInt()
+          : (c.maxWidth / 6).round().clamp(48, 140).toInt();
+      final bars = (src == null || src.isEmpty)
+          ? List<double>.filled(buckets, 0.14)
+          : List<double>.generate(buckets, (i) {
+              final a = (i * src.length / buckets).floor();
+              final b =
+                  math.max(a + 1, ((i + 1) * src.length / buckets).ceil());
+              var m = 0.0;
+              for (var j = a; j < b && j < src.length; j++) {
+                if (src[j] > m) m = src[j];
+              }
+              return m.clamp(0.05, 1.0);
+            });
       final paint = CustomPaint(
         painter: _WavePainter(
+          barRatio: fine ? 0.42 : 0.62,
           bars: bars,
           progress: progress,
+          dragging: _dragFrac != null,
           auditionFrom: src == null ? null : auditionFrom,
           auditionTo: src == null ? null : auditionTo,
         ),
         size: Size(c.maxWidth, c.maxHeight),
       );
       if (!enabled) return paint;
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (d) {
-          final f = (d.localPosition.dx / c.maxWidth).clamp(0.0, 1.0);
-          onSeek(f);
-        },
-        child: paint,
+      double fracAt(double dx) => (dx / c.maxWidth).clamp(0.0, 1.0);
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => onSeek(fracAt(d.localPosition.dx)),
+          onHorizontalDragStart: (d) =>
+              setState(() => _dragFrac = fracAt(d.localPosition.dx)),
+          onHorizontalDragUpdate: (d) =>
+              setState(() => _dragFrac = fracAt(d.localPosition.dx)),
+          onHorizontalDragEnd: (_) {
+            final f = _dragFrac;
+            setState(() => _dragFrac = null);
+            if (f != null) onSeek(f);
+          },
+          onHorizontalDragCancel: () => setState(() => _dragFrac = null),
+          child: paint,
+        ),
       );
     });
   }
@@ -3622,12 +3618,16 @@ class _Waveform extends StatelessWidget {
 class _WavePainter extends CustomPainter {
   _WavePainter({
     required this.bars,
+    this.barRatio = 0.42,
     required this.progress,
+    this.dragging = false,
     this.auditionFrom,
     this.auditionTo,
   });
   final List<double> bars;
+  final double barRatio;
   final double progress;
+  final bool dragging;
   final double? auditionFrom;
   final double? auditionTo;
 
@@ -3635,7 +3635,7 @@ class _WavePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final n = bars.length;
     final slot = size.width / n;
-    final w = math.max(1.1, slot * 0.42);
+    final w = math.max(0.9, slot * barRatio);
     final paint = Paint()..style = PaintingStyle.fill;
 
     final from = auditionFrom, to = auditionTo;
@@ -3667,11 +3667,29 @@ class _WavePainter extends CustomPainter {
               Rect.fromLTWH(x, y, w, h), Radius.circular(Radii.dot)),
           paint);
     }
+
+    // 进行线：当前时间点竖线 + 顶部把手，可拖动 seek。
+    final px = (progress.clamp(0.0, 1.0)) * size.width;
+    paint.color = Pal.accent;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(px - (dragging ? 1.5 : 1), 0, dragging ? 3 : 2,
+            size.height),
+        Radius.circular(Radii.dot),
+      ),
+      paint,
+    );
+    canvas.drawCircle(
+        Offset(px, 6), dragging ? 6 : 4.5, paint);
+    paint.color = Pal.bg;
+    canvas.drawCircle(Offset(px, 6), dragging ? 2.5 : 1.8, paint);
   }
 
   @override
   bool shouldRepaint(covariant _WavePainter old) =>
       old.progress != progress ||
+      old.dragging != dragging ||
+      old.barRatio != barRatio ||
       old.bars != bars ||
       old.auditionFrom != auditionFrom ||
       old.auditionTo != auditionTo;
@@ -3781,9 +3799,12 @@ class _AudioStageState extends State<_AudioStage> {
   /// 画出来了，底下还挂着「用系统播放器打开」——等于在加载中说了一句错话。
   bool _boot = true;
 
-  /// 影幕高密波形（1024 段，打开即向服务解析，异步到达后替换索引包络）。
+  /// 影幕高密波形（4096 段，打开即向服务解析，异步到达后替换粗包络）。
   List<double>? _hiPeaks;
   String? _hiFor;
+
+  /// 细波形还在生成：先画缩略图粗波形，底下提示一句人话，到了再替换。
+  bool _waveRefining = false;
 
   /// 桌面端没有解码后端：保留封面 / 标题 / 包络波形，但不建定时器、不播放。
   bool get _offline => _engine.current?.id == widget.item.id && _engine.offline;
@@ -3810,6 +3831,7 @@ class _AudioStageState extends State<_AudioStage> {
     _queue = _queueOf(widget.list);
     _cover();
     _hiPeaks = null;
+    _waveRefining = false;
     _loadHiWave();
     // didUpdate 在 build 期：切条与同步延到帧后，避免 setState during build。
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3836,14 +3858,30 @@ class _AudioStageState extends State<_AudioStage> {
 
   /// 打开影幕即解析高密波形：服务 isolate/ffmpeg 跑，应用主线程不等。
   /// 到达前先画索引包络；翻页后旧结果按路径丢弃，不串首。
+  /// 热重载（小 r）不重跑 initState：已打开的影幕靠 reassemble 重新取
+  /// 细波形，否则旧的粗包络/旧段数一直挂着，看起来像没落地。
+  @override
+  void reassemble() {
+    super.reassemble();
+    if (_hiPeaks == null || _hiPeaks!.length < 4096) _loadHiWave();
+  }
+
   void _loadHiWave() {
     final path = widget.item.absPath;
     if (path == null || path.isEmpty) return;
     _hiFor = path;
+    _waveRefining = true;
     unawaited(LocalService.waveOf(path).then((peaks) {
-      if (!mounted || _hiFor != path || peaks == null || peaks.isEmpty) return;
-      setState(() => _hiPeaks = peaks);
-    }).catchError((_) {}));
+      if (!mounted || _hiFor != path) return;
+      setState(() {
+        _waveRefining = false;
+        if (peaks != null && peaks.isNotEmpty) _hiPeaks = peaks;
+      });
+    }).catchError((_) {
+      if (mounted && _hiFor == path) {
+        setState(() => _waveRefining = false);
+      }
+    }));
   }
 
   /// 专辑封面和播放链路互不依赖，分开取：封面要走服务端解一次 ID3/FLAC/MP4，
@@ -4250,8 +4288,11 @@ class _AudioStageState extends State<_AudioStage> {
             borderRadius: BorderRadius.circular(Radii.control),
             border: Border.all(color: Pal.bg3),
           ),
-          child: _boot
-              // 波形是从文件里真解出来的，还没解好就不画一条假的平线。
+          child: (_boot &&
+                  _hiPeaks == null &&
+                  item.peaks == null &&
+                  item.audio?.bars == null)
+              // 连粗波形都没有才占位；有粗波形先画它，细的到了再换。
               ? _PulseBox(width: double.infinity, height: 164, item: item)
               : _Waveform(
                   peaks: _hiPeaks ?? item.peaks ?? item.audio?.bars,
@@ -4266,6 +4307,11 @@ class _AudioStageState extends State<_AudioStage> {
                   onSeek: (f) => _seek(f * _dur),
                 ),
         ),
+        if (_waveRefining && _hiPeaks == null) ...[
+          const SizedBox(height: 8),
+          Text('正在生成更细的波形…',
+              style: TextStyle(fontSize: 11, color: Pal.text3)),
+        ],
         const SizedBox(height: 12),
         _timeRuler(),
       ],

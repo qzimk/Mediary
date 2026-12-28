@@ -2589,8 +2589,10 @@ class ApiServer {
     final segs = (int.tryParse(req.uri.queryParameters['segs'] ?? '') ?? 1024)
         .clamp(64, 4096);
     final stat = file.statSync();
+    // v2：0.02 秒窗细采样。旧缓存是 0.1 秒窗拉伸的假细，必须失效；
+    // .none 负缓存只认 24 小时，ffmpeg 后装/服务换新后能自愈。
     final key =
-        '${_coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch)}-$segs';
+        '${_coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch)}-$segs-v2';
     final sep = Platform.pathSeparator;
     final dir = Directory(
         '${File(Platform.script.toFilePath()).parent.parent.path}$sep.waves');
@@ -2603,7 +2605,9 @@ class ApiServer {
       await res.close();
       return;
     }
-    if (none.existsSync()) {
+    if (none.existsSync() &&
+        DateTime.now().difference(none.statSync().modified) <
+            const Duration(hours: 24)) {
       res.statusCode = HttpStatus.noContent;
       await res.close();
       return;

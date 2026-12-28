@@ -305,11 +305,24 @@ class _PlayBarState extends State<PlayBar> {
                   ),
                   const SizedBox(width: 8),
                   Text(q.items[i].missing ? '已丢失' : PlayBar._kindOf(q.items[i]), style: Tx.faint),
-                  IconButton(
-                      icon: Icon(Icons.open_in_full_rounded,
-                          size: 13, color: Pal.text3),
-                      tooltip: '打开影幕',
-                      onPressed: () => onOpen(q.items[i])),
+                  const SizedBox(width: 8),
+                  // 不用 IconButton：默认 48px 触控层在选单行里浮动层过大、
+                  // 贴着左边文字。紧凑 24px 热区，与文字拉开 8px。
+                  Tooltip(
+                    message: '打开影幕',
+                    child: GestureDetector(
+                      onTap: () => onOpen(q.items[i]),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Icon(Icons.open_in_full_rounded,
+                              size: 13, color: Pal.text3),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

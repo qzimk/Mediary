@@ -557,7 +557,7 @@ Future<String?> _ffmpegExe() async {
   return null;
 }
 
-/// ffmpeg 解成单声道 16k f32 流，按 0.1 秒一窗取峰再重采样到 segs。
+/// ffmpeg 解成单声道 16k f32 流，按 0.02 秒一窗取峰再重采样到 segs。
 /// 流式处理，内存只留窗峰值序列；60 秒超时杀进程，坏文件不挂死服务。
 Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
   final exe = await _ffmpegExe();
@@ -573,7 +573,7 @@ Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
     var carry = Uint8List(0);
     var winPeak = 0.0;
     var winCount = 0;
-    const winSamples = 1600; // 0.1s @16k
+    const winSamples = 320; // 0.02s @16k，窗太粗细段只是拉伸
     final done = proc.stdout.listen((chunk) {
       final buf = carry.isEmpty ? chunk : (BytesBuilder()..add(carry)..add(chunk)).takeBytes();
       final usable = buf.length - (buf.length % 4);

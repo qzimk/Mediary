@@ -101,6 +101,14 @@ class _VirtualGridState extends State<VirtualGrid> {
   int _memoHit = 0;
   int _memoMiss = 0;
 
+  /// 可见窗 Stack 缓存：滚动每帧 AnimatedBuilder 都重跑 _visibleStack，
+  /// 但窗内条目没变时 Stack 内容完全一样（位置是绝对坐标，位移由
+  /// SingleChildScrollView 自己做）。签名不变就交回同一实例，框架跳过
+  /// 整窗布局——滚轮滚动僵硬的主线程开销之一（2026-12-29）。
+  Widget? _stackCache;
+  Object? _stackGeometry;
+  (int, int, int, int, int, bool, int)? _stackSig;
+
   ScrollController get _controller =>
       widget.controller ?? (_ownedController ??= ScrollController());
 
@@ -881,8 +889,26 @@ class _VirtualGridState extends State<VirtualGrid> {
     final double maxY = _revealStep >= _revealSteps
         ? tailY
         : minY + (tailY - minY) * ((_revealStep + 1) / _revealSteps);
+    final headers = geometry.visibleHeaders(minY, maxY).toList();
+    final indices = geometry.visibleIndices(minY, maxY).toList();
+    final sig = (
+      indices.isEmpty ? -1 : indices.first,
+      indices.isEmpty ? -1 : indices.last,
+      indices.length,
+      headers.isEmpty ? -1 : headers.first,
+      headers.length,
+      scrubbing,
+      _revealStep,
+    );
+    final cachedStack = _stackCache;
+    if (cachedStack != null &&
+        identical(_stackGeometry, geometry) &&
+        _stackSig == sig) {
+      debugGalleryVisibleCards = indices.length;
+      return cachedStack;
+    }
     final children = <Widget>[];
-    for (final header in geometry.visibleHeaders(minY, maxY)) {
+    for (final header in headers) {
       final sectionIndex = geometry.headerSection[header];
       if (sectionIndex >= _geometrySections.length) continue;
       children.add(Positioned(
@@ -895,7 +921,7 @@ class _VirtualGridState extends State<VirtualGrid> {
       ));
     }
     var visibleCards = 0;
-    for (final index in geometry.visibleIndices(minY, maxY)) {
+    for (final index in indices) {
       if (index >= _geometryItems.length) continue;
       final w = geometry.width[index];
       final h = geometry.height[index];
@@ -914,7 +940,11 @@ class _VirtualGridState extends State<VirtualGrid> {
       ));
     }
     debugGalleryVisibleCards = visibleCards;
-    return Stack(clipBehavior: Clip.hardEdge, children: children);
+    final stack = Stack(clipBehavior: Clip.hardEdge, children: children);
+    _stackCache = stack;
+    _stackGeometry = geometry;
+    _stackSig = sig;
+    return stack;
   }
 
   Widget _cell(MediaItem item, bool scrubbing, {bool square = false}) {

@@ -410,32 +410,21 @@ class _MediaCardState extends State<MediaCard> {
 
   Widget _visualContent() {
     final item = widget.item;
-    // 听觉中心：波形不是封面，卡片给的是「点一下就听到辨识片段」。
-    if (isAudio(item)) {
-      return ContentThumb(
-          item: item, thumbs: widget.thumbs, dense: widget.square);
-    }
-    // 其它可预览文件：名字与描述为主，内容透视为辅。
-    if (isOther(item)) {
-      return DescriptionCard(
-          item: item, thumbs: widget.thumbs, dense: widget.square);
-    }
-    if (item.hasFrameThumb || item.kind == MediaKind.pdf) {
-      return MiniThumb(
-        item: item,
-        thumbs: widget.thumbs,
-        onLoaded: (result) {
-          if (result.bytes == null) return;
-          final before = item.aspect;
-          item.aspect = result.aspect;
-          if ((before == null || (before - result.aspect).abs() > 0.03) &&
-              !widget.square) {
-            widget.onAspect?.call();
-          }
-        },
-      );
-    }
-    return ContentThumb(
-        item: item, thumbs: widget.thumbs, dense: widget.square);
+    // 档位与胶片栏同一源头（MediaVisualThumb），卡片只多一件事：
+    // 帧缩略图到货后回填宽高比给瀑布流。
+    return MediaVisualThumb(
+      item: item,
+      thumbs: widget.thumbs,
+      dense: widget.square,
+      onLoaded: (result) {
+        if (result.bytes == null) return;
+        final before = item.aspect;
+        item.aspect = result.aspect;
+        if ((before == null || (before - result.aspect).abs() > 0.03) &&
+            !widget.square) {
+          widget.onAspect?.call();
+        }
+      },
+    );
   }
 }

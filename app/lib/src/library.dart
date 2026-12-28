@@ -184,9 +184,12 @@ class Library extends ChangeNotifier {
   Map<String, bool> moduleHidden = {};
   List<String> moduleOrder = List<String>.from(kHomeModules);
 
-  /// 文件类型显隐（收纳但默认不展示层）：默认隐藏 Markdown / 纯文本 / 日志，
+  /// 文件类型显隐（收纳但默认不展示层）：默认隐藏 Markdown / 纯文本 / 日志 / 网页，
   /// 用户可在 设置 → 文件类型 逐个打开。只影响展示，不影响收纳与索引。
   Set<String> hiddenTypes = Set<String>.from(kDefaultHiddenDisplayExts);
+
+  /// 网页默认隐藏一次性迁移标记（2026-12-28），随偏好持久化。
+  bool _hiddenWebDefaultV1 = false;
 
   /// 被用户从「文件板块」隐藏的文件夹（规范化绝对路径）。
   ///
@@ -1295,6 +1298,15 @@ class Library extends ChangeNotifier {
           hiddenTypes =
               hiddenTypesRaw.cast<String>().map((e) => e.toLowerCase()).toSet();
         }
+        // 2026-12-28 业主定：网页类型加入默认隐藏。老存档的 hiddenTypes
+        // 会盖过新默认值，一次性补上网页扩展名；补过打标记，之后用户
+        // 在设置里打开网页不再被强行藏回。
+        if (map['hiddenWebDefaultV1'] != true) {
+          hiddenTypes = {...hiddenTypes, ...kWebExts};
+          _hiddenWebDefaultV1 = true;
+        } else {
+          _hiddenWebDefaultV1 = true;
+        }
         final hiddenFoldersRaw = map['hiddenFolders'] as List?;
         if (hiddenFoldersRaw != null) {
           hiddenFolders =
@@ -1470,6 +1482,7 @@ class Library extends ChangeNotifier {
         'moduleHidden': moduleHidden,
         'moduleOrder': moduleOrder,
         'hiddenTypes': hiddenTypes.toList()..sort(),
+        'hiddenWebDefaultV1': _hiddenWebDefaultV1,
         'hiddenFolders': hiddenFolders.toList()..sort(),
         'viewKinds':
             viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
@@ -2507,7 +2520,7 @@ class Library extends ChangeNotifier {
     _touchData();
     _persistPrefs();
     notifyListeners();
-    toast('已恢复默认隐藏字符流文件（Markdown、文本、日志、字幕）');
+    toast('已恢复默认隐藏（Markdown、文本、日志、字幕、网页）');
   }
 
   /// 「本机」：本机这个存储源的汇总入口，与后加的存储源平行。

@@ -67,7 +67,7 @@ class SettingsPage extends StatelessWidget {
         _Group(
           title: '文件类型',
           info: '全局设置：这里的开关对所有页面、集合、搜索和计数同时生效，不只是当前这一页。'
-              '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，默认隐藏这类几乎没有展示意义的类型；'
+              '字符流文件（Markdown、纯文本、日志、字幕）统一归在「文本」一类，与网页类型一起默认隐藏这类几乎没有展示意义的类型；'
               '文件仍在索引里，点扩展名可逐个开关。源码、配置、压缩包、字体等不进入收纳范围。',
           children: [
             for (final g in kCollectedKindGroups)

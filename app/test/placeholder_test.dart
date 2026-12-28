@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mediary/src/design/app_icon_assets.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/ui/common.dart';
@@ -32,5 +33,25 @@ void main() {
       child: MediaPlaceholder(item: _item('a.png', MediaKind.image))))));
     expect(find.text('PNG'), findsNothing);
     expect(find.byIcon(MediaKind.image.icon), findsOneWidget);
+  });
+
+  test('内置图标映射不错配：fontview 只给字体，Affinity 只给自家格式', () {
+    // 2026-12-28 事故：51 个扩展名误映射 fontview（Font Book 的 a 标），
+    // mp3/mp4 在胶片序列里显示成 a。标准软件须与服务端候选首位一致。
+    expect(kExtStandardApp['mp3'], 'vlc');
+    expect(kExtStandardApp['mp4'], 'vlc');
+    expect(kExtStandardApp['jpg'], 'photos');
+    expect(kExtStandardApp['txt'], 'notepad');
+    expect(kExtStandardApp['json'], 'vscode');
+    expect(kExtStandardApp['csv'], 'excel');
+    expect(kExtStandardApp['tar'], '7zip');
+    expect(kExtStandardApp['svg'], 'inkscape');
+    final fontview = kExtStandardApp.entries
+        .where((e) => e.value == 'fontview').map((e) => e.key).toSet();
+    expect(fontview, {'ttf', 'otf', 'woff', 'woff2'});
+    final affinity = kExtStandardApp.entries
+        .where((e) => e.value.startsWith('affinity'))
+        .map((e) => e.key).toSet();
+    expect(affinity, {'afdesign', 'afphoto', 'afpub'});
   });
 }

@@ -175,14 +175,20 @@ bool isCollectedExt(String ext) =>
 /// 「收纳但默认不展示」层（目标书 v3.9）。
 ///
 /// 与 [kExcludedExts]（永不收纳）是两层语义：这些类型进了索引、随时找得到，
-/// 但默认不铺开展示——Markdown、纯文本和日志几乎没有展示呈现意义。
+/// 但默认不铺开展示——Markdown、纯文本和日志几乎没有展示呈现意义，
+/// 网页文件（2026-12-28 业主定）同理默认不铺开。
 /// 用户可在 设置 → 文件类型 里逐个打开，所以这里只做默认值，不是黑名单。
 const Set<String> kDefaultHiddenDisplayExts = {
   // Markdown、纯文本、日志、字幕都属「字符流」，默认不铺开。
   'md', 'markdown',
   'txt', 'log', 'text', 'nfo',
   'srt', 'vtt', 'ass', 'ssa',
+  // 网页类型默认隐藏（2026-12-28 业主定）。
+  'html', 'htm', 'url', 'webloc',
 };
+
+/// 网页类型扩展名，默认隐藏迁移用（见 library.dart 存档恢复）。
+const Set<String> kWebExts = {'html', 'htm', 'url', 'webloc'};
 
 /// 设置页「文件类型」分组：按 MediaKind 归拢真正进入收纳范围的扩展名，
 /// 顺序即展示顺序。源码 / 配置 / 归档等 [kExcludedExts] 不在此列。

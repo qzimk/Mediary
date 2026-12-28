@@ -57,6 +57,79 @@ class AppScrollBehavior extends MaterialScrollBehavior {
       child;
 }
 
+/// 滚轮平滑滚动控制器：鼠标滚轮一格是离散的 120px，默认 pointerScroll
+/// 瞬移到位，文件视图看起来一格一跳「僵硬」；拖滚动条是连续位移所以流畅。
+/// 这里把每格位移累积成目标，用 170ms easeOut 动画滑过去，连续滚轮只
+/// 改目标不重置起点。触控板小位移（<40px）本身连续，保持直达不加延迟。
+class SmoothWheelScrollController extends ScrollController {
+  SmoothWheelScrollController({super.initialScrollOffset, this.smooth = true});
+
+  final bool smooth;
+
+  @override
+  ScrollPosition createScrollPosition(ScrollPhysics physics,
+      ScrollContext context, ScrollPosition? oldPosition) {
+    return _SmoothWheelPosition(
+      physics: physics,
+      context: context,
+      initialPixels: initialScrollOffset,
+      keepScrollOffset: keepScrollOffset,
+      oldPosition: oldPosition,
+      debugLabel: debugLabel,
+      smooth: smooth,
+    );
+  }
+}
+
+class _SmoothWheelPosition extends ScrollPositionWithSingleContext {
+  _SmoothWheelPosition({
+    required super.physics,
+    required super.context,
+    super.initialPixels,
+    super.keepScrollOffset,
+    super.oldPosition,
+    super.debugLabel,
+    required this.smooth,
+  });
+
+  final bool smooth;
+  double? _wheelTarget;
+
+  @override
+  void pointerScroll(double delta) {
+    if (!smooth || delta.abs() < 40) {
+      _wheelTarget = null;
+      super.pointerScroll(delta);
+      return;
+    }
+    final target =
+        ((_wheelTarget ?? pixels) + delta).clamp(minScrollExtent, maxScrollExtent);
+    _wheelTarget = target;
+    if ((target - pixels).abs() < 0.5) return;
+    beginActivity(DrivenScrollActivity(
+      this,
+      from: pixels,
+      to: target,
+      duration: const Duration(milliseconds: 170),
+      curve: Curves.easeOutCubic,
+      vsync: context.vsync,
+    ));
+  }
+
+  @override
+  void jumpTo(double value) {
+    _wheelTarget = null;
+    super.jumpTo(value);
+  }
+
+  @override
+  void beginActivity(ScrollActivity? newActivity) {
+    // 拖拽/惯性等非滚轮动画接管时，旧滚轮目标作废，不和用户抢。
+    if (newActivity is! DrivenScrollActivity) _wheelTarget = null;
+    super.beginActivity(newActivity);
+  }
+}
+
 /// 会记位置的滚动容器。
 ///
 /// 之前的问题：`filtered()` 换 key 就清空结果 → `GalleryView` 用骨架屏替换
@@ -128,7 +201,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     // 冷启动就落在深位置：先压住出图节奏，别让第一屏几十张卡同时上传纹理。
     if (_restore > 2400) ThumbPace.slow(const Duration(milliseconds: 1400));
     _resetTick = widget.lib.scrollResetTick;
-    _controller = ScrollController(initialScrollOffset: _restore);
+    _controller = SmoothWheelScrollController(
+        initialScrollOffset: _restore, smooth: widget.progressive);
     _controller.addListener(_onScroll);
     // 回归脚本要能把列表滚到指定位置（注入滚轮事件在 Impeller 下不可靠）。
     // dy=-1 是哨兵，表示「直接跳到底」，对应命令 `scroll=bottom`。
@@ -179,7 +253,8 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       _slot = widget.lib.scrollKey;
       _restore = widget.lib.scrollOffsetOf(_slot);
       _restoring = _restore > 0;
-      _controller = ScrollController(initialScrollOffset: _restore)
+      _controller = SmoothWheelScrollController(
+          initialScrollOffset: _restore, smooth: widget.progressive)
         ..addListener(_onScroll);
       _restored = false;
     }

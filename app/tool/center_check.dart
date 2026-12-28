@@ -118,6 +118,15 @@ void main() {
   check('code group', groupOfKind(kindForName('a.dart'), 'dart') == MediaGroup.code);
   check('prose group', groupOfKind(kindForName('a.docx'), 'docx') == MediaGroup.prose);
   check('data group', groupOfKind(kindForName('a.xlsx'), 'xlsx') == MediaGroup.data);
+  // 2026-12-28：文本从文稿分出独立栏位，设计稿/工程文件各有栏位。
+  check('text group separate from prose',
+      groupOfKind(kindForName('a.txt'), 'txt') == MediaGroup.text &&
+          groupOfKind(kindForName('a.md'), 'md') == MediaGroup.text);
+  check('design group', groupOfKind(kindForName('a.psd'), 'psd') == MediaGroup.design);
+  check('project group',
+      groupOfKind(kindForName('a.prproj'), 'prproj') == MediaGroup.project);
+  check('web types hidden by default',
+      kWebExts.every(kDefaultHiddenDisplayExts.contains));
 
   // 分组不得跨中心：每个分组声明的中心必须与分类结果一致。
   var consistent = true;
