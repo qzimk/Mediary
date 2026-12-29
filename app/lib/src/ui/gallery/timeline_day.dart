@@ -37,9 +37,9 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
   @override
   Widget build(BuildContext context) {
     final day = widget.day;
-    final list = List<MediaItem>.from(
-        widget.buckets[day] ?? const <MediaItem>[])
-      ..sort((a, b) => b.when.compareTo(a.when));
+    final list =
+        List<MediaItem>.from(widget.buckets[day] ?? const <MediaItem>[])
+          ..sort((a, b) => b.when.compareTo(a.when));
     if (list.isEmpty) {
       return Center(child: Text('这一天没有文件', style: Tx.dim));
     }
@@ -64,84 +64,86 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
         final shown =
             (!expanded && group.length > cap) ? group.sublist(0, cap) : group;
         final hidden = group.length - shown.length;
-        return IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: 46,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 1, right: 2),
-                  child: Text('${two(hour)}:00',
-                      style: Tx.faint, textAlign: TextAlign.right),
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 10,
-                child: Column(
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      margin: const EdgeInsets.only(top: 4),
+        // 不用 IntrinsicHeight + Row(stretch) 求行高：它会对整行做
+        // dry layout，行内 DayThumb 的 MiniThumb 两档（占位图 / 出图）
+        // 都是 LayoutBuilder，不支持 dry layout 直接抛，ListView 的
+        // sliver 布局中断、geometry 为 null，随后鼠标命中测试撞
+        // geometry! 空检查，MouseTracker 毒化全面卡死（2026-12-29
+        // 实机，月历点开某一天）。改 Stack：内容定高，小时字与时间
+        // 轴线绝对定位贴左，轴线靠 Positioned 的 top/bottom 拉满行高。
+        return Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 76, bottom: 16),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final item in shown)
+                    DayThumb(
+                        item: item,
+                        thumbs: widget.thumbs,
+                        onOpen: widget.onOpen),
+                  GestureDetector(
+                    onTap: () => setState(() {
+                      if (!_openHours.remove(hour)) _openHours.add(hour);
+                    }),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Pal.accent,
-                        boxShadow: [
-                          BoxShadow(
-                              color: Pal.accentSoft,
-                              blurRadius: 6,
-                              spreadRadius: 1)
-                        ],
+                        color: Pal.veil,
+                        borderRadius: BorderRadius.circular(Radii.card),
+                      ),
+                      child: Text(
+                        hidden > 0
+                            ? '还有 $hidden 个 · 展开'
+                            : (expanded
+                                ? '收起 · ${group.length} 个'
+                                : '${group.length} 个'),
+                        style: Tx.faint.copyWith(fontSize: 10),
                       ),
                     ),
-                    if (!last)
-                      Expanded(child: Container(width: 1, color: Pal.line)),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      for (final item in shown)
-                        DayThumb(
-                            item: item,
-                            thumbs: widget.thumbs,
-                            onOpen: widget.onOpen),
-                      GestureDetector(
-                        onTap: () => setState(() {
-                          if (!_openHours.remove(hour)) _openHours.add(hour);
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Pal.veil,
-                            borderRadius: BorderRadius.circular(Radii.card),
-                          ),
-                          child: Text(
-                            hidden > 0
-                                ? '还有 $hidden 个 · 展开'
-                                : (expanded
-                                    ? '收起 · ${group.length} 个'
-                                    : '${group.length} 个'),
-                            style: Tx.faint.copyWith(fontSize: 10),
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+            Positioned(
+              left: 0,
+              top: 1,
+              width: 44,
+              child: Text('${two(hour)}:00',
+                  style: Tx.faint, textAlign: TextAlign.right),
+            ),
+            Positioned(
+              left: 54,
+              top: 0,
+              bottom: 0,
+              width: 10,
+              child: Column(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    margin: const EdgeInsets.only(top: 4),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Pal.accent,
+                      boxShadow: [
+                        BoxShadow(
+                            color: Pal.accentSoft,
+                            blurRadius: 6,
+                            spreadRadius: 1)
+                      ],
+                    ),
+                  ),
+                  if (!last)
+                    Expanded(child: Container(width: 1, color: Pal.line)),
+                ],
+              ),
+            ),
+          ],
         );
       },
     );
