@@ -9,9 +9,11 @@
 
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:mediary/src/plat/a11y_guard.dart';
 import 'package:mediary/src/theme.dart';
 
 void main() {
@@ -42,6 +44,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.bySemanticsLabel('甲提示'), findsNothing);
     expect(find.bySemanticsLabel('乙提示'), findsNothing);
+    handle.dispose();
+  });
+
+  // runner 只拦子窗口两个对象号后重启仍报新编号（2887），Dart 侧
+  // Windows 整树排除兜底；其它平台不许误伤读屏。
+  testWidgets('Windows 根包裹排除语义，其它平台不包', (tester) async {
+    final handle = tester.ensureSemantics();
+    final child = MaterialApp(
+      home: Scaffold(
+          body: Semantics(label: '甲节点', child: const SizedBox())),
+    );
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.pumpWidget(a11yGuardedRoot(child));
+    expect(find.bySemanticsLabel('甲节点'), findsNothing);
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    await tester.pumpWidget(a11yGuardedRoot(child));
+    expect(find.bySemanticsLabel('甲节点'), findsOneWidget);
+
+    debugDefaultTargetPlatformOverride = null;
     handle.dispose();
   });
 }

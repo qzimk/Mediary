@@ -57,14 +57,16 @@ class AppScrollBehavior extends MaterialScrollBehavior {
       child;
 }
 
-/// 滚轮平滑滚动控制器：鼠标滚轮一格是离散的 120px，默认 pointerScroll
-/// 瞬移到位，文件视图看起来一格一跳「僵硬」；拖滚动条是连续位移所以流畅。
-/// 这里把每格位移累积成目标，用 170ms easeOut 动画滑过去，连续滚轮只
-/// 改目标不重置起点。触控板小位移（<40px）本身连续，保持直达不加延迟。
+/// 滚轮滚动控制器：即时响应优先（2026-12-29 业主定）。
+///
+/// 第一版把每格 120px 全程 170ms easeOut 滑过去，手感是缓进缓出、
+/// 跟拖滚动条混在一起、混乱操作（连滚、反向、滚完立刻拖条）时
+/// 视口还在追旧目标，不能即时响应。现在每格位移 75% 当帧落地，
+/// 只剩 25% 用 70ms 短惯性收尾；连滚逐格即时累积，反向滚或拖
+/// 滚动条立刻作废未走完的余量，绝不和用户抢。触控板小位移
+/// （<40px）本身连续，直达。
 class SmoothWheelScrollController extends ScrollController {
-  SmoothWheelScrollController({super.initialScrollOffset, this.smooth = true});
-
-  final bool smooth;
+  SmoothWheelScrollController({super.initialScrollOffset});
 
   @override
   ScrollPosition createScrollPosition(ScrollPhysics physics,
@@ -76,7 +78,6 @@ class SmoothWheelScrollController extends ScrollController {
       keepScrollOffset: keepScrollOffset,
       oldPosition: oldPosition,
       debugLabel: debugLabel,
-      smooth: smooth,
     );
   }
 }
@@ -89,31 +90,48 @@ class _SmoothWheelPosition extends ScrollPositionWithSingleContext {
     super.keepScrollOffset,
     super.oldPosition,
     super.debugLabel,
-    required this.smooth,
   });
 
-  final bool smooth;
   double? _wheelTarget;
 
   @override
   void pointerScroll(double delta) {
-    if (!smooth || delta.abs() < 40) {
-      _wheelTarget = null;
+    // 与 progressive（渐进补批）无关：曾把 smooth 绑在 progressive 上，
+    // 文件视图 progressive:false 导致滚轮逻辑从未生效（2026-12-29 实测）。
+    // 这里无条件走新物理，热重载后旧 position 对象也立刻吃到。
+    if (delta.abs() < 40 && _wheelTarget == null) {
+      // 触控板本身连续、无余量在飞时直达，不加任何延迟。
       super.pointerScroll(delta);
       return;
     }
+    // 目标累积记账（含反向：下滚一格再上滚一格净位移为零，
+    // 不许因作废余量丢账）；即时位移朝新目标当帧走大半，
+    // 混乱操作下视口立刻跟着手变向，不追旧方向。
+    final base = _wheelTarget ?? pixels;
     final target =
-        ((_wheelTarget ?? pixels) + delta).clamp(minScrollExtent, maxScrollExtent);
+        (base + delta).clamp(minScrollExtent, maxScrollExtent).toDouble();
     _wheelTarget = target;
-    if ((target - pixels).abs() < 0.5) return;
+    // 75% 当帧落地（即时响应），25% 短惯性收尾。
+    final instant = (pixels + (target - pixels) * 0.75)
+        .clamp(minScrollExtent, maxScrollExtent)
+        .toDouble();
+    if ((target - instant).abs() < 0.5) {
+      jumpTo(target);
+      return;
+    }
+    // setPixels 要求当前活动 isScrolling：先起短惯性活动，
+    // 再把即时位移落地，动画从 instant 继续收到 target。
     beginActivity(DrivenScrollActivity(
       this,
-      from: pixels,
+      from: instant,
       to: target,
-      duration: const Duration(milliseconds: 170),
+      duration: const Duration(milliseconds: 70),
       curve: Curves.easeOutCubic,
       vsync: context.vsync,
     ));
+    if ((instant - pixels).abs() >= 0.5) {
+      setPixels(instant);
+    }
   }
 
   @override
@@ -202,7 +220,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
     if (_restore > 2400) ThumbPace.slow(const Duration(milliseconds: 1400));
     _resetTick = widget.lib.scrollResetTick;
     _controller = SmoothWheelScrollController(
-        initialScrollOffset: _restore, smooth: widget.progressive);
+        initialScrollOffset: _restore);
     _controller.addListener(_onScroll);
     // 回归脚本要能把列表滚到指定位置（注入滚轮事件在 Impeller 下不可靠）。
     // dy=-1 是哨兵，表示「直接跳到底」，对应命令 `scroll=bottom`。
@@ -254,7 +272,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
       _restore = widget.lib.scrollOffsetOf(_slot);
       _restoring = _restore > 0;
       _controller = SmoothWheelScrollController(
-          initialScrollOffset: _restore, smooth: widget.progressive)
+          initialScrollOffset: _restore)
         ..addListener(_onScroll);
       _restored = false;
     }

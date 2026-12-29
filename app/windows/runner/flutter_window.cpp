@@ -4,6 +4,38 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
+namespace {
+
+// AXTree 孤儿更新的关源（2026-12-29，Flutter #182444 / #190357）：
+// Tooltip / MenuAnchor / Slider 的浮层语义节点嫁接在锚点下，锚点在
+// 滚动区悬停切换或被盖住时框架漏发移除更新，Windows 无障碍桥收到
+// 指向已消失节点的更新后报 `Failed to update ui::AXTree, error: N
+// will not be in the tree and is not the new root`，且 pending 更新
+// 不清、语义树整棵冻结到进程结束（热重载清不掉，同一编号反复报）。
+// Dart 侧排除 Tooltip 文字、入场不从 opacity 0 起只能减少触发，
+// MenuAnchor/Slider 的 OverlayPortal 子节点仍在，治不干净。
+// 上游修好前关源。第一版只在 FLUTTERVIEW 子窗口拦
+// OBJID_CLIENT / UiaRootObjectId 两个对象号，重启后仍报新编号
+// （2887），说明语义启用还有别的入口：顶层窗口的 WM_GETOBJECT、
+// 其它对象号、或子类化装上之前已被无障碍客户端问过。现在三处
+// 一起关：子窗口拦全部 WM_GETOBJECT（不挑对象号）、顶层窗口在
+// MessageHandler 里先拦、子类化在控制器建好后第一时间装上
+// （插件注册和挂子窗口之前）。Dart 侧另有 Windows 整树
+// ExcludeSemantics 兜底（a11y_guard.dart），与触发入口无关。
+// 代价：Windows 读屏暂时拿不到界面树；上游修复合入后删掉这
+// 些拦截即可恢复。输入法等不走这条消息。
+WNDPROC g_original_view_proc = nullptr;
+
+LRESULT CALLBACK ViewProc(HWND hwnd, UINT message, WPARAM wparam,
+                          LPARAM lparam) {
+  if (message == WM_GETOBJECT) {
+    return 0;
+  }
+  return CallWindowProc(g_original_view_proc, hwnd, message, wparam, lparam);
+}
+
+}  // namespace
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
@@ -24,8 +56,13 @@ bool FlutterWindow::OnCreate() {
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
   }
+  // 子类化第一时间装上：插件注册、挂子窗口之前，不给无障碍
+  // 客户端抢先问到 WM_GETOBJECT 的窗口期。
+  HWND view_hwnd = flutter_controller_->view()->GetNativeWindow();
+  g_original_view_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtr(
+      view_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ViewProc)));
   RegisterPlugins(flutter_controller_->engine());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  SetChildContent(view_hwnd);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -51,6 +88,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 顶层窗口的无障碍根对象请求也关源（见 ViewProc 注释）：
+  // 无障碍客户端先问顶层窗口，只拦子窗口关不干净。
+  if (message == WM_GETOBJECT) {
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

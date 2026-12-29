@@ -24,6 +24,7 @@ import 'src/playback_engine.dart';
 import 'src/theme.dart';
 import 'src/thumbs.dart';
 import 'src/video_guard.dart';
+import 'src/plat/a11y_guard.dart';
 import 'src/plat/dom.dart';
 import 'src/plat/crash.dart';
 import 'src/plat/files.dart';
@@ -219,8 +220,8 @@ void main(List<String> args) {
   // 有它就开机直接落到那个文件的预览（见 `_ShellState.openPath`），没有就是
   // 普通启动。浏览器端这条永远是 null。
   final startupFile = startupFileFromArgs(args);
-  runApp(ShotServer(
-      child: FrameProbe(child: MediaryApp(initialFile: startupFile))));
+  runApp(a11yGuardedRoot(ShotServer(
+      child: FrameProbe(child: MediaryApp(initialFile: startupFile)))));
   // 音频内核预热：首帧之后再建（见 `prewarmAudioEngine` 的注释）。早于首帧会
   // 和首屏抢时间，晚到用户点开音频就等于没做——1.5 秒是「骨架已经铺上、用户
   // 还没开始操作」的那段窗口。
