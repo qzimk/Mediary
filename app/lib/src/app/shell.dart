@@ -978,7 +978,11 @@ class _ShellState extends State<Shell> {
                   // Listener 监听「后退侧键」。回退只剩顶栏箭头与 Alt+←。
                   child: Scaffold(
                     backgroundColor: Pal.bg,
-                    body: Stack(
+                    body: Column(
+                      children: [
+                        if (TitleBar.supported) const TitleBar(),
+                        Expanded(
+                          child: Stack(
                       children: [
                         Positioned.fill(
                           child: Row(
@@ -1255,6 +1259,9 @@ class _ShellState extends State<Shell> {
                               },
                             ),
                           ),
+                          ],
+                          ),
+                        ),
                       ],
                     ),
                   ),

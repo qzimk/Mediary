@@ -45,6 +45,7 @@ import 'src/ui/selection_bar.dart';
 import 'src/ui/task_panel.dart';
 import 'src/ui/thumb_pace.dart';
 import 'src/app/play_bar.dart';
+import 'src/app/title_bar.dart';
 import 'src/app_update.dart';
 
 part 'src/app/shell.dart';

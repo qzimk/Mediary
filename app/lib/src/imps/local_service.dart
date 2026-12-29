@@ -225,6 +225,15 @@ class LocalService {
     return result?.status == 200;
   }
 
+  /// 退出应用时顺手关服务：让索引服务进程自己收尾退出。
+  /// 服务没在跑 / 是旧二进制（无此接口）都安静返回 false，不挡退出。
+  static Future<bool> shutdown() async {
+    if (!await probe()) return false;
+    final result = await httpText('$_base/api/shutdown',
+        method: 'POST', timeout: const Duration(seconds: 3));
+    return result?.status == 200;
+  }
+
   /// 盘的状态面：在线 / 已索引多少 / 上次索引时间 / 需不需要整盘增量。
   static Future<LocalDrives?> fetchDrives() async {
     if (!await probe()) return null;

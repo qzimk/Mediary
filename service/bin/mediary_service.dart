@@ -2330,6 +2330,20 @@ class ApiServer {
           scanner.resume();
           await _json(res, {'ok': true, 'paused': scanner.paused});
           return;
+        case '/api/shutdown':
+          // 退出应用顺手关服务（自制标题栏实验）：先回话再退出，
+          // 给索引落盘留一拍，不直接 exit 砍在写一半的缓存上。
+          if (req.method != 'POST') {
+            res.statusCode = HttpStatus.methodNotAllowed;
+            await res.close();
+            return;
+          }
+          await _json(res, {'ok': true});
+          Timer(const Duration(milliseconds: 200), () async {
+            await scanner._saveCache();
+            exit(0);
+          });
+          return;
         case '/api/index':
           await _index(req, res);
           return;
