@@ -1,0 +1,165 @@
+# Mediary Release 安装包矩阵（2026-12-29 进仓库）
+#
+# 手动触发（workflow_dispatch）只认默认分支 main 上的 workflow 文件，
+# 所以本文件在 main 与 muse/linux-desktop 各一份；构建检出的是目标
+# tag 的代码，main 本身的代码新旧不影响出包。
+#
+# 目的：推 tag v*（或手动触发填 tag）后，各平台 runner 自己构建，
+# 把安装包直接上传到对应 GitHub Release。workflow 内的 GITHUB_TOKEN
+# 天然能传资产，不再受本地连接器 uploads 域名限制；macOS 包也由此
+# 第一次有机器可编（此前无 Mac、编不了）。
+#
+# 每份包都带同目录的 mediary_service 服务二进制——应用的服务查找
+# 路径（app/lib/src/plat/perms_io.dart）正是 exe 同目录（macOS 为
+# .app/Contents/Helpers/），交付版一点就开、不要求手动开后端。
+#
+# 已知限制：
+# - macOS 包未签名未公证，下载后 Gatekeeper 会拦，需右键打开；
+#   签名/公证要 Apple 开发者账号，另行决定；
+# - Windows arm64 未纳入：Flutter Windows arm64 支持状态未核实；
+# - Flutter 版本未钉死（stable 最新），与本机 3.50.4 不一致时
+#   在 flutter-action 里加 flutter-version 钉版；
+# - v0.3.1/v0.3.2 的 tag 里缺托盘图标与应用图标 PNG（当时被本地
+#   exclude 的 *.png 挡在仓库外），补旧包时从 muse/linux-desktop
+#   借资产，代码不动；新 tag 自带资产后该步自动跳过。
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要上传安装包的 Release tag，如 v0.3.2"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  # 门禁等价物：分析 + 测试不过，不出包（对应本地 pre-push 全量门禁）
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 手动触发时检出目标 tag 的代码，补旧版包才不会编成主线代码
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 补旧 tag 缺失的图标资产
+        shell: bash
+        run: |
+          if [ ! -f app/assets/tray_icon.png ]; then
+            git fetch --depth=1 origin muse/linux-desktop
+            git checkout FETCH_HEAD -- app/assets/tray_icon.png app/assets/app_icons
+          fi
+      - name: app analyze + test
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+      - name: service analyze + test
+        working-directory: service
+        run: |
+          dart pub get
+          dart analyze lib bin test
+          dart test
+
+  build:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            arch: x64
+          - os: macos-latest
+            platform: macos
+            arch: arm64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 手动触发时检出目标 tag 的代码，补旧版包才不会编成主线代码
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 补旧 tag 缺失的图标资产
+        shell: bash
+        run: |
+          if [ ! -f app/assets/tray_icon.png ]; then
+            git fetch --depth=1 origin muse/linux-desktop
+            git checkout FETCH_HEAD -- app/assets/tray_icon.png app/assets/app_icons
+          fi
+
+      - name: Linux 构建依赖
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libmpv-dev libayatana-appindicator3-dev
+
+      - name: 读版本号
+        id: ver
+        shell: bash
+        run: |
+          v=$(grep '^version:' app/pubspec.yaml | cut -d' ' -f2)
+          echo "version=${v/+/-build}" >> "$GITHUB_OUTPUT"
+
+      - name: 构建应用
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build ${{ matrix.platform }} --release
+
+      - name: 编服务二进制并打包（Windows）
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cd service
+          dart pub get
+          dart compile exe bin/mediary_service.dart -o ../app/build/windows/x64/runner/Release/mediary_service.exe
+          cd ..
+          Compress-Archive -Path app/build/windows/x64/runner/Release/* `
+            -DestinationPath "Mediary-${{ steps.ver.outputs.version }}-windows-x64.zip"
+
+      - name: 编服务二进制并打包（macOS）
+        if: matrix.platform == 'macos'
+        run: |
+          cd service && dart pub get && cd ..
+          APP=$(find app/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)
+          mkdir -p "$APP/Contents/Helpers"
+          dart compile exe service/bin/mediary_service.dart -o "$APP/Contents/Helpers/mediary_service"
+          ditto -c -k --keepParent "$APP" "Mediary-${{ steps.ver.outputs.version }}-macos-arm64.zip"
+
+      - name: 编服务二进制并打包（Linux）
+        if: matrix.platform == 'linux'
+        run: |
+          cd service && dart pub get && cd ..
+          BUNDLE=app/build/linux/${{ matrix.arch }}/release/bundle
+          dart compile exe service/bin/mediary_service.dart -o "$BUNDLE/mediary_service"
+          tar -czf "Mediary-${{ steps.ver.outputs.version }}-linux-${{ matrix.arch }}.tar.gz" -C "$BUNDLE" .
+
+      - name: 上传到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          gh release upload "$TAG" Mediary-* --clobber
