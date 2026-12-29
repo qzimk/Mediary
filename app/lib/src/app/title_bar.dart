@@ -11,7 +11,7 @@ import '../plat/tray.dart';
 import '../theme.dart';
 import '../ui/common.dart';
 
-/// 自制标题栏（实验，2026-12-29 业主想法，分支 muse/titlebar-experiment）。
+/// 自制标题栏（2026-12-29 业主想法，实验分支同日并入主线）。
 ///
 /// 操作按钮绑定在窗口标题文字上（2026-12-29 业主改：取消三点、无下拉
 /// 箭头）：标题文字本身可点、有悬浮反应，点开窗口操作菜单——最大化/
@@ -23,7 +23,7 @@ import '../ui/common.dart';
 /// 标题文字在标题栏横向里往回挪（[titleBarTitleX]），保证无论窗口被
 /// 拖到哪都能点到。多显示器不同缩放（DPI）时统一换算到物理像素再算
 /// 探出量（[titleBarTitleXForScale]），跨屏拖动比例变化动态适应。
-/// 只在 Windows 启用；macOS/Linux 保持系统标题栏（实验范围）。
+/// 只在 Windows 启用；macOS/Linux 保持系统标题栏。菜单落点钳制在屏幕可见范围内，不死守标题居中。
 class TitleBar extends StatefulWidget {
   const TitleBar({super.key});
 
@@ -98,6 +98,11 @@ class _TitleBarState extends State<TitleBar>
     with WindowListener, WidgetsBindingObserver {
   /// null = 还没算过几何 / 最大化，标题按居中画。
   double? _titleX;
+  /// 当前显示器工作区在窗口坐标系的左右界（窗口逻辑像素，未除界面
+  /// 比例倍率）；窗口探出屏幕时比窗口窄，菜单落点按它钳制。
+  double? _visibleLeft;
+  double? _visibleRight;
+  static const double menuWidth = 216;
   bool _maximized = false;
   bool _hover = false;
 
@@ -244,6 +249,11 @@ class _TitleBarState extends State<TitleBar>
         }
       }
       double? x;
+      double? visL, visR;
+      if (best != null) {
+        visL = (bestLeftP - winLeftP) / dpr;
+        visR = (bestRightP - winLeftP) / dpr;
+      }
       if (best != null && !maximized) {
         x = titleBarTitleXForScale(
           windowLeftPhysical: winLeftP,
@@ -260,10 +270,13 @@ class _TitleBarState extends State<TitleBar>
           (rounded != null &&
               _titleX != null &&
               (rounded - _titleX!).abs() >= 1);
-      if (mounted && (moved || maximized != _maximized)) {
+      final visMoved = visL != _visibleLeft || visR != _visibleRight;
+      if (mounted && (moved || maximized != _maximized || visMoved)) {
         setState(() {
           _titleX = rounded;
           _maximized = maximized;
+          _visibleLeft = visL;
+          _visibleRight = visR;
         });
       }
     } catch (_) {
@@ -275,6 +288,27 @@ class _TitleBarState extends State<TitleBar>
         _scheduleRefresh();
       }
     }
+  }
+
+  /// 菜单落点钳制：标题被屏幕边界推到一侧时，菜单不许再死守标题
+  /// 居中把一半推出屏幕外（2026-12-29 业主定）。可见范围取当前
+  /// 显示器工作区与窗口的交集，换算到布局坐标（除界面比例倍率）。
+  double _clampedMenuX(BuildContext context, double desiredX) {
+    final uiScale = MediaQuery.devicePixelRatioOf(context) /
+        View.of(context).devicePixelRatio;
+    final winW = MediaQuery.sizeOf(context).width;
+    var left = 0.0;
+    var right = winW;
+    if (_visibleLeft != null && _visibleRight != null) {
+      left = (_visibleLeft! / uiScale).clamp(0.0, winW);
+      right = (_visibleRight! / uiScale).clamp(0.0, winW);
+    }
+    return clampMenuX(
+      desiredX: desiredX,
+      menuWidth: menuWidth,
+      visibleLeft: left,
+      visibleRight: right,
+    );
   }
 
   Future<void> _quitApp() async {
@@ -303,7 +337,7 @@ class _TitleBarState extends State<TitleBar>
   @override
   Widget build(BuildContext context) {
     return MenuAnchor(
-      style: appMenuStyle(minWidth: 216),
+      style: appMenuStyle(minWidth: menuWidth),
       menuChildren: _menuChildren(),
       builder: (context, controller, child) {
         // 左键点标题栏别的地方关菜单（2026-12-29 业主定）：标题栏本身
@@ -338,7 +372,7 @@ class _TitleBarState extends State<TitleBar>
               final pos = details.localPosition;
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted && !controller.isOpen) {
-                  controller.open(position: pos);
+                  controller.open(position: Offset(_clampedMenuX(context, pos.dx), pos.dy));
                 }
               });
               WidgetsBinding.instance.scheduleFrame();
@@ -430,17 +464,29 @@ class _TitleBarState extends State<TitleBar>
       onExit: (_) {
         if (mounted && _hover) setState(() => _hover = false);
       },
-      child: InkWell(
-        borderRadius: BorderRadius.circular(7),
-        hoverColor: Colors.transparent,
-        onTap: () => controller.isOpen
-            ? controller.close()
-            : controller.open(
+      // 即时弹出（2026-12-29 业主定）：不用 InkWell.onTap——它要等
+      // 父级双击识别器超时（约 300ms）才确认单击，菜单就慢半拍。
+      // Listener 认指针按下，延到帧后开（不在派发途中建浮层，
+      // 防 MouseTracker 毒化），下一帧即出。
+      child: Listener(
+        onPointerDown: (event) {
+          if (event.buttons != 1) return;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (controller.isOpen) {
+              controller.close();
+            } else {
+              controller.open(
                 position: Offset(
-                  titleX + TitleBar.titleWidth / 2 - 108,
+                  _clampedMenuX(
+                      context, titleX + TitleBar.titleWidth / 2 - menuWidth / 2),
                   TitleBar.height,
                 ),
-              ),
+              );
+            }
+          });
+          WidgetsBinding.instance.scheduleFrame();
+        },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           width: TitleBar.titleWidth,

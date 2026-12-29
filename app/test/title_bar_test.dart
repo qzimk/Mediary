@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
+import 'package:mediary/src/ui/common.dart';
 
 void main() {
   group('titleBarTitleX 标题文字始终在屏幕内', () {
@@ -115,6 +116,23 @@ void main() {
         );
         expect(x, (1200 - TitleBar.titleWidth) / 2);
       }
+    });
+  });
+
+  group('clampMenuX 菜单落点钳制', () {
+    test('标题贴左界时菜单不探出左界', () {
+      // 标题中心在 52，菜单居中左缘 -56，钳到可见左界+8。
+      expect(clampMenuX(desiredX: -56, menuWidth: 216, visibleLeft: 0, visibleRight: 1200), 8);
+    });
+    test('标题贴右界时菜单右缘贴可见右界', () {
+      expect(clampMenuX(desiredX: 1100, menuWidth: 216, visibleLeft: 0, visibleRight: 1200), 976);
+    });
+    test('窗口探出屏幕：可见范围比窗口窄，按可见钳', () {
+      // 窗口左半出屏，可见 600..1200。
+      expect(clampMenuX(desiredX: 500, menuWidth: 216, visibleLeft: 600, visibleRight: 1200), 608);
+    });
+    test('可见范围比菜单窄贴左界', () {
+      expect(clampMenuX(desiredX: 0, menuWidth: 216, visibleLeft: 100, visibleRight: 250), 108);
     });
   });
 }

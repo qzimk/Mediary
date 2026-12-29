@@ -1307,6 +1307,25 @@ MenuStyle appMenuStyle({double? minWidth}) => MenuStyle(
           minWidth == null ? null : WidgetStatePropertyAll(Size(minWidth, 0)),
     );
 
+/// 菜单落点横坐标钳制（2026-12-29 业主定：下拉菜单弹出时要知道
+/// 自己的位置）。[desiredX] 是想放的左缘，[menuWidth] 菜单宽，
+/// [visibleLeft]/[visibleRight] 是当前可见范围（窗口内坐标；窗口探出
+/// 屏幕时可见范围比窗口窄，标题栏菜单按屏幕工作区算）。菜单整体
+/// 钳进可见范围、两侧各退 [margin]；可见范围比菜单还窄时贴左界，
+/// 至少左半边可读可点，不许死守锚点居中把一半推出屏幕外。
+double clampMenuX({
+  required double desiredX,
+  required double menuWidth,
+  required double visibleLeft,
+  required double visibleRight,
+  double margin = 8,
+}) {
+  final lo = visibleLeft + margin;
+  final hi = visibleRight - margin - menuWidth;
+  if (hi <= lo) return lo;
+  return desiredX.clamp(lo, hi);
+}
+
 /// 菜单分组线：左右各退 8，与图标底块左缘对齐。
 Widget appMenuDivider() => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
