@@ -545,8 +545,11 @@ class GroupFilterBar extends StatelessWidget {
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,
-      padding:
-          const EdgeInsets.fromLTRB(Insets.xl, Insets.md, Insets.xl, Insets.xs),
+      // 边界退让（设计系统 §3）：上边只担相邻行间隔的一半（与筛选条件行
+      // 的下边距合起来 = Insets.barGap，不叠双倍）；下边贴内容边界，
+      // 退让 Insets.boundaryRetreat，不许胶囊与第一行卡片只隔一线。
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, Insets.barGap / 2, Insets.xl, Insets.boundaryRetreat),
       child: Wrap(
         spacing: 7,
         runSpacing: 7,

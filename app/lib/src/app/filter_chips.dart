@@ -149,7 +149,9 @@ class FilterChips extends StatelessWidget {
 
     if (chips.isEmpty) return const SizedBox.shrink();
     return Container(
-      padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+      // 下边只担相邻行间隔的一半（边界退让，设计系统 §3）：与下面类型
+      // 胶囊行的上边距合起来 = Insets.barGap，不各自带满叠成双倍。
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, Insets.barGap / 2),
       alignment: Alignment.centerLeft,
       child: Wrap(
         spacing: 6,
