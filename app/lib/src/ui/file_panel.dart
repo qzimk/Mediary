@@ -646,11 +646,12 @@ class PanelAction extends StatelessWidget {
             // 按钮常态是一个中性面，悬停亮一档；选中是琥珀浅面。全部无描边。
             color: active ? Pal.accentSoft : (hover ? Pal.bg3 : Pal.bg2),
             borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: active ? Pal.accentLine : (hover ? Pal.line : Colors.transparent)),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 15, color: active ? Pal.accent2 : Pal.text2),
+              Container(width:22,height:22,decoration:BoxDecoration(color:active?Pal.accentSoft:Pal.bg2,borderRadius:BorderRadius.circular(6)),child:Icon(icon, size: 13, color: active ? Pal.accent2 : Pal.text2)),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(

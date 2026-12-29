@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -25,6 +26,7 @@ import 'collections.dart';
 import 'common.dart';
 import 'content_thumb.dart';
 import 'context_menu.dart';
+import 'date_time_menu.dart';
 import 'home.dart';
 import 'gallery/geometry_engine.dart';
 import 'gallery/time_ticks.dart';

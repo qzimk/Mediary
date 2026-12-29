@@ -348,12 +348,16 @@ class _TitleBarState extends State<TitleBar>
         'bg': argb(Pal.bg3),
         'hover': argb(Color.alphaBlend(Pal.veilHover, Pal.bg3)),
         'chip': argb(Pal.bg2),
-        'dangerChip': argb(Pal.dangerSurface),
+        // 原生 COLORREF 没有 alpha 通道，带 alpha 的 token 必须先
+        // alphaBlend 到菜单底上再传：dangerSurface/line 都是白 alpha，
+        // 直传会被原生丢掉 alpha 变纯白——退出图标白底白图看不见、
+        // 菜单描边一圈纯白（2026-12-29 实测根源）。
+        'dangerChip': argb(Color.alphaBlend(Pal.dangerSurface, Pal.bg3)),
         'text': argb(Pal.text2),
         'hint': argb(Pal.text4),
         'icon': argb(Pal.text3),
         'danger': argb(Pal.danger),
-        'line': argb(Pal.line),
+        'line': argb(Color.alphaBlend(Pal.line, Pal.bg3)),
       });
       if (!mounted) return;
       switch (action) {

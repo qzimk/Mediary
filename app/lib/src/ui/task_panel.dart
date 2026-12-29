@@ -172,6 +172,8 @@ class _PanelBodyState extends State<_PanelBody> {
         children: [
           Row(
             children: [
+              Container(width:26,height:26,decoration:BoxDecoration(color:Pal.bg2,borderRadius:BorderRadius.circular(7)),child:Icon(Icons.task_alt_outlined,size:14,color:Pal.text3)),
+              const SizedBox(width: Insets.sm),
               Text('任务', style: Tx.section),
               const Spacer(),
               Text('${widget.snapshots.where((s) => s.inFlight).length} 进行中 · '
@@ -294,8 +296,11 @@ class _TaskRow extends StatelessWidget {
               vertical: Insets.sm,
               horizontal: Insets.sm,
             ),
+            margin: const EdgeInsets.only(bottom: 2),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: Pal.line)),
+              color: snapshot.state == TaskState.failed || snapshot.state == TaskState.timeout
+                  ? Pal.dangerSurface : Pal.veilFaint,
+              borderRadius: BorderRadius.circular(Radii.control),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -349,7 +354,11 @@ class _TaskRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: Insets.sm),
-                Text(snapshot.stepText, style: Tx.faint.copyWith(color: _stateColor)),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: Pal.bg2, borderRadius: BorderRadius.circular(Radii.pill)),
+                  child: Text(snapshot.stepText, style: Tx.faint.copyWith(color: _stateColor)),
+                ),
                 if (elapsed != null) ...[
                   const SizedBox(width: Insets.xs),
                   Text(_fmt(elapsed), style: Tx.faint),

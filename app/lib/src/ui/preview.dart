@@ -2200,7 +2200,7 @@ class _VideoStageState extends State<_VideoStage> {
   bool _forceSoftware = false;
 
   /// 播放意图：打开影幕时继承引擎状态，之后只被用户点击改变。
-  /// 打开/退出影幕本身不改变它，关影幕转后台按它继承。
+  /// 打开影幕本身不改变它；关影幕停播，不转后台。
   bool _playIntent = false;
 
   /// 「解码器已经开好了」不等于「有画面」。`player.open` 在拿到第一帧之前
@@ -2467,14 +2467,12 @@ class _VideoStageState extends State<_VideoStage> {
       _activeVideoPath = null;
       final p = _player;
       final at = p?.state.position.inMilliseconds.toDouble() ?? 0;
-      // 按意图继承，不按 player 瞬时状态：还在解首帧时关影幕也不能把
-      // 「在播」变成暂停。
-      final wasPlaying = _playIntent;
       unawaited(p?.stop().catchError((_) {}));
-      // 关影幕不停止：转后台以音频形式同进度续播。已被新条目认领
-      // （影幕内翻页）时不 adopt，否则旧条目会把当前播放写回去。
+      // 关影幕停播（2026-12-29 业主定）：点右上角关闭就是停，不转
+      // 后台续播。已被新条目认领（影幕内翻页）时 wasStage 为 false，
+      // 旧条目不许把新条目的播放停掉。
       if (wasStage) {
-        unawaited(PlaybackEngine.i.adoptVideo(widget.item, at / 1000, wasPlaying));
+        PlaybackEngine.i.stopStageVideo(widget.item, at / 1000);
       }
     }
     super.dispose();

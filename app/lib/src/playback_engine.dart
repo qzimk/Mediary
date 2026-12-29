@@ -51,7 +51,7 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
   void Function()? onStageToggle;
 
   /// 影幕打开新条目时同步认领：当前播放立刻切到这一条（单一真相源），
-  /// 旧条目的 dispose/adopt 不许再把 current 写回去。
+  /// 旧条目的 dispose 不许再把 current 写回去。
   void claimStage(MediaItem item) {
     _stageItemId = item.id;
     stageActive = true;
@@ -80,7 +80,7 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
     onStageToggle = toggle;
   }
 
-  /// 返回 true 表示调用方仍是当前影幕（关影幕可 adopt 转后台）；
+  /// 返回 true 表示调用方仍是当前影幕（关影幕由它停播）；
   /// 已被新条目认领时返回 false，旧条目什么都不许做。
   bool detachStage(MediaItem item) {
     if (_stageItemId != item.id) return false;
@@ -131,8 +131,8 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
   }
 
   /// 播这一条。已经在播同一条时不重开（预览打开正在播的歌不打断进度）。
-  /// [autoplay] 为 false 时只载入到 [startAt] 并保持暂停（关影幕转后台
-  /// 继承暂停状态用），不许先播一声再停。
+  /// [autoplay] 为 false 时只载入到 [startAt] 并保持暂停，
+  /// 不许先播一声再停。
   Future<void> playItem(MediaItem item,
       {bool autoplay = true, double startAt = 0}) async {
     _loadEq();
@@ -224,9 +224,21 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
     });
   }
 
-  /// 视频关影幕转后台：以音频形式同进度续播，播放/暂停状态原样继承。
-  Future<void> adoptVideo(MediaItem item, double atSeconds, bool wasPlaying) async {
-    await playItem(item, autoplay: wasPlaying, startAt: atSeconds);
+  /// 视频关影幕停播（2026-12-29 业主定，推翻此前关影幕转后台续播）：
+  /// 点右上角关闭影幕就是停，不许转后台以音频形式继续自动播放。
+  /// 当前条目与进度保留在播放条上呈暂停态，用户再点播放才续。
+  void stopStageVideo(MediaItem item, double atSeconds) {
+    if (current?.id != item.id) return;
+    _generation++;
+    _timer?.cancel();
+    _clip?.dispose();
+    _clip = null;
+    if (_url != null) revokeObjectUrl(_url!);
+    _url = null;
+    boot = false;
+    playing = false;
+    pos = atSeconds;
+    notifyListeners();
   }
 
   /// 开影幕接管：返回应继承的进度与播放状态，引擎 clip 暂停让位，
@@ -244,7 +256,8 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
     final c = _clip;
     if (c == null) {
       final cur = current;
-      if (cur != null) playItem(cur);
+      // 关影幕停播后进度还留着，再点播放从停处续，不回开头。
+      if (cur != null) playItem(cur, startAt: pos);
       return;
     }
     if (c.paused()) {

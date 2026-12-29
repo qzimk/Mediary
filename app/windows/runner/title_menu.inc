@@ -156,9 +156,26 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
 }
 
 // 系统菜单窗口（#32768）默认方角+系统边框，与浮层 12 圆角+描边
-// 不是一个体系。模态循环起后由旁路线程找到本菜单窗口，DWM 圆角
-// + Pal.line 描边；找不到/旧系统就安静放弃，不影响菜单功能。
-struct TitleMenuDwmArgs { HWND owner; COLORREF line; };
+// 不是一个体系。模态循环起后由旁路线程找到本进程的菜单窗口：
+// DWM 圆角+描边之外，再 SetWindowRgn 圆角区域硬裁——DWM 圆角
+// 在旧系统/菜单窗口上不一定生效（2026-12-29 实测仍是方角），
+// 区域裁剪不依赖 DWM，四角必圆。找不到就安静放弃，不影响功能。
+struct TitleMenuDwmArgs { COLORREF line; int radius; };
+struct TitleMenuFindCtx { DWORD pid; HWND menu; };
+BOOL CALLBACK FindTitleMenuWindow(HWND hwnd, LPARAM param) {
+  auto* ctx = reinterpret_cast<TitleMenuFindCtx*>(param);
+  wchar_t cls[16] = {};
+  if (GetClassNameW(hwnd, cls, 16) == 0 || lstrcmpW(cls, L"#32768") != 0) {
+    return TRUE;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid == ctx->pid && IsWindowVisible(hwnd)) {
+    ctx->menu = hwnd;
+    return FALSE;
+  }
+  return TRUE;
+}
 DWORD WINAPI TitleMenuDwmThread(LPVOID param) {
   auto* args = static_cast<TitleMenuDwmArgs*>(param);
   using DwmSetFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
@@ -166,17 +183,29 @@ DWORD WINAPI TitleMenuDwmThread(LPVOID param) {
   auto set_attr = dwm ? reinterpret_cast<DwmSetFn>(
                             GetProcAddress(dwm, "DwmSetWindowAttribute"))
                       : nullptr;
-  if (set_attr != nullptr) {
-    for (int i = 0; i < 100 && g_title_menu.active; i++) {
-      HWND menu = FindWindowW(L"#32768", nullptr);
-      if (menu != nullptr && GetWindow(menu, GW_OWNER) == args->owner) {
+  for (int i = 0; i < 100 && g_title_menu.active; i++) {
+    TitleMenuFindCtx ctx{GetCurrentProcessId(), nullptr};
+    EnumWindows(FindTitleMenuWindow, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.menu != nullptr) {
+      if (set_attr != nullptr) {
         const int round = 2;  // DWMWCP_ROUND
-        set_attr(menu, 33, &round, sizeof(round));
-        set_attr(menu, 34, &args->line, sizeof(args->line));
-        break;
+        set_attr(ctx.menu, 33, &round, sizeof(round));
+        set_attr(ctx.menu, 34, &args->line, sizeof(args->line));
       }
-      Sleep(10);
+      RECT rc{};
+      if (GetWindowRect(ctx.menu, &rc)) {
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1,
+                                      args->radius * 2, args->radius * 2);
+        // 成功后区域归系统所有，不许再 DeleteObject。
+        if (rgn != nullptr && !SetWindowRgn(ctx.menu, rgn, TRUE)) {
+          DeleteObject(rgn);
+        }
+      }
+      break;
     }
+    Sleep(10);
   }
   if (dwm != nullptr) FreeLibrary(dwm);
   delete args;
@@ -225,7 +254,7 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized) {
   ClientToScreen(owner, &pt);
   st.active = true;
   {
-    auto* args = new TitleMenuDwmArgs{owner, st.line};
+    auto* args = new TitleMenuDwmArgs{st.line, Scaled(12)};
     HANDLE th = CreateThread(nullptr, 0, TitleMenuDwmThread, args, 0,
                              nullptr);
     if (th != nullptr) {

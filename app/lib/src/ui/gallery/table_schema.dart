@@ -37,7 +37,7 @@ Color get _cPick => Pal.bg4;
 Color get _cReadonly => Pal.bg;
 
 /// 表框：稿子 1px #2B2B30，落在标记 `lineStrong` 上。
-Color get _cFrame => Pal.lineStrong;
+Color get _cFrame => Pal.line; // 边框减淡（2026-12-29）：外框不抢内容
 
 // ─────────────────────────── 列定义（唯一真源） ───────────────────────────
 

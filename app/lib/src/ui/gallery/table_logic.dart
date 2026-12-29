@@ -162,8 +162,11 @@ extension on _TableViewState {
   /// 格式、派生列）。
   MetaFieldSpec? _editSpec(MediaItem item, _TCol col) {
     if (col.frozen) return null;
-    final spec = _specFor(col, formatOfName(item.name));
-    if (spec == null || !spec.writable) return null;
+    final fmt = formatOfName(item.name);
+    final spec = _specFor(col, fmt);
+    // 格式层不可写（TIFF/MP4/未知）就不激活：相机/镜头 spec 可写但容器
+    // 写不进去时，格子曾亮成可编辑、双击又被拦，读作激活状态丢失。
+    if (spec == null || !spec.writable || !fmt.writable) return null;
     return spec;
   }
 
@@ -426,6 +429,8 @@ extension on _TableViewState {
     final ctrl = TextEditingController(text: initial)
       ..selection = TextSelection(baseOffset: 0, extentOffset: initial.length);
     setState(() {
+      // 双击直达编辑也要落活动格：不落 _sel，编辑结束高亮就没了。
+      _sel = _CellSel(row, col);
       _edit = _TableEdit(
         col: col,
         item: item,

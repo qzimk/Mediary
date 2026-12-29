@@ -19,6 +19,7 @@ import '../meta/spec.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'date_time_menu.dart';
 // 只借它的标签栏宽与字（[MetaFieldView.labelWidth]）：面板里所有字段行要落在
 // 同一条竖线上。加前缀是因为它的 `MetaField` 和 spec.dart 的枚举同名。
 import 'meta_fields.dart' as mf;
@@ -380,14 +381,20 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
           ),
           const SizedBox(width: mf.MetaFieldView.labelGap),
           Expanded(
-            child: _FieldBox(
+            child: Row(children: [
+              Expanded(child: _FieldBox(
               controller: _editors[spec.field]!,
               focusNode: focus,
               hint: spec.hint ?? '未设置',
               multi: spec.type == MetaFieldType.multiText,
               // 回车即提交：改一项按一次回车，是这批字段最短的一条路径。
               onSubmitted: (_) => _commit(),
-            ),
+              )),
+              if (spec.type == MetaFieldType.dateTime) ...[
+                const SizedBox(width: Insets.sm),
+                DateTimePickButton(controller: _editors[spec.field]!, title: '选择${spec.label}', onPicked: () => setState(() {})),
+              ],
+            ]),
           ),
         ],
       ),

@@ -251,7 +251,21 @@ extension on _TableViewState {
             _hoverCol = null;
           }),
           child: Listener(
-            onPointerDown: (e) => _pressAt(e.localPosition, rows, hx),
+            onPointerDown: (e) {
+              if ((e.buttons & kSecondaryMouseButton) != 0) {
+                final r = _rowAt(e.localPosition.dy, rows.length);
+                final c = _colAt(e.localPosition.dx, hx);
+                if (r != null && c != null) {
+                  setState(() => _sel = _CellSel(r, c));
+                  _syncBar(reset: true);
+                  final item = rows[r];
+                  showFileMenu(context, widget.lib, item, e.position,
+                      onOpen: () => widget.onOpen(item));
+                }
+                return;
+              }
+              _pressAt(e.localPosition, rows, hx);
+            },
             onPointerMove: (e) => _dragAt(e.localPosition, rows, hx),
             onPointerUp: (_) => _releaseAt(),
             child: ClipRect(
@@ -504,7 +518,8 @@ extension on _TableViewState {
             }
             return KeyEventResult.ignored;
           },
-          child: TextField(
+          child: Row(children: [
+            Expanded(child: TextField(
             controller: e.controller,
             focusNode: e.focus,
             autofocus: true,
@@ -522,7 +537,10 @@ extension on _TableViewState {
             onChanged: (_) => setState(() {}),
             onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
             onTapOutside: (_) => _commitEdit(),
-          ),
+            )),
+            if (e.spec.type == MetaFieldType.dateTime)
+              DateTimePickButton(controller: e.controller, title: '选择${e.spec.label}', onPicked: () => _commitEdit()),
+          ]),
         ),
       );
     }

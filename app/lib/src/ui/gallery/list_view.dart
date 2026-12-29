@@ -62,7 +62,12 @@ class _ListView extends StatelessWidget {
           final doc = _isDoc(item);
           return HoverBuilder(
             builder: (context, hover) {
-              return GestureDetector(
+              return RightClickRegion(
+                onRightClick: (pos) {
+                  if (!lib.selected.contains(item.id)) lib.select(item, list: items);
+                  showFileMenu(context, lib, item, pos, onOpen: () => onOpen(item));
+                },
+                child: GestureDetector(
                 onTap: () {
                   final double = _rowDbl.register(item.id);
                   lib.select(item,
@@ -156,6 +161,7 @@ class _ListView extends StatelessWidget {
                       const SizedBox(width: 8),
                     ],
                   ),
+                ),
                 ),
               );
             },

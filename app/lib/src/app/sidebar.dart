@@ -1426,9 +1426,8 @@ class _FolderNodeState extends State<_FolderNode> {
   @override
   void initState() {
     super.initState();
-    // 导入颗粒度是存储源（卷），但用户操作的层级必须是文件夹：存储源节点
-    // 默认展开，把它的第一层文件夹直接摆出来，不用先点箭头猜里面有什么。
-    // 更深的层级仍然按需枚举，避免一开机遍历整块盘的目录树。
+    // 存储源项目默认收紧非展开（2026-12-29 业主定）：只在当前页就在
+    // 这个源里面时展开，其余收起，左栏不被目录树撑长。
     final page = widget.lib.page;
     var inside = false;
     if (page.startsWith('path:')) {
@@ -1437,7 +1436,7 @@ class _FolderNodeState extends State<_FolderNode> {
       final prefix = self.endsWith('/') ? self : '$self/';
       inside = cur == self || cur.startsWith(prefix);
     }
-    _open = widget.isDrive || inside;
+    _open = inside;
   }
 
   void _toggle() {
