@@ -12,55 +12,61 @@ import '../ui/common.dart';
 
 /// 自制标题栏（实验，2026-12-29 业主想法，分支 muse/titlebar-experiment）。
 ///
-/// 三点（旧 iPad / macOS 交通灯的视觉）是一个操作按钮：点开出窗口操作
-/// 菜单——最小化、最大化/还原、关闭窗口（收进托盘）、退出应用（顺手关
-/// 索引服务与托盘）。拖标题栏拖整个窗口，双击切换最大化。
+/// 操作按钮绑定在窗口标题文字上（2026-12-29 业主改：取消三点）：
+/// 标题文字本身可点、有悬浮反应，点开窗口操作菜单——最大化/还原、
+/// 最小化、关闭窗口（收进托盘）、退出应用（顺手关索引服务与托盘），
+/// 每项配图标。拖标题栏拖整个窗口，双击切换最大化。
 ///
-/// 操作按钮始终留在屏幕内：窗口探出屏幕外多少，按钮就在标题栏横向里
-/// 往回挪多少（[titleBarButtonX]），保证无论窗口被拖到哪都能点到。
-/// 只在 Windows 启用；macOS/Linux 保持系统标题栏（实验范围）。
+/// 标题文字始终留在屏幕内：默认居中，窗口探出屏幕导致标题要出屏时，
+/// 标题文字在标题栏横向里往回挪（[titleBarTitleX]），保证无论窗口被
+/// 拖到哪都能点到。只在 Windows 启用；macOS/Linux 保持系统标题栏
+/// （实验范围）。
 class TitleBar extends StatefulWidget {
   const TitleBar({super.key});
 
   static bool get supported => !kIsWeb && Platform.isWindows;
 
   static const double height = 36;
-  static const double buttonWidth = 64;
+
+  /// 标题文字按钮的占宽（文字 + 下拉箭头 + 内边距），挪位计算按此。
+  static const double titleWidth = 96;
 
   @override
   State<TitleBar> createState() => _TitleBarState();
 }
 
-/// 按钮左缘在标题栏内的横坐标。
+/// 标题文字按钮左缘在标题栏内的横坐标。
 ///
-/// [windowLeft]/[windowWidth] 是窗口在屏幕坐标系的位置与宽，
+/// 默认居中；[windowLeft]/[windowWidth] 是窗口在屏幕坐标系的位置与宽，
 /// [visibleLeft]/[visibleRight] 是窗口所在显示器工作区的左右界。
-/// 窗口左部探出屏幕时按钮右移贴回工作区左界内 12px；窗口右部探出
-/// 时按钮左移贴回工作区右界内。窗口比工作区还宽时以左界为准。
-double titleBarButtonX({
+/// 居中位置会探出工作区左界时右移贴回左界内 12px，会探出右界时左移
+/// 贴回右界内。窗口比工作区还宽、两界装不下时以左界为准。
+double titleBarTitleX({
   required double windowLeft,
   required double windowWidth,
   required double visibleLeft,
   required double visibleRight,
-  double buttonWidth = TitleBar.buttonWidth,
+  double titleWidth = TitleBar.titleWidth,
 }) {
   const margin = 12.0;
-  var x = margin;
-  // 左探出：按钮的屏幕横坐标至少是 visibleLeft + margin。
+  var x = (windowWidth - titleWidth) / 2;
+  // 左探出：标题的屏幕横坐标至少是 visibleLeft + margin。
   final minX = visibleLeft - windowLeft + margin;
   if (x < minX) x = minX;
-  // 右探出：按钮右缘的屏幕横坐标至多是 visibleRight - margin。
-  final maxX = visibleRight - windowLeft - margin - buttonWidth;
+  // 右探出：标题右缘的屏幕横坐标至多是 visibleRight - margin。
+  final maxX = visibleRight - windowLeft - margin - titleWidth;
   if (x > maxX && maxX >= minX) x = maxX;
-  // 按钮不能挪出标题栏本身。
-  final cap = windowWidth - margin - buttonWidth;
+  // 标题不能挪出标题栏本身。
+  final cap = windowWidth - margin - titleWidth;
   if (cap >= margin && x > cap) x = cap;
   return x < margin ? margin : x;
 }
 
 class _TitleBarState extends State<TitleBar> with WindowListener {
-  double _buttonX = 12;
+  /// null = 还没算过几何 / 最大化，标题按居中画。
+  double? _titleX;
   bool _maximized = false;
+  bool _hover = false;
   bool _refreshing = false;
   bool _refreshQueued = false;
   List<Display> _displays = const [];
@@ -143,25 +149,25 @@ class _TitleBarState extends State<TitleBar> with WindowListener {
           best = d;
         }
       }
-      var x = 12.0;
+      double? x;
       if (best != null && !maximized) {
         final vp = best.visiblePosition ?? Offset.zero;
         final vs = best.visibleSize ?? best.size;
-        x = titleBarButtonX(
+        x = titleBarTitleX(
           windowLeft: pos.dx,
           windowWidth: size.width,
           visibleLeft: vp.dx,
           visibleRight: vp.dx + vs.width,
         );
       }
-      if (mounted && (x != _buttonX || maximized != _maximized)) {
+      if (mounted && (x != _titleX || maximized != _maximized)) {
         setState(() {
-          _buttonX = x;
+          _titleX = x;
           _maximized = maximized;
         });
       }
     } catch (_) {
-      // 取不到几何就保持默认位置，不让标题栏成为故障源。
+      // 取不到几何就保持居中，不让标题栏成为故障源。
     } finally {
       _refreshing = false;
       if (_refreshQueued) {
@@ -178,49 +184,49 @@ class _TitleBarState extends State<TitleBar> with WindowListener {
     await TrayBridge.quit();
   }
 
+  Future<void> _toggleMaximize() async {
+    if (await windowManager.isMaximized()) {
+      await windowManager.unmaximize();
+    } else {
+      await windowManager.maximize();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onPanStart: (_) => windowManager.startDragging(),
-      onDoubleTap: () async {
-        if (await windowManager.isMaximized()) {
-          await windowManager.unmaximize();
-        } else {
-          await windowManager.maximize();
-        }
-      },
+      onDoubleTap: _toggleMaximize,
       child: Container(
         height: TitleBar.height,
         decoration: BoxDecoration(
           color: Pal.bg1,
           border: Border(bottom: BorderSide(color: Pal.line)),
         ),
-        child: Stack(
-          children: [
-            Center(
-              child: Text(
-                'Mediary',
-                style: TextStyle(
-                  color: Pal.text3,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final centered =
+                (constraints.maxWidth - TitleBar.titleWidth) / 2;
+            return Stack(
+              children: [
+                Positioned(
+                  left: _titleX ?? centered,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(child: _titleButton()),
                 ),
-              ),
-            ),
-            Positioned(
-              left: _buttonX,
-              top: 0,
-              bottom: 0,
-              child: Center(child: _dotsButton()),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _dotsButton() {
+  /// 标题文字本身就是操作按钮：悬浮时底色浮起、文字变亮、箭头显形，
+  /// 点击打开窗口操作菜单。
+  Widget _titleButton() {
     return MenuAnchor(
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
@@ -231,61 +237,84 @@ class _TitleBarState extends State<TitleBar> with WindowListener {
       menuChildren: [
         MenuItemButton(
           style: menuItemStyle(),
+          leadingIcon: Icon(
+            _maximized ? Icons.filter_none : Icons.crop_square,
+            size: 16,
+            color: Pal.text2,
+          ),
+          onPressed: _toggleMaximize,
+          child: Text(_maximized ? '还原' : '最大化'),
+        ),
+        MenuItemButton(
+          style: menuItemStyle(),
+          leadingIcon: Icon(
+            Icons.horizontal_rule,
+            size: 16,
+            color: Pal.text2,
+          ),
           onPressed: () => windowManager.minimize(),
           child: const Text('最小化'),
         ),
         MenuItemButton(
           style: menuItemStyle(),
-          onPressed: () async {
-            if (await windowManager.isMaximized()) {
-              await windowManager.unmaximize();
-            } else {
-              await windowManager.maximize();
-            }
-          },
-          child: Text(_maximized ? '还原' : '最大化'),
-        ),
-        MenuItemButton(
-          style: menuItemStyle(),
+          leadingIcon: Icon(Icons.close, size: 16, color: Pal.text2),
           onPressed: () => TrayBridge.hide(),
           child: const Text('关闭窗口'),
         ),
         const Divider(height: 1),
         MenuItemButton(
           style: menuItemStyle(),
+          leadingIcon: Icon(
+            Icons.power_settings_new,
+            size: 16,
+            color: Pal.text2,
+          ),
           onPressed: _quitApp,
           child: const Text('退出应用'),
         ),
       ],
       builder: (context, controller, child) {
-        return InkWell(
-          borderRadius: BorderRadius.circular(999),
-          onTap: () =>
-              controller.isOpen ? controller.close() : controller.open(),
-          child: SizedBox(
-            width: TitleBar.buttonWidth,
-            height: 28,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _dot(const Color(0xFFFF5F57)),
-                const SizedBox(width: 8),
-                _dot(const Color(0xFFFEBC2E)),
-                const SizedBox(width: 8),
-                _dot(const Color(0xFF28C840)),
-              ],
+        final active = _hover || controller.isOpen;
+        return MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            hoverColor: Colors.transparent,
+            onTap: () =>
+                controller.isOpen ? controller.close() : controller.open(),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: TitleBar.titleWidth,
+              height: 28,
+              decoration: BoxDecoration(
+                color: active ? Pal.veilHover : Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    'Mediary',
+                    style: TextStyle(
+                      color: active ? Pal.text : Pal.text3,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.keyboard_arrow_down,
+                    size: 14,
+                    color: active ? Pal.text2 : Pal.text3,
+                  ),
+                ],
+              ),
             ),
           ),
         );
       },
-    );
-  }
-
-  Widget _dot(Color color) {
-    return Container(
-      width: 12,
-      height: 12,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
     );
   }
 }
