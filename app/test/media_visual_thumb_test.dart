@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/thumbs.dart';
+import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/ui/common.dart';
 import 'package:mediary/src/ui/content_thumb.dart';
 
@@ -65,5 +66,62 @@ void main() {
     await _pumpStrip(tester, _item('片.mp4', MediaKind.video));
     expect(find.byType(MiniThumb), findsOneWidget);
     expect(find.byType(ContentThumb), findsNothing);
+  });
+
+  testWidgets('小卡统一：时间轴/胶片同组件，mp3 波形档 mp4 帧档', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Row(children: [
+          MediaSmallCard(
+              item: _item('歌.mp3', MediaKind.audio),
+              thumbs: ThumbEngine(),
+              width: 64,
+              height: 64),
+          MediaSmallCard(
+              item: _item('片.mp4', MediaKind.video),
+              thumbs: ThumbEngine(),
+              width: 64,
+              height: 64),
+        ]),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(MediaSmallCard), findsNWidgets(2));
+    expect(find.byType(ContentThumb), findsOneWidget);
+    expect(find.byType(MiniThumb), findsOneWidget);
+    expect(find.byType(BundledAppIcon), findsNothing);
+  });
+
+  testWidgets('小卡音频有峰值画波形条不平线', (tester) async {
+    final item = _item('歌.mp3', MediaKind.audio)
+      ..peaks = [0.2, 0.9, 0.4, 1.0, 0.3, 0.7];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MediaSmallCard(
+            item: item, thumbs: ThumbEngine(), width: 120, height: 80),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(FractionallySizedBox), findsWidgets);
+    expect(find.byType(BundledAppIcon), findsNothing);
+  });
+
+  testWidgets('小卡 tiny 槽：音频仍波形档不落图标', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: MediaSmallCard(
+            item: _item('歌.flac', MediaKind.audio),
+            thumbs: ThumbEngine(),
+            width: 36,
+            height: 36,
+            tiny: true),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ContentThumb), findsOneWidget);
+    expect(find.byType(BundledAppIcon), findsNothing);
   });
 }

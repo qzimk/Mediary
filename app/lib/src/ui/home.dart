@@ -109,7 +109,7 @@ class _HomeFeedState extends State<HomeFeed> {
         children.add(const SizedBox(height: 40));
         // 照原型的版式顺序：媒体带之后接「试听 / 阅读」双栏，再往下才是
         // 一整屏同密度的格子。只在第一块之后插一次，不跟每个模块重复。
-        if (i == 0) children.add(_HomeSplit(lib: lib, onOpen: widget.onOpen));
+        if (i == 0) children.add(_HomeSplit(lib: lib, thumbs: widget.thumbs, onOpen: widget.onOpen));
       }
       // 还没铺完就先不建底部状态条：它排在最后，跟着下一帧一起补，
       // 免得「一帧建整页」又把这一帧撑起来。
@@ -307,8 +307,9 @@ class _ModuleCard extends StatelessWidget {
 /// 数据只用真实记录：先按最近预览（[Library.recent]）挑，没预览记录就退到
 /// 「最近修改」。两栏都挑不出内容时整块不出现，不留空壳。
 class _HomeSplit extends StatelessWidget {
-  const _HomeSplit({required this.lib, required this.onOpen});
+  const _HomeSplit({required this.lib, required this.thumbs, required this.onOpen});
   final Library lib;
+  final ThumbEngine thumbs;
   final void Function(MediaItem) onOpen;
 
   static bool _isAudio(MediaItem i) => i.kind == MediaKind.audio;
@@ -399,7 +400,7 @@ class _HomeSplit extends StatelessWidget {
                   Text('还没有试听过音频', style: Tx.faint)
                 else
                   for (final a in audios)
-                    _AudioLine(item: a, onTap: () => onOpen(a)),
+                    _AudioLine(item: a, thumbs: thumbs, onTap: () => onOpen(a)),
               ],
             ),
           ),
@@ -414,7 +415,7 @@ class _HomeSplit extends StatelessWidget {
                   Text('还没有打开过文档', style: Tx.faint)
                 else
                   _ReadingCard(
-                      item: docs.first, onTap: () => onOpen(docs.first)),
+                      item: docs.first, thumbs: thumbs, onTap: () => onOpen(docs.first)),
               ],
             ),
           ),
@@ -447,8 +448,9 @@ class _HomeSplit extends StatelessWidget {
 /// 一条音频行：左边一枚播放圆点，中间标题 + 目录，右边时长和一条静态波形。
 /// 波形只是「这是一段声音」的形态提示，不表示播放进度——真进度在播放器里。
 class _AudioLine extends StatelessWidget {
-  const _AudioLine({required this.item, required this.onTap});
+  const _AudioLine({required this.item, required this.thumbs, required this.onTap});
   final MediaItem item;
+  final ThumbEngine thumbs;
   final VoidCallback onTap;
 
   static String _dur(double? sec) {
@@ -498,11 +500,15 @@ class _AudioLine extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-            // 静态波形：13 根竖条，高低固定，不随播放变化。
-            SizedBox(
+            // 真波形/封面走小卡（2026-12-29 合并）：删固定高低的假波形，
+            // 与胶片栏/时间轴同一档位，不编造峰值。
+            MediaSmallCard(
+              item: item,
+              thumbs: thumbs,
               width: 78,
-              height: 18,
-              child: CustomPaint(painter: _WavePainter()),
+              height: 36,
+              radius: Radii.chip,
+              tiny: true,
             ),
             const SizedBox(width: 10),
             Text(_dur(item.duration), style: Tx.faint),
@@ -513,50 +519,14 @@ class _AudioLine extends StatelessWidget {
   }
 }
 
-class _WavePainter extends CustomPainter {
-  static const List<double> _bars = [
-    0.35,
-    0.6,
-    0.42,
-    0.78,
-    0.55,
-    0.9,
-    0.48,
-    0.7,
-    0.4,
-    0.82,
-    0.52,
-    0.66,
-    0.38,
-  ];
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = Pal.text4.withValues(alpha: 0.75);
-    final gap = size.width / _bars.length;
-    for (var i = 0; i < _bars.length; i++) {
-      final h = size.height * _bars[i];
-      final x = i * gap;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            Rect.fromLTWH(x, (size.height - h) / 2, gap * 0.5, h),
-            const Radius.circular(1)),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
 /// 「继续阅读」卡：面板底 + 类型 + 标题 + 一句 meta。
 ///
 /// 原型这张卡底部有一条 64% 的进度条；这里没有可信的阅读进度（要真记页数），
 /// 所以不画那条线——宁可少一块装饰，也不摆一根永远 64% 的假进度。
 class _ReadingCard extends StatelessWidget {
-  const _ReadingCard({required this.item, required this.onTap});
+  const _ReadingCard({required this.item, required this.thumbs, required this.onTap});
   final MediaItem item;
+  final ThumbEngine thumbs;
   final VoidCallback onTap;
 
   @override
@@ -576,6 +546,15 @@ class _ReadingCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // 画面走小卡（2026-12-29 合并）：阅读卡只留文字外壳，
+            // PDF 首页/文本层级由 MediaVisualThumb 档位决定。
+            MediaSmallCard(
+              item: item,
+              thumbs: thumbs,
+              height: 96,
+              radius: Radii.cardInner,
+            ),
+            const SizedBox(height: 14),
             Text(ext,
                 style: Tx.faint.copyWith(fontSize: 10, letterSpacing: 0.8)),
             const SizedBox(height: 10),
@@ -1060,13 +1039,13 @@ class _BrowseRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.chip),
-                  child: SizedBox(
-                    width: 34,
-                    height: 26,
-                    child: ContentThumb(item: item, thumbs: thumbs, dense: true),
-                  ),
+                MediaSmallCard(
+                  item: item,
+                  thumbs: thumbs,
+                  width: 34,
+                  height: 26,
+                  radius: Radii.chip,
+                  tiny: true,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -1214,14 +1193,13 @@ class _ListBody extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(Radii.chip),
-                      child: SizedBox(
-                        width: 38,
-                        height: 30,
-                        child: ContentThumb(
-                            item: item, thumbs: thumbs, dense: true),
-                      ),
+                    MediaSmallCard(
+                      item: item,
+                      thumbs: thumbs,
+                      width: 38,
+                      height: 30,
+                      radius: Radii.chip,
+                      tiny: true,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -1368,7 +1346,7 @@ class _HomeTileState extends State<HomeTile> {
   Widget build(BuildContext context) {
     final item = widget.item;
     // 音频卡交给 ContentThumb：它认识专辑封面（`_audioCoverSquare` 会自己铺
-    // 封面、压标题、摆播放键、报时长）。首页原先一律走 KindArtwork，所以同一首
+    // 封面、压标题、摆播放键、报时长）。首页原先一律走类型图，所以同一首
     // 歌在资料库里是一张封面、在首页是一个音符图标——同一个文件两张脸。
     final isAudio = item.kind == MediaKind.audio;
     return RightClickRegion(
@@ -1397,8 +1375,8 @@ class _HomeTileState extends State<HomeTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  ContentThumb(
-                      item: item, thumbs: widget.thumbs, dense: true),
+                  MediaSmallCard(
+                      item: item, thumbs: widget.thumbs, radius: Radii.card),
                   if (item.kind == MediaKind.video)
                     Center(
                       child: Container(

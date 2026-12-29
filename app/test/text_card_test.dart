@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/thumbs.dart';
 import 'package:mediary/src/ui/content_thumb.dart';
+import 'package:mediary/src/design/placeholder.dart';
+import 'dart:typed_data';
 
 MediaItem _item(String name, MediaKind kind, {String? peek}) {
   final it = MediaItem(
@@ -65,6 +67,34 @@ void main() {
     ));
     await tester.pump();
     expect(find.byKey(const ValueKey('text-preview-frame')), findsNothing);
+  });
+
+  testWidgets('log 无 peek 停文本占位，不落回退图标', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 200,
+          height: 240,
+          child: DescriptionCard(
+              item: _item('运行.log', MediaKind.text), thumbs: ThumbEngine()),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('text-preview-frame')), findsOneWidget);
+    expect(find.byType(BundledAppIcon), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('decodeTextHead 认 UTF-16 log', () {
+    final text = '第一行\n第二行 log';
+    final le = BytesBuilder()
+      ..add([0xFF, 0xFE])
+      ..add([for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]]);
+    expect(decodeTextHead(le.toBytes()), text);
+    final noBom = BytesBuilder()
+      ..add([for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]]);
+    expect(decodeTextHead(noBom.toBytes()), text);
   });
 
   test('isFramedText 覆盖 txt/md/log/ass，不含网页', () {

@@ -2302,15 +2302,18 @@ class ApiServer {
             return;
           }
           final d = (req.uri.queryParameters['d'] ?? '').trim().toUpperCase();
+          // fail-closed（2026-12-29 P1）：必须指定单块盘，空/非法盘符
+          // 直接 400，绝不退化成全部盘。
+          if (d.length != 1 ||
+              d.codeUnitAt(0) < 0x41 ||
+              d.codeUnitAt(0) > 0x5A) {
+            res.statusCode = HttpStatus.badRequest;
+            await _json(res, {'accepted': false, 'error': 'drive required'});
+            return;
+          }
           if (!scanner.running) {
-            // 用户点了许可条：这个盘的 stale 标记到这一刻就算销掉了。
-            if (d.isEmpty) {
-              kStaleDrives.clear();
-            } else {
-              kStaleDrives.remove(d);
-            }
-            unawaited(scanner.start(
-                drives: d.isEmpty ? null : [d], kind: 'manual'));
+            kStaleDrives.remove(d);
+            unawaited(scanner.start(drives: [d], kind: 'manual'));
           }
           await _json(res, {
             'accepted': true,
@@ -2353,8 +2356,20 @@ class ApiServer {
             await res.close();
             return;
           }
-          if (!scanner.running) unawaited(scanner.start(kind: 'manual'));
-          await _json(res, {'accepted': true, 'scanning': scanner.running});
+          // 同 scan/start：必须指定单块盘，不许无参全盘。
+          final d = (req.uri.queryParameters['d'] ?? '').trim().toUpperCase();
+          if (d.length != 1 ||
+              d.codeUnitAt(0) < 0x41 ||
+              d.codeUnitAt(0) > 0x5A) {
+            res.statusCode = HttpStatus.badRequest;
+            await _json(res, {'accepted': false, 'error': 'drive required'});
+            return;
+          }
+          if (!scanner.running) {
+            unawaited(scanner.start(drives: [d], kind: 'manual'));
+          }
+          await _json(res,
+              {'accepted': true, 'scanning': scanner.running, 'drive': d});
           return;
         case '/api/dups':
           await _json(res, await duplicatePayloadAsync(store));

@@ -16,25 +16,18 @@ class DayThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message:
-          '${item.name}\n${two(item.when.hour)}:${two(item.when.minute)}',
-      waitDuration: const Duration(milliseconds: 380),
-      child: GestureDetector(
-        onTap: () => onOpen(item),
-        child: Container(
-          // 46 → 64：46px 的缩略图在 165Hz 的 2K 屏上只够看出「有个色块」，
-          // 认不出是哪张图。日历是拿来「扫一眼定位素材」的，尺寸优先。
-          width: 64,
-          height: 64,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(Radii.control),
-            color: Pal.veilSoft,
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: MiniThumb(item: item, thumbs: thumbs),
-        ),
-      ),
+    // 时间轴小卡与胶片栏同一组件（MediaSmallCard，2026-12-29）：
+    // 音频波形/封面、视频帧缩略图，不直走 MiniThumb 落应用图标。
+    // 46 → 64：46px 的缩略图在 165Hz 的 2K 屏上只够看出「有个色块」，
+    // 认不出是哪张图。日历是拿来「扫一眼定位素材」的，尺寸优先。
+    return MediaSmallCard(
+      item: item,
+      thumbs: thumbs,
+      width: 64,
+      height: 64,
+      radius: Radii.control,
+      tooltip: '${item.name}\n${two(item.when.hour)}:${two(item.when.minute)}',
+      onTap: () => onOpen(item),
     );
   }
 }
@@ -200,7 +193,8 @@ class MonthGrid extends StatelessWidget {
   }
 
   Widget _strip(List<MediaItem> preview) {
-    Widget one(MediaItem item) => MiniThumb(item: item, thumbs: thumbs);
+    Widget one(MediaItem item) =>
+        MediaSmallCard(item: item, thumbs: thumbs, radius: Radii.chip);
     if (preview.length == 1) {
       return _round(one(preview[0]));
     }

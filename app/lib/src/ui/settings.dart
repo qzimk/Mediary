@@ -109,7 +109,9 @@ class SettingsPage extends StatelessWidget {
                 children: [
                   if (lib.localOnline) ...[
                     _Button(
-                      label: lib.localScanning ? '扫描中…' : '重新扫描',
+                      label: lib.localScanning
+                          ? '扫描中…'
+                          : '重新扫描 ${lib.rescanTargetLetter} 盘',
                       onTap: lib.localScanning ? null : () => lib.rescanLocal(),
                     ),
                     const SizedBox(width: 8),
@@ -149,7 +151,7 @@ class SettingsPage extends StatelessWidget {
                     if (s.isLocal) ...[
                       const SizedBox(width: 8),
                       _Button(
-                        label: lib.heavyRunning ? '扫描中…' : '重新扫描',
+                        label: lib.heavyRunning ? '扫描中…' : '只扫此盘',
                         onTap: lib.heavyRunning
                             ? null
                             : () => lib.rescanStorageSource(s),

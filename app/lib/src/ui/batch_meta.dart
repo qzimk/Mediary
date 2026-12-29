@@ -24,6 +24,7 @@ import '../perf/tasks.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'common.dart';
+import 'content_thumb.dart';
 
 /// 建议计算注入点：默认走内核 [suggestMetadata]；测试可换成可计数的替身，
 /// 用来断言「没展开的行根本没被算过」。
@@ -806,13 +807,12 @@ class _BatchEditPageState extends State<BatchEditPage> {
                 ),
           Padding(
             padding: const EdgeInsets.only(right: Insets.sm),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(Radii.cardInner),
-              child: SizedBox(
-                width: 44,
-                height: 44,
-                child: MiniThumb(item: row.item, thumbs: widget.thumbs),
-              ),
+            child: MediaSmallCard(
+              item: row.item,
+              thumbs: widget.thumbs,
+              width: 44,
+              height: 44,
+              tiny: true,
             ),
           ),
           Expanded(

@@ -1863,7 +1863,8 @@ class _FileRow extends StatelessWidget {
                 child: _VisibleThumb(
                   width: 36,
                   height: 36,
-                  child: ContentThumb(item: item, thumbs: thumbs, dense: true),
+                  child: MediaSmallCard(
+                      item: item, thumbs: thumbs, radius: 5, tiny: true),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1951,7 +1952,8 @@ class _SimilarTile extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(Radii.card),
             child: _VisibleThumb(
-              child: ContentThumb(item: item, thumbs: thumbs, dense: true),
+              child: MediaSmallCard(
+                  item: item, thumbs: thumbs, radius: Radii.card),
             ),
           ),
         ),

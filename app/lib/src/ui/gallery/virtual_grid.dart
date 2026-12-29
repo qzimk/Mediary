@@ -1122,7 +1122,7 @@ class _PlainCardState extends State<_PlainCard> {
   Widget build(BuildContext context) {
     final bytes = _bytes;
     final item = widget.item;
-    final peaks = item.peaks;
+    final peaks = item.peaks ?? item.audio?.bars;
     Widget? art;
     if (bytes != null) {
       art = Image.memory(

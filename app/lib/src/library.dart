@@ -2106,6 +2106,17 @@ class Library extends ChangeNotifier {
 
   /// 重新扫描。**只在用户显式要求时跑到这里**（设置里的「重新扫描」按钮 /
   /// 许可条上的「开始」）。执行时始终带进度和取消。
+  /// 设置页顶部「重新扫描」实际扫的那一块盘（当前范围盘优先，
+  /// 否则第一个本地存储源）；按钮文案必须把盘符写出来，不许含糊。
+  String get rescanTargetLetter {
+    final scoped = scopeDrive ?? '';
+    if (scoped.isNotEmpty) return scoped;
+    for (final s in storageSources) {
+      if (s.isLocal && s.letter.isNotEmpty) return s.letter;
+    }
+    return '';
+  }
+
   Future<void> rescanLocal() async {
     if (!localOnline) {
       await connectLocal(announce: true);
@@ -2121,16 +2132,12 @@ class Library extends ChangeNotifier {
       }
     }
     if (target.isEmpty) {
-      pendingHeavy = const PendingHeavy(
-        kind: 'rebuild',
-        drive: null,
-        title: '重新整理全部盘',
-        detail: '全部盘 · 按上次索引的条目数估计 1–4 分钟',
-        runningNote: '正在重新整理全部盘…',
-      );
-    } else {
-      offerDriveIndex(target);
+      // fail-closed（2026-12-29 P1）：没有明确目标盘就不扫，
+      // 绝不退化成全部盘。
+      toast('没有可重新扫描的本地盘');
+      return;
     }
+    offerDriveIndex(target);
     await startHeavy();
   }
 

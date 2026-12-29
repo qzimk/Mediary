@@ -101,6 +101,67 @@ void markDerivedChanged() {
   });
 }
 
+/// 文本头解码：UTF-8 优先，认 UTF-16 LE/BE（BOM 或 NUL 分布，
+/// Windows 日志常见）。旧逻辑一律 utf8 强解，UTF-16 log 透视出
+/// 一串 NUL/替换符，等于没透视。GBK 等单字节编码无内置 codec，
+/// 仍走 utf8 容错（ASCII 行可读），不编造转码。
+String decodeTextHead(Uint8List bytes) {
+  if (bytes.length >= 2) {
+    final le = bytes[0] == 0xFF && bytes[1] == 0xFE;
+    final be = bytes[0] == 0xFE && bytes[1] == 0xFF;
+    if (le || be) return _decodeUtf16(bytes, littleEndian: le, skip: 2);
+    // 无 BOM 的 UTF-16：中文高字节非零，NUL 分布判不出（实测翻车）。
+    // 三路解码评分：可读字符（ASCII/CJK/假名/谚文/全角）加分，
+    // 控制符/替换符/私用区扣分，UTF-8 基线带加成防误判普通文本。
+    final utf8Text = utf8.decode(bytes, allowMalformed: true);
+    var best = utf8Text;
+    var bestScore = _textScore(utf8Text) + bytes.length ~/ 8;
+    for (final le in [true, false]) {
+      final t = _decodeUtf16(bytes, littleEndian: le, skip: 0);
+      final score = _textScore(t);
+      if (score > bestScore) {
+        best = t;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+  return utf8.decode(bytes, allowMalformed: true);
+}
+
+int _textScore(String t) {
+  var score = 0;
+  for (final u in t.codeUnits) {
+    if (u == 0x0A || u == 0x0D || u == 0x09) {
+      score += 2;
+    } else if (u >= 0x20 && u < 0x7F) {
+      score += 3;
+    } else if ((u >= 0x4E00 && u <= 0x9FFF) ||
+        (u >= 0x3040 && u <= 0x30FF) ||
+        (u >= 0xAC00 && u <= 0xD7AF) ||
+        (u >= 0xFF00 && u <= 0xFFEF) ||
+        (u >= 0x3000 && u <= 0x303F)) {
+      score += 3;
+    } else if (u < 0x20 || u == 0xFFFD || (u >= 0xE000 && u <= 0xF8FF)) {
+      score -= 6;
+    } else {
+      score -= 1;
+    }
+  }
+  return score;
+}
+
+String _decodeUtf16(Uint8List bytes,
+    {required bool littleEndian, required int skip}) {
+  final units = <int>[];
+  for (var i = skip; i + 1 < bytes.length; i += 2) {
+    units.add(littleEndian
+        ? bytes[i] | (bytes[i + 1] << 8)
+        : (bytes[i] << 8) | bytes[i + 1]);
+  }
+  return String.fromCharCodes(units);
+}
+
 /// Thumbnail pipeline: decode once, keep a small JPEG/PNG, cache in memory.
 class ThumbEngine {
   final Map<String, ThumbResult> _cache = {};
@@ -1417,13 +1478,67 @@ class ThumbEngine {
     }
   }
 
+  /// 无峰值取峰值（2026-12-29 业主定）：所有小卡/大卡音频波形
+  /// 安排上，不许平线顶替。索引没给包络时向服务 `GET /api/wave`
+  /// 要 96 段粗峰值（服务端 isolate/ffmpeg 解析+`.waves/` 缓存，
+  /// 主线程只等结果）；同条目在飞只算一次，最多 2 路并发，
+  /// 取不到负缓存 60 秒防重试风暴，服务后起/ffmpeg 后装能自愈。
+  final Map<String, Future<void>> _wavePending = {};
+  final Map<String, DateTime> _waveRetryAt = {};
+  final _Gate _waveGate = _Gate(2);
+
+  Future<void> ensureWave(MediaItem item) {
+    if (item.kind != MediaKind.audio) return Future.value();
+    if ((item.peaks?.isNotEmpty ?? false) ||
+        (item.audio?.bars?.isNotEmpty ?? false)) {
+      return Future.value();
+    }
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return Future.value();
+    final retryAt = _waveRetryAt[item.id];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) {
+      return Future.value();
+    }
+    return _wavePending.putIfAbsent(item.id, () async {
+      try {
+        final peaks = await _waveGate.run(
+            () => LocalService.waveOf(path, segs: 96));
+        if (peaks != null && peaks.isNotEmpty) {
+          item.peaks = peaks;
+          _waveRetryAt.remove(item.id);
+          final d = item.duration;
+          if (d != null && d.isFinite && d > 0) {
+            final pick = pickAudition(peaks, d);
+            item.auditionStart = pick.startSeconds;
+            item.auditionEnd = pick.endSeconds;
+            item.auditionNote = pick.reason;
+          }
+        } else {
+          _waveRetryAt[item.id] =
+              DateTime.now().add(const Duration(seconds: 60));
+        }
+      } catch (_) {
+        _waveRetryAt[item.id] =
+            DateTime.now().add(const Duration(seconds: 60));
+      } finally {
+        _wavePending.remove(item.id);
+      }
+    });
+  }
+
   /// 把包络交给试听算法选出最能代表这个文件的片段。
   ///
-  /// 波形来源：索引 v7 的 32 段包络（`item.audio?.bars`）优先；否则由平台后端
-  /// 解码出原始采样再压成包络。两者都没有时只保留时长。
+  /// 波形来源：索引 v7 的 32 段包络（`item.audio?.bars`）优先；没有就
+  /// 向服务取峰值（[ensureWave]，桌面主路）；再没有由平台后端解码
+  /// 原始采样压包络（web）。不许因为时长未知/文件大就放弃波形——
+  /// 服务端 ffmpeg 不受这两条限制，平线只是取峰值中的占位。
   Future<void> _analyseAudio(MediaItem item, double? duration) async {
     List<double> peaks = item.audio?.bars ?? const [];
 
+    if (peaks.isEmpty) {
+      await ensureWave(item);
+      peaks = item.peaks ?? const [];
+    }
     if (peaks.isEmpty) {
       final d = duration;
       if (d == null || !d.isFinite || d <= 0) return;
@@ -1434,7 +1549,6 @@ class ThumbEngine {
         if (samples == null || samples.isEmpty) return;
         peaks = envelopeFromSamples(samples, 96);
       } catch (_) {
-        // 不支持的编码 / 解码失败：只显示时长的卡片仍然有效。
         return;
       }
     }
@@ -1617,13 +1731,16 @@ class ThumbEngine {
     final bytes = await _bytesOf(item, maxBytes: 512 * 1024);
     _sniff(item, bytes);
     await _breathe();
-    var text = utf8.decode(bytes, allowMalformed: true);
+    var text = decodeTextHead(bytes);
     if (text.length > 120000) text = text.substring(0, 120000);
     final split = const LineSplitter().convert(text);
     item.lineCount = split.length;
     item.language = languageOf(item.ext);
     // 40 行：文本卡内部框按槽高排版，高卡能排二十来行，16 行会空着底。
+    // 先跳过开头空行：log 头部一串空行时旧逻辑取满 40 行全空，
+    // peek 变 null 落图标——文本透视不许这样判死。
     final head = split
+        .skipWhile((l) => l.trim().isEmpty)
         .take(40)
         .map((l) => l.length > 90 ? '${l.substring(0, 90)}…' : l)
         .join('\n')

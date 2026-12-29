@@ -11,6 +11,7 @@ import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'common.dart';
+import 'content_thumb.dart';
 import 'scroll_memory.dart';
 
 /// Collections page (PRD 2.0 §9 / §15.4): smart collections carry a rule and
@@ -712,7 +713,9 @@ class CoverMosaic extends StatelessWidget {
       final step = n > 256 ? n ~/ 256 : 1;
       for (var k = 0; k < n && visual.length < 64; k += step) {
         final it = v.items[(start + k) % n];
-        if (it.hasFrameThumb) visual.add(it);
+        // 音频波形/封面与帧缩略图同地位（2026-12-29）：纯音频集合
+        // 封面也抽波形格，不留空白块。
+        if (it.hasFrameThumb || it.kind == MediaKind.audio) visual.add(it);
       }
       var x = _seedOf(v.collection.id) | 1;
       // 最多试 12 次凑够 4 张不同的；成员少时就有几张放几张。
@@ -988,7 +991,7 @@ class _GatedThumbState extends State<_GatedThumb> {
         child: DecoratedBox(decoration: BoxDecoration(color: widget.shade)),
       );
     }
-    return MiniThumb(item: widget.item, thumbs: widget.thumbs, fit: BoxFit.cover);
+    return MediaSmallCard(item: widget.item, thumbs: widget.thumbs, radius: 0);
   }
 }
 

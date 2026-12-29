@@ -281,6 +281,7 @@ class MediaVisualThumb extends StatelessWidget {
     required this.item,
     required this.thumbs,
     this.dense = false,
+    this.tiny = false,
     this.surface = ThumbEngine.thumbSurfaceGrid,
     this.onLoaded,
   });
@@ -290,6 +291,11 @@ class MediaVisualThumb extends StatelessWidget {
 
   /// 小槽（方卡/胶片格）用紧凑版式；只影响密度，不影响档位选择。
   final bool dense;
+
+  /// 极小槽（列表/表格/行内 44px 以下）：文本层级框塞不进，改走
+  /// [ContentThumb] 的紧凑内容面；音频仍波形/封面、视频仍帧缩略图，
+  /// 档位不变，只是不再套大卡的文字层级。
+  final bool tiny;
 
   /// 帧缩略图属于哪个面（网格/胶片条成品宽度不同，见 [MiniThumb.surface]）。
   final String surface;
@@ -304,7 +310,8 @@ class MediaVisualThumb extends StatelessWidget {
       return ContentThumb(item: item, thumbs: thumbs, dense: dense);
     }
     // 其它可打开：文本层级框，其余内容图铺满/软件图标回退。
-    if (isOther(item)) {
+    // tiny 槽不套层级框（名字在行里另有位置），内容面本身不变。
+    if (isOther(item) && !tiny) {
       return DescriptionCard(item: item, thumbs: thumbs, dense: dense);
     }
     if (item.hasFrameThumb || item.kind == MediaKind.pdf) {
@@ -316,6 +323,89 @@ class MediaVisualThumb extends StatelessWidget {
       );
     }
     return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+  }
+}
+
+/// 文件小卡：所有小尺寸文件容器共用一个组件（2026-12-29 业主定，
+/// 核心 UI）。时间轴单日小卡、月历格内图、胶片栏格、重复文件格、
+/// 批量编辑行图、集合封面格、列表/表格行图、首页行图与小块、
+/// 右栏同目录行图与相似块、播放条封面格，全部走这里；各容器只
+/// 保留自己的外壳（选中框、名字、徽标、悬浮层），画面档位只认
+/// [MediaVisualThumb] 一处：音频波形/封面与视觉缩略图同地位，
+/// mp3 等音频不许落 VLC 等应用图标，视频只认帧缩略图。
+/// 大卡（文件板块 [MediaCard]）同样走 [MediaVisualThumb]，只是
+/// 外壳带信息层，不与小卡共用外壳。
+class MediaSmallCard extends StatelessWidget {
+  const MediaSmallCard({
+    super.key,
+    required this.item,
+    required this.thumbs,
+    this.width,
+    this.height,
+    this.radius = Radii.cardInner,
+    this.tiny = false,
+    this.surface = ThumbEngine.thumbSurfaceGrid,
+    this.onTap,
+    this.tooltip,
+    this.overlay,
+  });
+
+  final MediaItem item;
+  final ThumbEngine thumbs;
+  final double? width;
+  final double? height;
+  final double radius;
+
+  /// 极小槽（44px 以下行内图）：见 [MediaVisualThumb.tiny]。
+  final bool tiny;
+  final String surface;
+  final VoidCallback? onTap;
+  final String? tooltip;
+
+  /// 压在画面上的容器自有层（悬浮信息、选中暗纱等），不改档位。
+  final Widget? overlay;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget card = DecoratedBox(
+      decoration: BoxDecoration(
+        color: Pal.bg2,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            MediaVisualThumb(
+              item: item,
+              thumbs: thumbs,
+              dense: true,
+              tiny: tiny,
+              surface: surface,
+            ),
+            if (overlay != null) overlay!,
+          ],
+        ),
+      ),
+    );
+    if (width != null || height != null) {
+      card = SizedBox(width: width, height: height, child: card);
+    }
+    if (onTap != null) {
+      card = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(onTap: onTap, child: card),
+      );
+    }
+    if (tooltip != null) {
+      card = Tooltip(
+        message: tooltip!,
+        waitDuration: const Duration(milliseconds: 380),
+        child: card,
+      );
+    }
+    return card;
   }
 }
 
@@ -411,6 +501,14 @@ class _ContentThumbState extends State<ContentThumb> {
         } catch (_) {}
         if (mounted) setState(() {});
       }());
+      // 无峰值不许平线顶替（2026-12-29 业主定）：小卡与大卡同口径，
+      // 索引没给包络就向服务取峰值，与封面/缩略图并行，到了替换平线。
+      unawaited(() async {
+        try {
+          await widget.thumbs.ensureWave(widget.item);
+        } catch (_) {}
+        if (mounted) setState(() {});
+      }());
       try {
         await widget.thumbs.request(widget.item);
       } catch (_) {}
@@ -462,32 +560,44 @@ class _ContentThumbState extends State<ContentThumb> {
         return;
       }
     }
-    if (widget.item.textPeek != null) {
+    // 文本（log/txt/md/字幕等）直接透视：层级框里就是文本本身，
+    // 不用回退图标（2026-12-29 业主定）。读不到/还没读到只停占位，
+    // deferred（滚动/焦点期没真取）更不许当定论落图标——此前这里
+    // 不看 deferred，滚动中建出的 log 卡直接落记事本图标。
+    if (widget.item.textPeek != null &&
+        widget.item.textPeek!.trim().isNotEmpty) {
       _ready = true;
-      if (widget.item.textPeek!.trim().isEmpty) {
-        _thumbConcluded = true;
-        _fetchIcon();
-      }
       return;
     }
+    var deferred = false;
     try {
       final r = await widget.thumbs.request(widget.item);
-      _deferred = r.deferred;
-    } catch (_) {}
-    if (mounted) {
-      setState(() => _ready = true);
-      final peek = widget.item.textPeek;
-      if (peek == null || peek.trim().isEmpty) {
-        setState(() => _thumbConcluded = true);
-        _fetchIcon();
-      }
+      // failed（服务未连/读失败）同样不是定论：等停手/焦点结束补取。
+      // 失败结果会被缩略图缓存记住，不失效就永远补不回来。
+      if (r.failed) widget.thumbs.invalidate(widget.item);
+      deferred = r.deferred || r.failed;
+      _deferred = deferred;
+    } catch (_) {
+      deferred = true;
+      _deferred = true;
     }
+    if (!mounted) return;
+    // deferred 等停手补取（_onScrollIdle）；真取过仍无内容（空文件/
+    // 读失败）也只停文本占位，不问图标。
+    setState(() => _ready = !deferred);
   }
 
   /// 图标未定论失败（旧服务 404/未连）负缓存 60 秒后重试，有界 3 次：
   /// 不重试就永远停在占位图（.sesx 不回退 AU 图标根源，2026-12-28）。
   void _fetchIcon() {
     final item = widget.item;
+    // 音频波形/封面、视频帧缩略图、文本透视同地位，不许落应用图标
+    // （2026-12-29 业主定）：log 等文本直接透视，不用回退图标。
+    if (item.kind == MediaKind.audio ||
+        item.kind == MediaKind.video ||
+        isFramedText(item)) {
+      return;
+    }
     unawaited(() async {
       final icon = await widget.thumbs.appIconFor(item.ext);
       if (!mounted || item.id != widget.item.id) return;
@@ -649,7 +759,9 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     final peek = item.textPeek;
     if (peek == null || peek.trim().isEmpty) {
-      // 文本也读不出内容时同样落应用图标，不停骨架/字形。
+      // 文本直接透视、不用回退图标（2026-12-29）：还没读到/空文件
+      // 只停文本占位，等补取把文本本身填进层级框。
+      if (isFramedText(item)) return MediaPlaceholder(item: item);
       if (_iconBytes != null) {
         return Center(
           child: FractionallySizedBox(
@@ -828,7 +940,9 @@ class _ContentThumbState extends State<ContentThumb> {
           }
           return _audioCoverSquare(item, compact);
         }
-        if (wide && !compact) return _audioWide(item, w, h);
+        // 小宽槽（小卡 120×80 这类）宽卡版式塞不下方图+文字+时长，
+        // 实测溢出 18px；改波形卡，波形照样安排上。
+        if (wide && !compact && w >= 180) return _audioWide(item, w, h);
         return _audioWave(item, showTitle: h >= 72);
       },
     );
@@ -867,7 +981,8 @@ class _ContentThumbState extends State<ContentThumb> {
   }
 
   /// 包络条：真实波形优先（浏览器解出来的 / 索引里 WAV 算好的），
-  /// 都没有就画一条低平的底线，绝不编造一个「看起来像波形」的东西。
+  /// 都没有就先画一条低平底线占位并向服务取峰值（ensureWave），
+  /// 平线只是取峰值中的占位、不是终态；绝不编造假波形。
   Widget _wave(MediaItem item, {required int count, bool dim = false}) {
     final real = item.peaks ?? item.audio?.bars;
     final duration = item.duration ?? 0;
@@ -877,7 +992,7 @@ class _ContentThumbState extends State<ContentThumb> {
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
     final base = dim ? 0.18 : 0.3;
-    // 没有真实包络就画一条低平线：一排等高小竖条远看像噪点，会被误读成波形。
+    // 还没有真实包络（取峰值中/取不到）：低平线只是占位，ensureWave 到了即替换。
     if (real == null || real.isEmpty) {
       return Row(
         children: [

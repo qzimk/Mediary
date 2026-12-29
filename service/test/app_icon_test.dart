@@ -37,12 +37,15 @@ void main() {
       }
     });
 
-    test('所有类型都有标准软件候选（前端内置真图终态）', () {
+    test('图标档类型有候选，音视频文本不进候选表', () {
       for (final ext in [
-        'xlsx', 'docx', 'pptx', 'pdf', 'jpg', 'mp4', 'mp3', 'txt', 'md',
-        'svg', 'zip', 'ttf'
+        'xlsx', 'docx', 'pptx', 'pdf', 'jpg', 'svg', 'zip', 'ttf'
       ]) {
         expect(kAppCandidates[ext], isNotNull, reason: ext);
+      }
+      // 波形/帧缩略图/文本透视同地位，不许落应用图标（2026-12-29）。
+      for (final ext in ['mp4', 'mp3', 'log', 'txt', 'md', 'ass', 'json', 'csv']) {
+        expect(kAppCandidates[ext], isNull, reason: ext);
       }
       expect(kAppCandidates['xlsx']!.first.id, 'excel');
       // 服务端不自绘假图标：未知扩展名只许回系统通用真图标或 null。

@@ -1,6 +1,12 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+#include <windows.h>
+
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -34,6 +40,9 @@ LRESULT CALLBACK ViewProc(HWND hwnd, UINT message, WPARAM wparam,
   return CallWindowProc(g_original_view_proc, hwnd, message, wparam, lparam);
 }
 
+
+#include "title_menu.inc"
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -64,6 +73,64 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(view_hwnd);
 
+  // Dart ⇄ 原生：标题栏原生菜单（跨出窗口，见 ShowTitleMenu）。
+  title_menu_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "mediary/title_menu",
+          &flutter::StandardMethodCodec::GetInstance());
+  title_menu_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "show") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (args == nullptr) {
+          result->Error("bad-args", "show needs a map");
+          return;
+        }
+        auto num = [args](const char* key) -> double {
+          auto it = args->find(flutter::EncodableValue(key));
+          if (it == args->end()) return 0;
+          if (const auto* d = std::get_if<double>(&it->second)) return *d;
+          if (const auto* i = std::get_if<int64_t>(&it->second))
+            return static_cast<double>(*i);
+          if (const auto* i = std::get_if<int32_t>(&it->second))
+            return static_cast<double>(*i);
+          return 0;
+        };
+        auto color = [&num](const char* key, COLORREF& out) {
+          const double v = num(key);
+          if (v != 0) out = ColorFromArgb(static_cast<int64_t>(v));
+        };
+        color("bg", g_title_menu.bg);
+        color("hover", g_title_menu.hover);
+        color("chip", g_title_menu.chip);
+        color("dangerChip", g_title_menu.danger_chip);
+        color("text", g_title_menu.text);
+        color("hint", g_title_menu.hint);
+        color("danger", g_title_menu.danger);
+        color("line", g_title_menu.line);
+        color("icon", g_title_menu.icon);
+        bool maximized = false;
+        auto it = args->find(flutter::EncodableValue("maximized"));
+        if (it != args->end()) {
+          if (const auto* b = std::get_if<bool>(&it->second)) maximized = *b;
+        }
+        const std::string action = ShowTitleMenu(
+            GetHandle(), static_cast<int>(num("x") + (num("x") >= 0 ? 0.5 : -0.5)),
+            static_cast<int>(num("y") + (num("y") >= 0 ? 0.5 : -0.5)),
+            maximized);
+        if (action.empty()) {
+          result->Success();
+        } else {
+          result->Success(flutter::EncodableValue(action));
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -92,6 +159,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // 无障碍客户端先问顶层窗口，只拦子窗口关不干净。
   if (message == WM_GETOBJECT) {
     return 0;
+  }
+  if (message == WM_MEASUREITEM) {
+    if (MeasureTitleMenuItem(reinterpret_cast<MEASUREITEMSTRUCT*>(lparam))) {
+      return TRUE;
+    }
+  }
+  if (message == WM_DRAWITEM) {
+    if (DrawTitleMenuItem(reinterpret_cast<DRAWITEMSTRUCT*>(lparam))) {
+      return TRUE;
+    }
   }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {

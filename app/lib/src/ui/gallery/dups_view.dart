@@ -386,7 +386,7 @@ class _DupThumbState extends State<_DupThumb> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              MiniThumb(
+              MediaSmallCard(
                   item: _item, thumbs: widget.thumbs, radius: Radii.cardInner),
               if (_hover)
                 Container(

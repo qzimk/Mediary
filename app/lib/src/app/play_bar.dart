@@ -6,7 +6,9 @@ import '../models.dart';
 import '../playback_engine.dart';
 import '../play_queue.dart';
 import '../theme.dart';
+import '../thumbs.dart';
 import '../ui/common.dart';
+import '../ui/content_thumb.dart';
 
 /// 左栏底部常驻播放模块：独立模块，替掉原「添加存储源」按钮的位置。
 ///
@@ -70,7 +72,7 @@ class _PlayBarState extends State<PlayBar> {
                 color: Pal.veil,
                 borderRadius: BorderRadius.circular(Radii.control)),
             child: Row(children: [
-              _Thumb(item: cur),
+              _Thumb(item: cur, thumbs: lib.thumbs),
               const SizedBox(width: 8),
               Expanded(
                   child: Text(PlayBar._titleOf(cur),
@@ -92,7 +94,7 @@ class _PlayBarState extends State<PlayBar> {
           child: Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
             Row(
               children: [
-                _Thumb(item: cur),
+                _Thumb(item: cur, thumbs: lib.thumbs),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -565,32 +567,28 @@ List<Widget> _recommendationRows(Library lib, NamedQueue queue) {
   ];
 }
 
-/// 左端那一格封面色：有封面贴封面，没有就是一个按类型区分的图标。
+/// 左端那一格小卡：与其它小卡同一组件（2026-12-29）——音频封面/
+/// 波形、视频帧缩略图，不再用类型图标顶替。
 class _Thumb extends StatelessWidget {
-  const _Thumb({required this.item});
+  const _Thumb({required this.item, required this.thumbs});
   final MediaItem item;
+  final ThumbEngine thumbs;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 32,
-      height: 32,
-      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: Pal.bg2,
         borderRadius: BorderRadius.circular(Radii.chip),
         border: Border.all(color: Pal.bg3),
       ),
-      child: item.hasCover
-          ? Image.memory(item.coverBytes!,
-              fit: BoxFit.cover, cacheWidth: 96, gaplessPlayback: true)
-          : Icon(
-              item.kind == MediaKind.audio
-                  ? Icons.graphic_eq
-                  : Icons.movie_outlined,
-              size: 15,
-              color: Pal.text3,
-            ),
+      child: MediaSmallCard(
+        item: item,
+        thumbs: thumbs,
+        width: 32,
+        height: 32,
+        radius: Radii.chip,
+        tiny: true,
+      ),
     );
   }
 }

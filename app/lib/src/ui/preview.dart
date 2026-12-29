@@ -809,10 +809,10 @@ class _StripThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MediaVisualThumb(
+    return MediaSmallCard(
       item: item,
       thumbs: thumbs,
-      dense: true,
+      radius: Radii.chip,
       surface: ThumbEngine.thumbSurfaceStrip,
     );
   }

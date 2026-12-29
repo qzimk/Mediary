@@ -164,11 +164,6 @@ const _fusion = AppCandidate(
     'fusion', 'Fusion', ['Fusion360.exe', 'Fusion.exe'], ['fusion360']);
 const _photos = AppCandidate('photos', 'Microsoft Photos',
     ['Microsoft.Photos.exe', 'Photos.exe'], ['photos', 'photoviewer']);
-const _vlc = AppCandidate('vlc', 'VLC', ['vlc.exe'], ['vlc']);
-const _notepad = AppCandidate(
-    'notepad', 'Notepad', ['notepad.exe'], ['notepad', 'txtfile']);
-const _vscode = AppCandidate(
-    'vscode', 'Visual Studio Code', ['Code.exe'], ['vscode']);
 const _fontview =
     AppCandidate('fontview', 'FontView', ['fontview.exe'], ['fontview']);
 
@@ -394,27 +389,15 @@ final Map<String, List<AppCandidate>> kAppCandidates = {
   'htm': kBrowserCandidates,
   'url': kBrowserCandidates,
   'webloc': kBrowserCandidates,
-  // 媒体/文本等所有收纳类型都有标准软件候选：缩略图拿不到一律
-  // 应用图标顶上（2026-12-28 业主定），不许落骨架终态。
+  // 图片拿不到缩略图才应用图标顶上。音频波形/封面、视频帧缩略图、
+  // 文本透视同地位，不许落应用图标（2026-12-29 业主定）：音视频与
+  // log/txt/md 等文本扩展名不进候选表，问了也回 null。
   for (final e in [
     'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff',
     'avif', 'heic', 'ico'
   ])
     e: [_photos, _gimp],
   'svg': [_inkscape, _illustrator],
-  for (final e in ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv'])
-    e: [_vlc],
-  for (final e in ['mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus'])
-    e: [_vlc],
-  for (final e in [
-    'md', 'markdown', 'txt', 'log', 'text', 'nfo', 'srt', 'vtt', 'ass',
-    'ssa', 'ini', 'cfg', 'conf'
-  ])
-    e: [_notepad, _vscode],
-  for (final e in ['json', 'jsonc', 'json5', 'xml', 'yaml', 'yml', 'toml'])
-    e: [_vscode, _notepad],
-  'csv': [_excel, _vscode],
-  'tsv': [_excel, _vscode],
   'tar': [_sevenZip, _winrar],
   'gz': [_sevenZip, _winrar],
   for (final e in ['ttf', 'otf', 'woff', 'woff2']) e: [_fontview],

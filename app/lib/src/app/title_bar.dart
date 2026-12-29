@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -23,7 +24,11 @@ import '../ui/common.dart';
 /// 标题文字在标题栏横向里往回挪（[titleBarTitleX]），保证无论窗口被
 /// 拖到哪都能点到。多显示器不同缩放（DPI）时统一换算到物理像素再算
 /// 探出量（[titleBarTitleXForScale]），跨屏拖动比例变化动态适应。
-/// 只在 Windows 启用；macOS/Linux 保持系统标题栏。菜单落点钳制在屏幕可见范围内，不死守标题居中。
+/// 只在 Windows 启用；macOS/Linux 保持系统标题栏。菜单是原生弹出窗口
+/// （2026-12-29 业主定：要能跨出整个窗口不被遮挡）——Flutter 浮层只能
+/// 画在窗口表面内，钳制落点只是把裁剪换成错位；原生菜单跨出窗口、
+/// 由系统钳进显示器工作区。旧 runner 没有原生通道时回退 MenuAnchor
+/// 并钳制落点。
 class TitleBar extends StatefulWidget {
   const TitleBar({super.key});
 
@@ -105,6 +110,10 @@ class _TitleBarState extends State<TitleBar>
   static const double menuWidth = 216;
   bool _maximized = false;
   bool _hover = false;
+  bool _nativeMenuOpen = false;
+
+  static const MethodChannel _titleMenuChannel =
+      MethodChannel('mediary/title_menu');
 
   /// 最近一次布局的标题横坐标（左键点别处关菜单时判断点没点在标题上）。
   double _titleLeft = 0;
@@ -311,6 +320,70 @@ class _TitleBarState extends State<TitleBar>
     );
   }
 
+
+  /// 弹标题菜单：优先原生弹出窗口（跨出整个窗口、系统钳进工作区，
+  /// 落点不再死守标题居中也不怕被窗口边缘裁）；旧 runner 无通道时
+  /// 回退 Flutter MenuAnchor 并钳制落点。[anchor] 是布局坐标的菜单
+  /// 左上角，可为负、可超出窗口——原生路径原样换算成客户区物理像素。
+  Future<void> _showTitleMenu(
+      MenuController controller, Offset anchor) async {
+    if (_nativeMenuOpen || controller.isOpen) return;
+    // 原生菜单只 Windows 有；非 Windows（测试/其它平台泵标题栏）
+    // 直接走窗口内菜单，不许调通道拿假成功把菜单吞掉。
+    if (!TitleBar.supported) {
+      controller.open(
+          position: Offset(_clampedMenuX(context, anchor.dx), anchor.dy));
+      return;
+    }
+    final uiScale = MediaQuery.devicePixelRatioOf(context) /
+        View.of(context).devicePixelRatio;
+    final dpr = View.of(context).devicePixelRatio;
+    int argb(Color c) => c.toARGB32();
+    setState(() => _nativeMenuOpen = true);
+    try {
+      final action = await _titleMenuChannel.invokeMethod<String>('show', {
+        'x': anchor.dx * uiScale * dpr,
+        'y': anchor.dy * uiScale * dpr,
+        'maximized': _maximized,
+        'bg': argb(Pal.bg3),
+        'hover': argb(Color.alphaBlend(Pal.veilHover, Pal.bg3)),
+        'chip': argb(Pal.bg2),
+        'dangerChip': argb(Pal.dangerSurface),
+        'text': argb(Pal.text2),
+        'hint': argb(Pal.text4),
+        'icon': argb(Pal.text3),
+        'danger': argb(Pal.danger),
+        'line': argb(Pal.line),
+      });
+      if (!mounted) return;
+      switch (action) {
+        case 'toggleMaximize':
+          await _toggleMaximize();
+        case 'minimize':
+          await windowManager.minimize();
+        case 'close':
+          await TrayBridge.hide();
+        case 'quit':
+          await _quitApp();
+      }
+    } on MissingPluginException {
+      // 旧 runner：回退窗口内菜单，落点钳制在可见范围内。
+      if (mounted && !controller.isOpen) {
+        controller.open(
+            position: Offset(_clampedMenuX(context, anchor.dx), anchor.dy));
+      }
+    } on PlatformException {
+      if (mounted && !controller.isOpen) {
+        controller.open(
+            position: Offset(_clampedMenuX(context, anchor.dx), anchor.dy));
+      }
+    } finally {
+      if (mounted && _nativeMenuOpen) {
+        setState(() => _nativeMenuOpen = false);
+      }
+    }
+  }
+
   Future<void> _quitApp() async {
     // 退出应用顺手关服务与托盘：先让索引服务自己收尾退出，
     // 再走托盘的 quit（销毁托盘图标、解除关窗拦截、销毁窗口）。
@@ -371,9 +444,7 @@ class _TitleBarState extends State<TitleBar>
             onSecondaryTapDown: (details) {
               final pos = details.localPosition;
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && !controller.isOpen) {
-                  controller.open(position: Offset(_clampedMenuX(context, pos.dx), pos.dy));
-                }
+                if (mounted) unawaited(_showTitleMenu(controller, pos));
               });
               WidgetsBinding.instance.scheduleFrame();
             },
@@ -455,7 +526,7 @@ class _TitleBarState extends State<TitleBar>
   /// 标题文字本身就是操作按钮（无箭头）：悬浮时底色浮起、文字变亮，
   /// 点击在标题下方打开窗口操作菜单。
   Widget _titleButton(MenuController controller, double titleX) {
-    final active = _hover || controller.isOpen;
+    final active = _hover || controller.isOpen || _nativeMenuOpen;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) {
@@ -476,13 +547,13 @@ class _TitleBarState extends State<TitleBar>
             if (controller.isOpen) {
               controller.close();
             } else {
-              controller.open(
-                position: Offset(
-                  _clampedMenuX(
-                      context, titleX + TitleBar.titleWidth / 2 - menuWidth / 2),
+              unawaited(_showTitleMenu(
+                controller,
+                Offset(
+                  titleX + TitleBar.titleWidth / 2 - menuWidth / 2,
                   TitleBar.height,
                 ),
-              );
+              ));
             }
           });
           WidgetsBinding.instance.scheduleFrame();

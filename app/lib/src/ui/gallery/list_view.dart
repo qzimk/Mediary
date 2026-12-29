@@ -100,20 +100,16 @@ class _ListView extends StatelessWidget {
                       // 勾选框的命中区是 28（框只有 16），这里只留 6，
                       // 缩略图的位置和改命中区之前基本对齐。
                       const SizedBox(width: 6),
-                      if (doc)
-                        _PaperPreview(width: thumb * 0.78, height: thumb)
-                      else
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(Radii.chip),
-                          child: SizedBox(
-                            width: thumb,
-                            height: thumb,
-                            // 两档规则统一走 ContentThumb：内嵌预览/截图，
-                            // 否则软件图标，再否则类型字形。
-                            child: ContentThumb(
-                                item: item, thumbs: thumbs, dense: true),
-                          ),
-                        ),
+                      // 文档行不再自绘纸张形（2026-12-29 合并）：与其它行
+                      // 同走 MediaSmallCard，PDF 首页/文本内容面由档位决定。
+                      MediaSmallCard(
+                        item: item,
+                        thumbs: thumbs,
+                        width: doc ? thumb * 0.78 : thumb,
+                        height: thumb,
+                        radius: Radii.chip,
+                        tiny: true,
+                      ),
                       SizedBox(width: doc ? 14 : 12),
                       Expanded(
                         flex: 4,
@@ -278,52 +274,4 @@ class _CheckMarkPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CheckMarkPainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// 一张纸：浅底 + 三根字迹线。
-///
-/// 故意不做真实渲染缩略图：这一张是列表的「形」，要在一屏几十行里立刻被认
-/// 出来「这是文档」，而不是变成一片糊掉的灰色小图。真实页只在预览里看。
-class _PaperPreview extends StatelessWidget {
-  const _PaperPreview({required this.width, required this.height});
-  final double width;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _CompactPaperPainter(),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Pal.paper,
-          borderRadius: BorderRadius.circular(3),
-        ),
-      ),
-    );
-  }
-}
-
-class _CompactPaperPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = Pal.paperInk;
-    void line(double left, double top, double widthFactor, double thickness) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(size.width * left, size.height * top,
-              size.width * widthFactor, thickness),
-          const Radius.circular(1),
-        ),
-        paint,
-      );
-    }
-
-    line(0.18, 0.18, 0.46, 2);
-    for (var i = 0; i < 4; i++) {
-      line(0.18, 0.38 + i * 0.14, i == 3 ? 0.38 : 0.62, 1.2);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_CompactPaperPainter oldDelegate) => false;
 }

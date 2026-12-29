@@ -435,15 +435,13 @@ extension on _TableViewState {
         children: [
           // 28×28 的小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
           // 直接贴在深色行底上，会读成「这一列是空的」。
-          Container(
+          MediaSmallCard(
+            item: item,
+            thumbs: widget.thumbs,
             width: 28,
             height: 28,
-            decoration: BoxDecoration(
-              color: Pal.bg3,
-              borderRadius: BorderRadius.circular(Radii.chip),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: ContentThumb(item: item, thumbs: widget.thumbs, dense: true),
+            radius: Radii.chip,
+            tiny: true,
           ),
           const SizedBox(width: 10),
           Expanded(

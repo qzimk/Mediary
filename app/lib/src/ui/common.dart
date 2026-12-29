@@ -626,7 +626,12 @@ class _MiniThumbState extends State<MiniThumb>
         _startFade();
         // 无图定论 → 第二档软件图标。能出的等缩略图替骨架，不能出的
         // 才用应用图标（2026-12-28 业主纠正）。
-        if (result.bytes == null) {
+        // 例外（2026-12-29 业主定）：音频与视频不许落应用图标——
+        // 音频的波形与视觉缩略图同地位（走 ContentThumb），视频只认
+        // 帧缩略图；帧取不到就停占位图等重试，不拿 VLC 顶上。
+        if (result.bytes == null &&
+            item.kind != MediaKind.audio &&
+            item.kind != MediaKind.video) {
           _thumbConcluded = true;
           _fetchIcon(item);
         }
@@ -644,6 +649,8 @@ class _MiniThumbState extends State<MiniThumb>
   /// 负缓存 60 秒后必须重试（.sesx 一直占位不回退 AU 图标的根源，
   /// 2026-12-28）。有界重试 3 次，间隔盖过负缓存。
   void _fetchIcon(MediaItem item) {
+    // 音频/视频不落应用图标（2026-12-29 业主定），见 _load 同处注释。
+    if (item.kind == MediaKind.audio || item.kind == MediaKind.video) return;
     unawaited(() async {
       final icon = await widget.thumbs.appIconFor(item.ext);
       if (!mounted || item.id != widget.item.id) return;
@@ -824,101 +831,6 @@ class _MiniThumbState extends State<MiniThumb>
           _thumbConcluded
               ? BundledAppIcon(item: widget.item)
               : MediaPlaceholder(item: widget.item),
-      ],
-    );
-  }
-}
-
-/// Designed tile for formats without a rasterized thumbnail.
-class KindArtwork extends StatelessWidget {
-  const KindArtwork(
-      {super.key,
-      required this.item,
-      this.dense = false,
-      this.compact = false});
-  final MediaItem item;
-  final bool dense;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final isTextLike = item.kind == MediaKind.markdown ||
-        item.kind == MediaKind.text ||
-        item.kind == MediaKind.code ||
-        item.kind == MediaKind.json ||
-        item.kind == MediaKind.csv ||
-        item.kind == MediaKind.html;
-
-    if (compact) {
-      return DecoratedBox(
-        // 同样去色：这里原来按文件名取 hue，一个目录里的音频就有十几种底色，
-        // 拼成一面墙之后完全无法预期。类型本身已经用图标和文字表达了。
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Pal.bg2, Pal.bg1],
-          ),
-        ),
-        child: Center(
-          child: Icon(item.kind.icon, size: 15, color: Pal.text3),
-        ),
-      );
-    }
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(color: Pal.bg2),
-        ),
-        Positioned(
-          right: 12,
-          top: 11,
-          child: Text(
-            item.ext.toUpperCase(),
-            style:
-                TextStyle(fontSize: 10, color: Pal.text4, letterSpacing: 1.2),
-          ),
-        ),
-        if (isTextLike)
-          Positioned.fill(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(14, dense ? 34 : 40, 30, 26),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: List.generate(6, (i) {
-                  final widths = [0.9, 0.62, 0.78, 0.44, 0.7, 0.55];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 5),
-                    child: FractionallySizedBox(
-                      widthFactor: widths[i % widths.length],
-                      child: Container(
-                        height: 3,
-                        decoration: BoxDecoration(
-                          color: Pal.veilPress,
-                          borderRadius: BorderRadius.circular(Radii.dot),
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-              ),
-            ),
-          )
-        else
-          Center(
-            child:
-                Icon(item.kind.icon, size: dense ? 26 : 36, color: Pal.text4),
-          ),
-        // 类型标签放左上：左下是卡片信息层（文件名/大小）的地盘，
-        // 放底部必重合（2026-12-28 业主实测）。
-        Positioned(
-          left: 12,
-          top: 11,
-          child: Text(item.kind.label,
-              style: TextStyle(fontSize: 10, color: Pal.text3)),
-        ),
       ],
     );
   }

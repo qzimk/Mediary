@@ -191,22 +191,32 @@ class LocalService {
     return result?.status == 200;
   }
 
-  static Future<bool> requestRescan() async {
-    if (!await probe()) return false;
-    final result = await httpText('$_base/api/rescan', method: 'POST', timeout: const Duration(seconds: 8));
-    return result?.status == 200;
-  }
-
-  /// 索引**一个盘**。`drive` 为 null 表示全部盘（只在用户明确要求时用）。
+  /// 索引**一个盘**，作用域 fail-closed（2026-12-29 P1）：盘符缺失/非法
+  /// 直接拒绝，绝不退化成全部盘。旧服务二进制不认 `?d=` 时会全盘扫且
+  /// 回包不回显 drive——发现回显不一致立刻取消，不让它继续全盘跑。
   ///
   /// 这是重活：调用方必须先拿到用户同意（许可条），不要顺手自动调。
-  static Future<bool> startScan({String? drive}) async {
+  static Future<bool> startScan({required String? drive}) async {
+    final d = (drive ?? '').trim().toUpperCase();
+    if (d.length != 1 || d.codeUnitAt(0) < 0x41 || d.codeUnitAt(0) > 0x5A) {
+      return false;
+    }
     if (!await probe()) return false;
-    final suffix = (drive == null || drive.isEmpty)
-        ? ''
-        : '?d=${Uri.encodeComponent(drive)}';
-    final result = await httpText('$_base/api/scan/start$suffix', method: 'POST', timeout: const Duration(seconds: 8));
-    return result?.status == 200;
+    final result = await httpText('$_base/api/scan/start?d=$d',
+        method: 'POST', timeout: const Duration(seconds: 8));
+    if (result?.status != 200) return false;
+    // 回显校验：服务端必须明确回 drive==目标盘，否则视为旧二进制
+    // 已按全部盘启动，立即取消并报失败。
+    var echoed = '';
+    try {
+      final map = jsonDecode(result!.body) as Map<String, dynamic>;
+      echoed = '${map['drive'] ?? ''}'.toUpperCase();
+    } catch (_) {}
+    if (echoed != d) {
+      await cancelScan();
+      return false;
+    }
+    return true;
   }
 
   /// 取消正在跑的那一轮索引。服务端不会把已经扫完的目录丢掉。
