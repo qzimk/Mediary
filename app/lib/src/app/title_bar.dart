@@ -99,6 +99,9 @@ class _TitleBarState extends State<TitleBar>
   double? _titleX;
   bool _maximized = false;
   bool _hover = false;
+
+  /// 最近一次布局的标题横坐标（左键点别处关菜单时判断点没点在标题上）。
+  double _titleLeft = 0;
   bool _refreshing = false;
   bool _refreshQueued = false;
   List<Display> _displays = const [];
@@ -251,22 +254,25 @@ class _TitleBarState extends State<TitleBar>
   @override
   Widget build(BuildContext context) {
     return MenuAnchor(
-      style: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-        shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: Pal.line),
-          ),
-        ),
-        padding: const WidgetStatePropertyAll(
-          EdgeInsets.symmetric(vertical: 6, horizontal: 6),
-        ),
-        minimumSize: const WidgetStatePropertyAll(Size(216, 0)),
-      ),
+      style: appMenuStyle(minWidth: 216),
       menuChildren: _menuChildren(),
       builder: (context, controller, child) {
-        return GestureDetector(
+        // 左键点标题栏别的地方关菜单（2026-12-29 业主定）：标题栏本身
+        // 是 MenuAnchor 的锚点，点它不算「点外面」，MenuAnchor 不会
+        // 自己关。用 Listener 认指针按下（不进手势竞技场）：GestureDetector
+        // 的 onTapDown 会被双击识别器压到双击窗口过期才解发，关菜单
+        // 就慢半拍。点在标题文字上不走这里，由标题按钮自己开/关，
+        // 免得关了又被它重新打开。
+        return Listener(
+          onPointerDown: (event) {
+            if (!controller.isOpen) return;
+            if (event.buttons != 1) return; // 只认左键
+            final x = event.localPosition.dx;
+            final onTitle =
+                x >= _titleLeft && x <= _titleLeft + TitleBar.titleWidth;
+            if (!onTitle) controller.close();
+          },
+          child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onPanStart: (_) => windowManager.startDragging(),
           onDoubleTap: _toggleMaximize,
@@ -283,7 +289,14 @@ class _TitleBarState extends State<TitleBar>
               builder: (context, constraints) {
                 final centered =
                     (constraints.maxWidth - TitleBar.titleWidth) / 2;
-                final titleX = _titleX ?? centered;
+                // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
+                // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
+                // dpr / View dpr，main builder 统一缩放留下的比值）。
+                final uiScale = MediaQuery.devicePixelRatioOf(context) /
+                    View.of(context).devicePixelRatio;
+                final titleX =
+                    _titleX == null ? centered : _titleX! / uiScale;
+                _titleLeft = titleX;
                 return Stack(
                   children: [
                     Positioned(
@@ -299,6 +312,7 @@ class _TitleBarState extends State<TitleBar>
               },
             ),
           ),
+          ),
         );
       },
     );
@@ -308,67 +322,33 @@ class _TitleBarState extends State<TitleBar>
   /// 这项的去向；窗口动作一组，关闭/退出一组，中间细线分隔，
   /// 退出用危险色点出它是真退出。
   List<Widget> _menuChildren() {
-    Widget item({
-      required IconData icon,
-      required String label,
-      String? hint,
-      bool danger = false,
-      required VoidCallback onPressed,
-    }) {
-      final fg = danger ? Pal.danger : Pal.text;
-      return MenuItemButton(
-        style: menuItemStyle().copyWith(
-          padding: const WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          ),
-          minimumSize: const WidgetStatePropertyAll(Size(204, 38)),
-          textStyle: WidgetStatePropertyAll(
-            TextStyle(fontSize: 13, color: fg),
-          ),
-        ),
-        leadingIcon: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: danger ? Pal.dangerSurface : Pal.bg2,
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Icon(icon, size: 15, color: danger ? Pal.danger : Pal.text2),
-        ),
-        trailingIcon: hint == null
-            ? null
-            : Text(hint, style: TextStyle(fontSize: 11, color: Pal.text4)),
-        onPressed: onPressed,
-        child: Text(label),
-      );
-    }
-
     return [
-      item(
+      appMenuItem(
         icon: _maximized ? Icons.filter_none : Icons.crop_square,
         label: _maximized ? '还原' : '最大化',
+        width: 204,
         onPressed: _toggleMaximize,
       ),
-      item(
+      appMenuItem(
         icon: Icons.horizontal_rule,
         label: '最小化',
+        width: 204,
         onPressed: () => windowManager.minimize(),
       ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        child: Divider(height: 1, color: Pal.line),
-      ),
-      item(
+      appMenuDivider(),
+      appMenuItem(
         icon: Icons.close,
         label: '关闭窗口',
         hint: '收进托盘',
+        width: 204,
         onPressed: () => TrayBridge.hide(),
       ),
-      item(
+      appMenuItem(
         icon: Icons.power_settings_new,
         label: '退出应用',
         hint: '关服务与托盘',
         danger: true,
+        width: 204,
         onPressed: _quitApp,
       ),
     ];

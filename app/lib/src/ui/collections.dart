@@ -838,18 +838,34 @@ class _MiniMenu extends StatelessWidget {
     return MenuAnchor(
       style: menuStyle(),
       menuChildren: [
-        MenuItemButton(
-          style: menuItemStyle(),
+        appMenuItem(
+          icon: pinned ? Icons.push_pin_outlined : Icons.push_pin,
+          label: pinned ? '取消钉固' : '钉固到左侧栏',
+          hint: pinned ? '从侧栏移除' : null,
+          width: 204,
           onPressed: () => onAction('pin'),
-          child: Text(pinned ? '取消钉固（从侧栏移除）' : '钉固到左侧栏', style: Tx.body2),
         ),
-        MenuItemButton(style: menuItemStyle(), onPressed: () => onAction('hide'), child: Text('隐藏集合', style: Tx.body2)),
-        if (!smart) MenuItemButton(style: menuItemStyle(), onPressed: () => onAction('rename'), child: Text('重命名', style: Tx.body2)),
+        appMenuItem(
+          icon: Icons.visibility_off_outlined,
+          label: '隐藏集合',
+          width: 204,
+          onPressed: () => onAction('hide'),
+        ),
         if (!smart)
-          MenuItemButton(
-            style: menuItemStyle(),
+          appMenuItem(
+            icon: Icons.drive_file_rename_outline,
+            label: '重命名',
+            width: 204,
+            onPressed: () => onAction('rename'),
+          ),
+        if (!smart) appMenuDivider(),
+        if (!smart)
+          appMenuItem(
+            icon: Icons.delete_outline,
+            label: '删除集合',
+            danger: true,
+            width: 204,
             onPressed: () => onAction('delete'),
-            child: Text('删除集合', style: Tx.body2.copyWith(color: Pal.danger)),
           ),
       ],
       builder: (context, controller, child) {
@@ -996,12 +1012,8 @@ class _Empty extends StatelessWidget {
 
 /// Re-exported helper so other pages can reuse the same menu styling.
 /// 改 07 日：底色 0xFF14181E（冷蓝残渣）→ bg3；圆角对齐 Radii.sheet；内边距 8。
-MenuStyle menuStyle() => MenuStyle(
-      backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-      elevation: WidgetStatePropertyAll(24),
-      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-      padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
-    );
+/// 同 toolbar 的 menuStyle：统一走 [appMenuStyle]。
+MenuStyle menuStyle() => appMenuStyle();
 
 /// A compact cover row used by the inspector's "related" block.
 class CollectionChip extends StatelessWidget {

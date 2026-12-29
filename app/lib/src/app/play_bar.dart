@@ -218,29 +218,31 @@ class _PlayBarState extends State<PlayBar> {
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
               child: Text('还没有保存的队列', style: Tx.faint)),
         for (final queue in queues)
-          MenuItemButton(
-            style: menuItemStyle(),
+          appMenuItem(
+            icon: Icons.queue_music,
+            label: queue.name,
+            hint: '${queue.itemIds.length} 项',
+            width: 216,
             onPressed: () => _loadNamedQueue(lib, queue),
-            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-            child: Text('${queue.name} · ${queue.itemIds.length} 项',
-                style: Tx.body2),
           ),
-        Divider(height: 9),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: () => _createQueueDialog(context, q),
-            leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3),
-            child: Text('新建队列（用当前队列）', style: Tx.body2)),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: () => _manageQueuesDialog(context),
-            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-            child: Text('管理队列', style: Tx.body2)),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: q.clear,
-            leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3),
-            child: Text('清空队列', style: Tx.body2)),
+        appMenuDivider(),
+        appMenuItem(
+            icon: Icons.playlist_add,
+            label: '新建队列',
+            hint: '用当前队列',
+            width: 216,
+            onPressed: () => _createQueueDialog(context, q)),
+        appMenuItem(
+            icon: Icons.tune,
+            label: '管理队列',
+            width: 216,
+            onPressed: () => _manageQueuesDialog(context)),
+        appMenuItem(
+            icon: Icons.delete_outline,
+            label: '清空队列',
+            danger: true,
+            width: 216,
+            onPressed: q.clear),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
@@ -278,7 +280,11 @@ class _PlayBarState extends State<PlayBar> {
       menuChildren: [
         for (var i = 0; i < shown; i++)
           MenuItemButton(
-            style: menuItemStyle(),
+            style: menuItemStyle().copyWith(
+              padding: const WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+              minimumSize: const WidgetStatePropertyAll(Size(0, 38)),
+            ),
             onPressed: () {
               q.jumpTo(i);
               PlaybackEngine.i.playItem(q.items[i]);
@@ -288,12 +294,22 @@ class _PlayBarState extends State<PlayBar> {
                   (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0),
               child: Row(
                 children: [
-                  Icon(
-                    q.index == i ? Icons.graphic_eq : Icons.play_arrow_rounded,
-                    size: 13,
-                    color: q.index == i ? Pal.accent : Pal.text3,
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: q.index == i ? Pal.accentSoft : Pal.bg2,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Icon(
+                      q.index == i
+                          ? Icons.graphic_eq
+                          : Icons.play_arrow_rounded,
+                      size: 15,
+                      color: q.index == i ? Pal.accent : Pal.text3,
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       PlayBar._titleOf(q.items[i]),
@@ -332,12 +348,12 @@ class _PlayBarState extends State<PlayBar> {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Text('还有 ${q.length - shown} 项', style: Tx.faint),
           ),
-        Divider(height: 9),
-        MenuItemButton(
-          style: menuItemStyle(),
+        appMenuDivider(),
+        appMenuItem(
+          icon: Icons.delete_outline,
+          label: '清空队列',
+          danger: true,
           onPressed: q.clear,
-          leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3),
-          child: Text('清空队列', style: Tx.body2),
         ),
       ],
       builder: (context, controller, child) => HoverBuilder(

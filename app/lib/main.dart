@@ -686,14 +686,45 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
       // Pal.* 是全局直读，自定义控件会瞬间换色、Material 控件却在中间态，
       // 一帧里出现两套颜色。这里把插值关掉，整屏同一帧换完。
       themeAnimationDuration: Duration.zero,
-      // 只给验收用的字号放大留一个入口（默认 null，正式使用不改变任何东西）。
-      builder: _debugTextScale == null
-          ? null
-          : (context, child) => MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(textScaler: TextScaler.linear(_debugTextScale!)),
-                child: child!,
+      // 界面比例在一处统一缩放（DisplayScale.ui，设置「展示」里选）：
+      // 逻辑尺寸除以倍率、dpr 乘倍率，整棵树（含弹窗菜单）同倍率，
+      // 不逐控件乘。系统显示缩放（DPI）仍由系统决定，这里只叠用户档位。
+      // 验收字号放大也并到这一处（默认 null，不改变任何东西）。
+      builder: (context, child) => ListenableBuilder(
+        listenable: lib,
+        builder: (context, _) {
+          final mq = MediaQuery.of(context);
+          final scale = lib.uiScale;
+          var data = mq;
+          if (_debugTextScale != null) {
+            data = data.copyWith(
+                textScaler: TextScaler.linear(_debugTextScale!));
+          }
+          if (scale == 1.0) {
+            return MediaQuery(data: data, child: child!);
+          }
+          data = data.copyWith(
+            size: mq.size / scale,
+            devicePixelRatio: mq.devicePixelRatio * scale,
+            padding: mq.padding / scale,
+            viewPadding: mq.viewPadding / scale,
+            viewInsets: mq.viewInsets / scale,
+            systemGestureInsets: mq.systemGestureInsets / scale,
+          );
+          return MediaQuery(
+            data: data,
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: mq.size.width / scale,
+                height: mq.size.height / scale,
+                child: child,
               ),
+            ),
+          );
+        },
+      ),
       scrollBehavior: const AppScrollBehavior(),
       home: kTracePointer
           ? Listener(

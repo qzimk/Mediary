@@ -1285,6 +1285,106 @@ ButtonStyle menuItemStyle() => ButtonStyle(
       overlayColor: WidgetStatePropertyAll(Pal.veilHover),
     );
 
+/// 弹出菜单的统一美化水平（2026-12-29 业主定，以标题栏菜单为标杆）：
+/// 浮层 bg3 + 12 圆角 + Pal.line 描边 + 6 内边距；每项图标放 26px
+/// 小圆角底块里对齐成列，文字 13px，右侧可跟一句 11px 小字说明去向；
+/// 分组之间细线分隔，危险项用危险色。所有弹出菜单走这一套
+/// （[appMenuStyle] / [appMenuItem] / [appMenuDivider]），不再各写各的。
+/// 面板型浮层（筛选/关注度/任务/类型/目录树）不是菜单项列表，
+/// 只统一浮层描边与圆角，内部排布保持各自的。
+MenuStyle appMenuStyle({double? minWidth}) => MenuStyle(
+      backgroundColor: WidgetStatePropertyAll(Pal.bg3),
+      elevation: const WidgetStatePropertyAll(24),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.sheet),
+          side: BorderSide(color: Pal.line),
+        ),
+      ),
+      padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(vertical: 6, horizontal: 6)),
+      minimumSize:
+          minWidth == null ? null : WidgetStatePropertyAll(Size(minWidth, 0)),
+    );
+
+/// 菜单分组线：左右各退 8，与图标底块左缘对齐。
+Widget appMenuDivider() => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      child: Divider(height: 1, color: Pal.line),
+    );
+
+/// 菜单小节标题（排序方式/分组方式这类）。
+Widget appMenuHeader(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      child: Text(label, style: Tx.faint.copyWith(letterSpacing: 1.4)),
+    );
+
+/// 一行菜单项。[checked] 表示当前选中（选项型菜单）：底块染 accentSoft、
+/// 图标与文字提亮、右侧打勾。[hint] 是右侧小字说明（去向/数量）。
+/// [trailing] 给需要自带控件的行（曲目行的打开影幕钮）留的口，
+/// 给了就不用 [hint]/勾。
+Widget appMenuItem({
+  required IconData icon,
+  required String label,
+  String? hint,
+  String? subtitle,
+  bool danger = false,
+  bool checked = false,
+  double? width,
+  Widget? trailing,
+  VoidCallback? onPressed,
+}) {
+  final fg = danger
+      ? Pal.danger
+      : (checked ? Pal.text : Pal.text2);
+  return MenuItemButton(
+    style: menuItemStyle().copyWith(
+      padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+      minimumSize:
+          WidgetStatePropertyAll(Size(width ?? 0, 38)),
+      textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 13, color: fg)),
+    ),
+    leadingIcon: Container(
+      width: 26,
+      height: 26,
+      decoration: BoxDecoration(
+        color: danger
+            ? Pal.dangerSurface
+            : (checked ? Pal.accentSoft : Pal.bg2),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Icon(icon,
+          size: 15,
+          color: danger
+              ? Pal.danger
+              : (checked ? Pal.accent : Pal.text3)),
+    ),
+    trailingIcon: trailing ??
+        (hint != null
+            ? Text(hint,
+                style: TextStyle(fontSize: 11, color: Pal.text4))
+            : (checked
+                ? Icon(Icons.check, size: 14, color: Pal.accent)
+                : null)),
+    onPressed: onPressed,
+    child: subtitle == null
+        ? Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 2),
+              Text(subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: Pal.text4)),
+            ],
+          ),
+  );
+}
+
 /// 为什么不用 Material 的 info 图标：那个图标在 12–14px 下有很重的填充感，
 /// 一屏放几颗就像一排小喇叭；这里的口径是「解释是提示，不是控件」。所以
 /// 自己画：1.2 描边的圆 + 衬线小写 i（一个点、一根竖笔、一道底衬线），

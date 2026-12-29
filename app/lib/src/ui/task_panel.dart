@@ -58,17 +58,7 @@ class _TaskPanelState extends State<TaskPanel> {
           // 顶栏右侧就不会留下一条没有内容的间距。
           padding: const EdgeInsets.only(left: Insets.sm),
           child: MenuAnchor(
-          style: MenuStyle(
-            backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-            elevation: const WidgetStatePropertyAll(24),
-            // 浮层圆角走 [Radii.panel]（12）：与 context_menu.dart 的菜单面同一档
-            // （docs/设计系统.md §4：panel/menu/sheet 同为 12，浮层菜单归这一档）。
-            shape: const WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.panel))),
-            ),
-            // 面板内边距取 [Insets.sm]（8），是间距标尺里浮层内边距的最小单位。
-            padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
-          ),
+          style: appMenuStyle(),
           menuChildren: [
             _PanelBody(
               source: _source,

@@ -216,23 +216,23 @@ class Toolbar extends StatelessWidget {
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Text('排序方式', style: Tx.faint.copyWith(letterSpacing: 1.4)),
-              ),
+              appMenuHeader('排序方式'),
               for (final sort in kSorts)
-                MenuItemButton(
-                  style: menuItemStyle(),
+                appMenuItem(
+                  icon: switch (sort.id.split('-').first) {
+                    'modified' => Icons.schedule,
+                    'attention' => Icons.favorite_border,
+                    'name' => Icons.sort_by_alpha,
+                    'size' => Icons.data_usage,
+                    _ => Icons.category_outlined,
+                  },
+                  label: sort.label.split(' · ').first,
+                  hint: sort.label.contains(' · ')
+                      ? sort.label.split(' · ').last
+                      : null,
+                  checked: lib.sortId == sort.id,
+                  width: 226,
                   onPressed: () => lib.setSort(sort.id),
-                  child: SizedBox(
-                    width: 210,
-                    child: Row(
-                      children: [
-                        Expanded(child: Text(sort.label, style: Tx.body2.copyWith(color: lib.sortId == sort.id ? Pal.accent2 : Pal.text2))),
-                        if (lib.sortId == sort.id) Icon(Icons.check, size: 13, color: Pal.accent),
-                      ],
-                    ),
-                  ),
                 ),
             ],
             builder: (context, controller, child) {
@@ -250,33 +250,22 @@ class Toolbar extends StatelessWidget {
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Text('分组方式', style: Tx.faint.copyWith(letterSpacing: 1.4)),
-              ),
+              appMenuHeader('分组方式'),
               for (final g in kGroupModes)
-                MenuItemButton(
-                  style: menuItemStyle(),
+                appMenuItem(
+                  icon: switch (g.id) {
+                    'day' => Icons.calendar_view_day_outlined,
+                    'month' => Icons.calendar_month_outlined,
+                    'type' => Icons.category_outlined,
+                    'folder' => Icons.folder_outlined,
+                    'center' => Icons.dashboard_outlined,
+                    _ => Icons.view_stream_outlined,
+                  },
+                  label: g.label,
+                  subtitle: g.hint,
+                  checked: lib.groupId == g.id,
+                  width: 256,
                   onPressed: () => lib.setGroupMode(g.id),
-                  child: SizedBox(
-                    width: 240,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(g.label, style: Tx.body2.copyWith(color: lib.groupId == g.id ? Pal.accent2 : Pal.text2)),
-                              const SizedBox(height: 2),
-                              Text(g.hint, style: Tx.faint.copyWith(fontSize: 10)),
-                            ],
-                          ),
-                        ),
-                        if (lib.groupId == g.id) Icon(Icons.check, size: 13, color: Pal.accent),
-                      ],
-                    ),
-                  ),
                 ),
             ],
             builder: (context, controller, child) {
@@ -341,16 +330,9 @@ class Toolbar extends StatelessWidget {
   }
 }
 
-MenuStyle menuStyle() {
-  return MenuStyle(
-    // 浮层用 bg3（#212124）这一档中性面。原来 0xFF14181E 是换 zinc 之前
-    // 那套冷蓝的残渣：菜单比底纸偏蓝，和刚统一的中性灰放一起就显脏。
-    backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-    elevation: WidgetStatePropertyAll(24),
-    shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-    padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
-  );
-}
+/// 弹出菜单浮层统一走 common 的 [appMenuStyle]（bg3+12 圆角+描边，
+/// 2026-12-29 菜单美化统一）；保留这个名字，旧调用点不用逐个改。
+MenuStyle menuStyle() => appMenuStyle();
 
 class _DensityButton extends StatefulWidget {
   const _DensityButton({required this.lib});
@@ -368,7 +350,25 @@ class _DensityButtonState extends State<_DensityButton> {
   @override
   Widget build(BuildContext context) {
     final d = widget.lib.density.clamp(0, 2);
-    return Tooltip(
+    return MenuAnchor(
+      style: appMenuStyle(),
+      menuChildren: [
+        appMenuHeader('视图密度'),
+        for (var i = 0; i < 3; i++)
+          appMenuItem(
+            icon: const [
+              Icons.density_small,
+              Icons.density_medium,
+              Icons.density_large,
+            ][i],
+            label: _labels[i],
+            hint: '${(DisplayScale.density[i] * 100).round()}%',
+            checked: d == i,
+            width: 180,
+            onPressed: () => widget.lib.setDensity(i),
+          ),
+      ],
+      builder: (context, controller, child) => Tooltip(
       message: '视图密度 · ${_labels[d]}',
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
@@ -376,7 +376,8 @@ class _DensityButtonState extends State<_DensityButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          onTap: () => widget.lib.setDensity((d + 1) % 3),
+          onTap: () =>
+              controller.isOpen ? controller.close() : controller.open(),
           child: Container(
             width: 30,
             height: 34,
@@ -406,6 +407,7 @@ class _DensityButtonState extends State<_DensityButton> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

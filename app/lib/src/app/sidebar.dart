@@ -455,14 +455,48 @@ Future<void> _categoryMenu(
     context: context,
     position: pos,
     color: Pal.bg3,
+    elevation: 24,
     shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(Radii.sheet)),
+        borderRadius: BorderRadius.circular(Radii.sheet),
+        side: BorderSide(color: Pal.line)),
     items: [
       PopupMenuItem(
           value: 'info',
-          child: Text(cat.ruleLabel.isEmpty ? cat.name : cat.ruleLabel,
-              style: TextStyle(color: Pal.text3, fontSize: 12))),
-      const PopupMenuItem(value: 'delete', child: Text('删除分类')),
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          child: Row(children: [
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: Pal.bg2,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Icon(Icons.category_outlined, size: 15, color: Pal.text3),
+            ),
+            const SizedBox(width: 10),
+            Text(cat.ruleLabel.isEmpty ? cat.name : cat.ruleLabel,
+                style: TextStyle(color: Pal.text3, fontSize: 12)),
+          ])),
+      const PopupMenuDivider(height: 11),
+      PopupMenuItem(
+          value: 'delete',
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          child: Row(children: [
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: Pal.dangerSurface,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Icon(Icons.delete_outline, size: 15, color: Pal.danger),
+            ),
+            const SizedBox(width: 10),
+            Text('删除分类',
+                style: TextStyle(color: Pal.danger, fontSize: 13)),
+          ])),
     ],
   );
   if (v == 'delete') lib.removeUserCategory(cat.id);
@@ -799,7 +833,7 @@ class _AttentionPanelState extends State<_AttentionPanel> {
               ),
               // 排序统一走工具栏的「排序」菜单：关注度面板只负责阈值与降权规则。
               // 这里原来还有一条「按关注度排序 · 高→低」，与排序菜单重复，已去掉。
-              Divider(height: 12, color: Pal.line),
+              appMenuDivider(),
               Row(
                 children: [
                   GestureDetector(
@@ -972,12 +1006,22 @@ class _TypeMenu extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               child: Row(
                 children: [
-                  Icon(g.kind.icon,
-                      size: 13,
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
                       color: lib.isKindShownHere(g.kind)
-                          ? Pal.accent2
-                          : Pal.text4),
-                  const SizedBox(width: 8),
+                          ? Pal.accentSoft
+                          : Pal.bg2,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Icon(g.kind.icon,
+                        size: 15,
+                        color: lib.isKindShownHere(g.kind)
+                            ? Pal.accent
+                            : Pal.text4),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(g.kind.label,
                         style: Tx.body2.copyWith(

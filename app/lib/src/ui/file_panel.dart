@@ -775,15 +775,17 @@ class PanelActionRow extends StatelessWidget {
             child: MenuAnchor(
               style: menuStyle(),
               menuChildren: [
-                MenuItemButton(
+                appMenuItem(
+                  icon: Icons.folder_open_outlined,
+                  label: '在文件资源管理器中查看',
+                  width: 228,
                   onPressed: () => _reveal(lib, item),
-                  leadingIcon: Icon(Icons.folder_open, size: 14, color: Pal.text3),
-                  child: Text('在文件资源管理器中查看', style: Tx.body2),
                 ),
-                MenuItemButton(
+                appMenuItem(
+                  icon: Icons.open_in_new,
+                  label: '用其他应用打开',
+                  width: 228,
                   onPressed: () => _openWith(lib, item),
-                  leadingIcon: Icon(Icons.open_in_new, size: 14, color: Pal.text3),
-                  child: Text('用其他应用打开', style: Tx.body2),
                 ),
               ],
               builder: (context, controller, child) => PanelAction(
@@ -2252,16 +2254,21 @@ class _AddToCollection extends StatelessWidget {
       style: menuStyle(),
       menuChildren: [
         for (final m in lib.manualCollections)
-          MenuItemButton(
+          appMenuItem(
+            icon: Icons.collections_bookmark_outlined,
+            label: m.name,
+            width: 204,
             onPressed: () {
               lib.addToManualCollection(m.id, [item]);
               lib.toast('已加入「${m.name}」');
             },
-            child: Text(m.name, style: Tx.body2),
           ),
-        MenuItemButton(
+        if (lib.manualCollections.isNotEmpty) appMenuDivider(),
+        appMenuItem(
+          icon: Icons.add,
+          label: '新建手动集合…',
+          width: 204,
           onPressed: () => _create(context),
-          child: Text('新建手动集合…', style: Tx.body2.copyWith(color: Pal.accent2)),
         ),
       ],
       builder: (context, controller, child) => HoverBuilder(builder: (context, hover) {

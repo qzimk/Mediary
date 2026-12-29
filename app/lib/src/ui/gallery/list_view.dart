@@ -33,7 +33,7 @@ class _ListView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final density = lib.density.clamp(0, 2);
+    final densityScale = lib.densityScale;
     // 行高与上下内边距按密度档一起给，不能只给行高。
     //
     // 紧凑档原来是 44，上下各留 7 → 里面只剩 30；这一行要装的是「名字 15 +
@@ -41,8 +41,10 @@ class _ListView extends StatelessWidget {
     // 文字的下缘，看着像没留白。这不是边线画错位置，是这一行真的装不下两行字
     // 再加呼吸空间。所以紧凑档行高抬到 48、上下留 4（净高 40），标准 / 宽松
     // 档也跟着各自收紧一点（7 / 9），三档的留白是递增的，节奏没变。
-    final rowH = const [48.0, 56.0, 64.0][density];
-    final padV = const [4.0, 7.0, 9.0][density];
+    // 行高只认统一密度标尺（DisplayScale.density），不再自带倍率表：
+    // 标准 56，紧凑 56×0.88≈49、宽松 56×1.14≈64。
+    final rowH = (56 * densityScale).roundToDouble();
+    final padV = (7 * densityScale).roundToDouble();
     final thumb = rowH - padV * 2 - 2;
     // 全量数据 + 固定行高：定位任意下标都是一次乘法，不累计前 N 行，
     // 也不因文档/媒体混排改变 maxScrollExtent。只构建视口附近的行。

@@ -4059,12 +4059,10 @@ class _AudioStageState extends State<_AudioStage> {
   Widget _moreButton() {
     PlayQueueStore.i.load();
     final named = PlayQueueStore.i.queues;
-    MenuItemButton item(IconData icon, String label, VoidCallback onTap) =>
-        MenuItemButton(
-          onPressed: onTap,
-          leadingIcon: Icon(icon, size: 14, color: Pal.text3),
-          child: Text(label, style: Tx.body2),
-        );
+    Widget item(IconData icon, String label, VoidCallback onTap,
+            {String? hint}) =>
+        appMenuItem(
+            icon: icon, label: label, hint: hint, width: 228, onPressed: onTap);
     return MenuAnchor(
       style: _menuStyle(),
       menuChildren: [
@@ -4077,8 +4075,22 @@ class _AudioStageState extends State<_AudioStage> {
           widget.lib.toast(ok ? '已加入播放队列' : '已在播放队列里');
         }),
         SubmenuButton(
-          leadingIcon:
-              Icon(Icons.queue_music_rounded, size: 14, color: Pal.text3),
+          style: menuItemStyle().copyWith(
+            padding: const WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+            minimumSize: const WidgetStatePropertyAll(Size(228, 38)),
+            textStyle: WidgetStatePropertyAll(
+                TextStyle(fontSize: 13, color: Pal.text2)),
+          ),
+          leadingIcon: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: Pal.bg2,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Icon(Icons.queue_music_rounded, size: 15, color: Pal.text3),
+          ),
           menuChildren: [
             for (final q in named)
               item(Icons.music_note_rounded, q.name, () {
@@ -4093,9 +4105,9 @@ class _AudioStageState extends State<_AudioStage> {
         ),
         item(Icons.auto_awesome_outlined, '推荐相关加入队列',
             _recommendDialog),
-        const Divider(height: 9),
-        item(Icons.queue_music_rounded,
-            '查看队列（${PlayQueue.i.length} 项）', _queueDialog),
+        appMenuDivider(),
+        item(Icons.queue_music_rounded, '查看队列', _queueDialog,
+            hint: '${PlayQueue.i.length} 项'),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
@@ -4540,24 +4552,13 @@ class _AudioStageState extends State<_AudioStage> {
       style: _menuStyle(),
       menuChildren: [
         for (final r in rates)
-          MenuItemButton(
+          appMenuItem(
+            icon: r == 1.0 ? Icons.play_arrow_rounded : Icons.speed,
+            label: '${r.toStringAsFixed(r == r.roundToDouble() ? 1 : 2)}×',
+            hint: r == 1.0 ? '正常' : null,
+            checked: _rate == r,
+            width: 140,
             onPressed: () => _setRate(r),
-            child: SizedBox(
-              width: 88,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '${r.toStringAsFixed(r == r.roundToDouble() ? 1 : 2)}×',
-                      style: Tx.body2.copyWith(
-                          color: _rate == r ? Pal.accent2 : Pal.text2),
-                    ),
-                  ),
-                  if (_rate == r)
-                    Icon(Icons.check, size: 13, color: Pal.accent),
-                ],
-              ),
-            ),
           ),
       ],
       builder: (context, controller, child) => HoverBuilder(
@@ -4621,15 +4622,7 @@ class _AudioStageState extends State<_AudioStage> {
   }
 
   /// 浮层菜单统一外观（与工具栏那套一致）。
-  MenuStyle _menuStyle() {
-    return MenuStyle(
-      backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-      elevation: const WidgetStatePropertyAll(24),
-      shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-      padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
-    );
-  }
+  MenuStyle _menuStyle() => appMenuStyle();
 }
 
 class AudioEqualizerDialog extends StatefulWidget {
@@ -4699,31 +4692,20 @@ class _AudioEqualizerDialogState extends State<AudioEqualizerDialog> {
                 Text('预设', style: TextStyle(fontSize: 12, color: Pal.text2)),
                 const SizedBox(width: 12),
                 MenuAnchor(
+                  style: appMenuStyle(),
                   menuChildren: [
                     for (final preset in presets)
-                      MenuItemButton(
-                        style: menuItemStyle(),
-                        leadingIcon: Icon(
-                          preset == _preset
-                              ? Icons.check_rounded
-                              : Icons.remove_rounded,
-                          size: 14,
-                          color: preset == _preset
-                              ? Pal.accent
-                              : Colors.transparent,
-                        ),
+                      appMenuItem(
+                        icon: Icons.equalizer,
+                        label: preset,
+                        checked: preset == _preset,
+                        width: 168,
                         onPressed: () {
                           final gains = audioEqualizerPresets[preset];
                           if (gains != null) {
                             _apply(gains, preset: preset, flush: true);
                           }
                         },
-                        child: Text(preset,
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: preset == _preset
-                                    ? Pal.text
-                                    : Pal.text2)),
                       ),
                   ],
                   builder: (context, controller, _) => InkWell(

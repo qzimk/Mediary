@@ -286,16 +286,21 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
         elevation: const WidgetStatePropertyAll(24),
-        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+        // 描边与标题栏菜单同一档（2026-12-29 菜单美化统一）：
+        // 没写 style 的 MenuAnchor 也拿到 bg3+12 圆角+Pal.line 描边。
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+            side: BorderSide(color: Pal.line))),
+        padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(vertical: 6, horizontal: 6)),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: Pal.bg3,
       elevation: 24,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+          side: BorderSide(color: Pal.line)),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: Pal.bg2,
@@ -306,9 +311,11 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
     dropdownMenuTheme: DropdownMenuThemeData(
       menuStyle: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+            side: BorderSide(color: Pal.line))),
+        padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(vertical: 6, horizontal: 6)),
       ),
     ),
     listTileTheme: const ListTileThemeData(

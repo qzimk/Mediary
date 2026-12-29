@@ -196,6 +196,14 @@ class SettingsPage extends StatelessWidget {
         _Group(
           title: '展示',
           children: [
+            _ChoiceRow<double>(
+              title: '界面比例',
+              info: '整界面倍率，叠在系统显示缩放之上：系统缩放决定基准，'
+                  '这里只微调一档。视图密度（工具栏）只管一屏铺多少，不改界面大小。',
+              value: lib.uiScale,
+              options: {0.9: '90%', 1.0: '100%', 1.1: '110%'},
+              onChanged: lib.setUiScale,
+            ),
             _ChoiceRow<CropMode>(
               title: '图片裁剪',
               info: '原图比例会保留完整画面；智能裁剪按主体区域截取；填充会裁掉边缘。',

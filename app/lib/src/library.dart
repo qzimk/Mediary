@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show rootBundle;
 
 import 'attention.dart';
 import 'centers.dart';
+import 'design/tokens.dart' show DisplayScale;
 import 'classify.dart';
 import 'core/sort/natural.dart';
 import 'core/collections_job.dart';
@@ -147,6 +148,10 @@ class Library extends ChangeNotifier {
   /// 只作用于「每列多宽」这一个量，不动间距、不动字号——密度调的是「一屏能
   /// 放几张」，不是把整个界面缩一圈。所有视图都读它，所以换视图不会跳变。
   int density = 1;
+
+  /// 界面比例（整界面倍率，设置「展示」里选）：只在 main 的 builder
+  /// 一处统一缩放，见 [DisplayScale]。默认 1.0 跟随系统显示缩放。
+  double uiScale = 1.0;
 
   /// 集合页的排法：true = 行式列表，false = 封面墙。记住选择。
   bool collectionRows = false;
@@ -1329,6 +1334,8 @@ class Library extends ChangeNotifier {
         // 不写迁移代码——它只影响列宽，不影响任何数据。
         final d = map['density'];
         if (d is int && d >= 0 && d <= 2) density = d;
+        final us = map['uiScale'];
+        if (us is num) uiScale = DisplayScale.clampUi(us.toDouble());
         collectionRows = (map['collectionRows'] as bool?) ?? false;
         final attnRaw = map['attnOverrides'] as Map<String, dynamic>?;
         if (attnRaw != null) {
@@ -1488,6 +1495,7 @@ class Library extends ChangeNotifier {
             viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
         'recentMode': recentMode,
         'density': density,
+        'uiScale': uiScale,
         'collectionRows': collectionRows,
         'attnOverrides': attentionOverrides,
         'attnCut': viewAttentionCut,
@@ -3826,9 +3834,17 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 密度对目标列宽的倍率。1 档是基准（172 / 208 那些数都是它），
-  /// 紧凑档把列压窄约 18%，宽松档放大 26%——列数因此会差 1–2 列。
-  double get densityScale => const [0.82, 1.0, 1.26][density.clamp(0, 2)];
+  /// 密度对目标列宽/行高的倍率，标尺见 [DisplayScale.density]
+  /// （0.88 / 1.0 / 1.14，步距对称收敛，不再一跳差两列）。
+  double get densityScale => DisplayScale.density[density.clamp(0, 2)];
+
+  void setUiScale(double v) {
+    final next = DisplayScale.clampUi(v);
+    if (next == uiScale) return;
+    uiScale = next;
+    _persistPrefs();
+    notifyListeners();
+  }
 
   /// 当前视图到底吃不吃密度。
   ///

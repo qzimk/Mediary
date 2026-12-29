@@ -18,15 +18,23 @@ import '../theme.dart';
 ///   1. `web/index.html` 里把 `contextmenu` 的默认行为掐掉（输入框除外）；
 ///   2. 卡片接住 `onSecondaryTapUp`，在指针位置弹出这里的面板。
 ///
-/// 面板本身的形态跟 Pixtale 的 shadcn 菜单一致：一块比底亮一档的面、12 圆角、
-/// 没有常驻描边、行高 30、13px 字，悬停用填充而不是线框。
+/// 面板形态与全 app 弹出菜单同一档（2026-12-29 菜单美化统一，以标题栏
+/// 菜单为标杆）：bg3 面、12 圆角、Pal.line 描边、行高 38、图标放 26px
+/// 小圆角底块、右侧可跟小字说明、分组细线，悬停用填充而不是线框。
 class ItemMenuItem {
-  const ItemMenuItem(this.label, this.icon, this.onTap, {this.danger = false});
+  const ItemMenuItem(this.label, this.icon, this.onTap,
+      {this.danger = false, this.hint, this.dividerBefore = false});
 
   final String label;
   final IconData icon;
   final VoidCallback onTap;
   final bool danger;
+
+  /// 右侧小字说明（去向/数量），同 appMenuItem 的 hint。
+  final String? hint;
+
+  /// 这一项之前画一条分组线。
+  final bool dividerBefore;
 }
 
 /// 只用 [Listener] 认右键，不用 `onSecondaryTapUp`。
@@ -122,6 +130,7 @@ Future<void> showFileMenu(
       fav ? '取消收藏' : '加入收藏',
       fav ? Icons.star : Icons.star_border,
       () => lib.toggleFav(item),
+      dividerBefore: true,
     ),
   ], at);
 }
@@ -142,8 +151,9 @@ class _MenuLayer extends StatefulWidget {
 }
 
 class _MenuLayerState extends State<_MenuLayer> {
-  static const double _width = 198;
-  static const double _itemH = 30;
+  static const double _width = 216;
+  static const double _itemH = 38;
+  static const double _dividerH = 11;
   static const double _padY = 6;
 
   @override
@@ -170,15 +180,22 @@ class _MenuLayerState extends State<_MenuLayer> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final h = widget.items.length * _itemH + _padY * 2;
+    // 指针全局坐标是窗口逻辑坐标；界面比例缩放后浮层布局坐标除以倍率，
+    // 落点要除回来（倍率 = MediaQuery dpr / View dpr）。
+    final uiScale =
+        MediaQuery.devicePixelRatioOf(context) / View.of(context).devicePixelRatio;
+    final at = widget.at / uiScale;
+    final h = widget.items.length * _itemH +
+        widget.items.where((i) => i.dividerBefore).length * _dividerH +
+        _padY * 2;
     // 贴近右/下边缘时翻到指针另一侧，不让菜单跑出窗口——浏览器里没有「窗口外」，
     // 溢出就是直接看不见。
-    final left = widget.at.dx + _width + 8 > size.width
-        ? (widget.at.dx - _width).clamp(8.0, size.width - _width - 8)
-        : widget.at.dx;
-    final top = widget.at.dy + h + 8 > size.height
-        ? (widget.at.dy - h).clamp(8.0, size.height - h - 8)
-        : widget.at.dy;
+    final left = at.dx + _width + 8 > size.width
+        ? (at.dx - _width).clamp(8.0, size.width - _width - 8)
+        : at.dx;
+    final top = at.dy + h + 8 > size.height
+        ? (at.dy - h).clamp(8.0, size.height - h - 8)
+        : at.dy;
 
     return Stack(
       children: [
@@ -196,9 +213,9 @@ class _MenuLayerState extends State<_MenuLayer> {
           child: Material(
             color: Colors.transparent,
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: _padY),
+              padding: const EdgeInsets.symmetric(vertical: _padY, horizontal: 6),
               decoration: BoxDecoration(
-                color: Pal.bg2,
+                color: Pal.bg3,
                 borderRadius: BorderRadius.circular(Radii.panel),
                 border: Border.all(color: Pal.line),
                 boxShadow: [
@@ -211,7 +228,13 @@ class _MenuLayerState extends State<_MenuLayer> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (final it in widget.items)
+                  for (final it in widget.items) ...[
+                    if (it.dividerBefore)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 5),
+                        child: Divider(height: 1, color: Pal.line),
+                      ),
                     _MenuRow(
                       item: it,
                       onTap: () {
@@ -219,6 +242,7 @@ class _MenuLayerState extends State<_MenuLayer> {
                         it.onTap();
                       },
                     ),
+                  ],
                 ],
               ),
             ),
@@ -253,25 +277,37 @@ class _MenuRowState extends State<_MenuRow> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          height: 30,
-          margin: const EdgeInsets.symmetric(horizontal: 4),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
             color: _hover ? Pal.veilHover : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
             children: [
-              Icon(widget.item.icon, size: 14, color: color),
-              const SizedBox(width: 9),
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: widget.item.danger ? Pal.dangerSurface : Pal.bg2,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(widget.item.icon,
+                    size: 15,
+                    color: widget.item.danger ? Pal.danger : Pal.text3),
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   widget.item.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Tx.body2.copyWith(fontSize: 12, color: color),
+                  style: Tx.body2.copyWith(fontSize: 13, color: color),
                 ),
               ),
+              if (widget.item.hint != null)
+                Text(widget.item.hint!,
+                    style: TextStyle(fontSize: 11, color: Pal.text4)),
             ],
           ),
         ),
