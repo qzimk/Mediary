@@ -494,8 +494,7 @@ Future<void> _categoryMenu(
               child: Icon(Icons.delete_outline, size: 15, color: Pal.danger),
             ),
             const SizedBox(width: 10),
-            Text('删除分类',
-                style: TextStyle(color: Pal.danger, fontSize: 13)),
+            Text('删除分类', style: TextStyle(color: Pal.danger, fontSize: 13)),
           ])),
     ],
   );
@@ -977,23 +976,60 @@ class _TypeMenu extends StatelessWidget {
     return MenuAnchor(
       style: menuStyle(),
       menuChildren: [
+        // 页眉与菜单美化同一档（2026-12-29 业主定类型下拉单独美化，
+        // 面板型浮层内部也美化）：图标底块 + 标题 + 小字说明去向，
+        // 不再是裸文字两行。
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
           child: SizedBox(
             width: menuW,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Text('「${view.label}」只看这些类型',
-                    style: Tx.body2.copyWith(color: Pal.text)),
-                const SizedBox(height: 3),
-                const InfoDot(text: '只作用于当前视图，不动全局设置；文件仍在索引里。'),
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: Pal.bg2,
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(Icons.filter_alt_outlined,
+                      size: 15, color: Pal.text3),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('「${view.label}」只看这些类型',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Pal.text)),
+                      const SizedBox(height: 1),
+                      Text('只作用于当前视图，文件仍在索引里',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: Pal.text4)),
+                    ],
+                  ),
+                ),
+                if (hidden > 0)
+                  Text('已隐藏 $hidden 类',
+                      style: TextStyle(fontSize: 11, color: Pal.accent2)),
               ],
             ),
           ),
         ),
+        appMenuDivider(),
         for (final g in kCollectedKindGroups)
-          GestureDetector(
+          _TypeMenuRow(
+            width: menuW,
+            icon: g.kind.icon,
+            label: g.kind.label,
+            hint: '${g.exts.length} 种',
+            shown: lib.isKindShownHere(g.kind),
             onTap: () {
               if (!lib.isKindGloballyShown(g.kind)) {
                 lib.toast('「${g.kind.label}」在全局设置里被隐藏，先去设置里打开');
@@ -1001,64 +1037,31 @@ class _TypeMenu extends StatelessWidget {
               }
               lib.toggleKindInView(g.kind);
             },
-            child: Container(
-              width: menuW,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              child: Row(
-                children: [
-                  Container(
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: lib.isKindShownHere(g.kind)
-                          ? Pal.accentSoft
-                          : Pal.bg2,
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: Icon(g.kind.icon,
-                        size: 15,
-                        color: lib.isKindShownHere(g.kind)
-                            ? Pal.accent
-                            : Pal.text4),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(g.kind.label,
-                        style: Tx.body2.copyWith(
-                            color: lib.isKindShownHere(g.kind)
-                                ? Pal.text2
-                                : Pal.text4)),
-                  ),
-                  Text('${g.exts.length} 种',
-                      style: Tx.faint.copyWith(fontSize: 10)),
-                  const SizedBox(width: 6),
-                  Icon(
-                    lib.isKindShownHere(g.kind)
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank,
-                    size: 14,
-                    color: lib.isKindShownHere(g.kind) ? Pal.accent : Pal.text4,
-                  ),
-                ],
-              ),
-            ),
           ),
-        Divider(height: 12, color: Pal.line),
+        appMenuDivider(),
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-          child: Row(
-            children: [
-              GestureDetector(
-                onTap: lib.showAllKindsInView,
-                child: Text('本视图全部显示',
-                    style: Tx.faint.copyWith(color: Pal.accent2, fontSize: 10)),
-              ),
-              const SizedBox(width: 12),
-              GestureDetector(
-                onTap: lib.clearViewKindOverride,
-                child: Text('跟随全局', style: Tx.faint.copyWith(fontSize: 10)),
-              ),
-            ],
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+          child: SizedBox(
+            width: menuW,
+            child: Row(
+              children: [
+                Expanded(
+                  child: _TypeMenuFooterButton(
+                    icon: Icons.visibility_outlined,
+                    label: '本视图全部显示',
+                    onTap: lib.showAllKindsInView,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _TypeMenuFooterButton(
+                    icon: Icons.tune_outlined,
+                    label: '跟随全局',
+                    onTap: lib.clearViewKindOverride,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ],
@@ -1073,6 +1076,148 @@ class _TypeMenu extends StatelessWidget {
               controller.isOpen ? controller.close() : controller.open(),
         );
       },
+    );
+  }
+}
+
+/// 类型菜单一行：与 appMenuItem 同档（26px 图标底块、13px 文字、
+/// 右侧小字），另带悬浮面（圆角 control、veilHover）与勾选框——
+/// 之前是裸 GestureDetector，悬停没反应、行与行糊在一起。
+class _TypeMenuRow extends StatefulWidget {
+  const _TypeMenuRow({
+    required this.width,
+    required this.icon,
+    required this.label,
+    required this.hint,
+    required this.shown,
+    required this.onTap,
+  });
+  final double width;
+  final IconData icon;
+  final String label;
+  final String hint;
+  final bool shown;
+  final VoidCallback onTap;
+
+  @override
+  State<_TypeMenuRow> createState() => _TypeMenuRowState();
+}
+
+class _TypeMenuRowState extends State<_TypeMenuRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.shown;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        if (mounted && !_hover) setState(() => _hover = true);
+      },
+      onExit: (_) {
+        if (mounted && _hover) setState(() => _hover = false);
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          width: widget.width,
+          height: 38,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: _hover ? Pal.veilHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: shown ? Pal.accentSoft : Pal.bg2,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(widget.icon,
+                    size: 15, color: shown ? Pal.accent : Pal.text4),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13, color: shown ? Pal.text2 : Pal.text4)),
+              ),
+              Text(widget.hint,
+                  style: TextStyle(fontSize: 11, color: Pal.text4)),
+              const SizedBox(width: 8),
+              Icon(
+                shown ? Icons.check_box : Icons.check_box_outline_blank,
+                size: 15,
+                color: shown ? Pal.accent : Pal.text4,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 类型菜单页脚按钮：图标 + 文字胶囊，悬浮浮起，不再是裸文字链接。
+class _TypeMenuFooterButton extends StatefulWidget {
+  const _TypeMenuFooterButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_TypeMenuFooterButton> createState() => _TypeMenuFooterButtonState();
+}
+
+class _TypeMenuFooterButtonState extends State<_TypeMenuFooterButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        if (mounted && !_hover) setState(() => _hover = true);
+      },
+      onExit: (_) {
+        if (mounted && _hover) setState(() => _hover = false);
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          height: 30,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _hover ? Pal.veilHover : Pal.bg2,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, size: 13, color: Pal.text3),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: Pal.text2)),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

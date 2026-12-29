@@ -290,6 +290,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
   /// 默认 null = 跟随系统，不改变用户看到的东西。
   double? _debugTextScale;
 
+  /// 界面比例包裹缓存（见 builder）：键 = 比例+窗口几何，值 = 上次包裹。
+  Object? _scaleCacheKey;
+  Widget? _scaleCacheChild;
+
   /// 主题控制器每次落值后重建整棵树。
   ///
   /// 不用换 key 的办法（那会重建 State，滚动位置和展开状态全丢）：这里 rebuild
@@ -695,13 +699,30 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         builder: (context, _) {
           final mq = MediaQuery.of(context);
           final scale = lib.uiScale;
+          // lib 任何 notify 都进这里（扫描/播放/悬浮提示都 notify）；
+          // 比例与窗口几何没变就原样返回上次那棵包裹，不重建
+          // MediaQuery/Transform——整树包裹反复换新会让命中测试与
+          // 悬浮区域每帧重算，跨屏拖动时与标题栏挪位叠成抖动。
+          final cacheKey = (
+            scale,
+            mq.size,
+            mq.devicePixelRatio,
+            _debugTextScale,
+            mq.padding,
+            mq.viewInsets,
+            identityHashCode(child)
+          );
+          if (_scaleCacheKey == cacheKey && _scaleCacheChild != null) {
+            return _scaleCacheChild!;
+          }
+          _scaleCacheKey = cacheKey;
           var data = mq;
           if (_debugTextScale != null) {
-            data = data.copyWith(
-                textScaler: TextScaler.linear(_debugTextScale!));
+            data =
+                data.copyWith(textScaler: TextScaler.linear(_debugTextScale!));
           }
           if (scale == 1.0) {
-            return MediaQuery(data: data, child: child!);
+            return _scaleCacheChild = MediaQuery(data: data, child: child!);
           }
           data = data.copyWith(
             size: mq.size / scale,
@@ -711,7 +732,7 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
             viewInsets: mq.viewInsets / scale,
             systemGestureInsets: mq.systemGestureInsets / scale,
           );
-          return MediaQuery(
+          return _scaleCacheChild = MediaQuery(
             data: data,
             child: Transform.scale(
               scale: scale,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -104,6 +105,10 @@ class _TitleBarState extends State<TitleBar>
   double _titleLeft = 0;
   bool _refreshing = false;
   bool _refreshQueued = false;
+  bool _refreshScheduled = false;
+  int _displayGen = 0;
+  double? _lastDpr;
+  Size? _lastViewSize;
   List<Display> _displays = const [];
 
   @override
@@ -126,11 +131,30 @@ class _TitleBarState extends State<TitleBar>
   }
 
   Future<void> _loadDisplays() async {
+    // 代次守卫：跨屏拖动时 didChangeMetrics 连发，多次重读并发返回
+    // 顺序不定，旧结果后到会把新清单盖回去，标题挪位来回跳。
+    final gen = ++_displayGen;
     try {
-      _displays = await screenRetriever.getAllDisplays();
+      final displays = await screenRetriever.getAllDisplays();
+      if (gen == _displayGen) _displays = displays;
     } catch (_) {
-      _displays = const [];
+      if (gen == _displayGen) _displays = const [];
     }
+  }
+
+  /// 刷新合并到下一帧：拖窗口时 onWindowMove 连发，每发都打三次
+  /// 平台调用 + setState 重建标题栏，MouseRegion 在光标下反复挪位、
+  /// 悬浮进出连环触发，跨屏时表现为抖动，极端时悬浮回调里再抛
+  /// 异常会把 MouseTracker 毒化（_debugDuringDeviceUpdate 连环断言，
+  /// 热重载清不掉）。合并后一帧至多算一次。
+  void _scheduleRefresh() {
+    if (_refreshScheduled) return;
+    _refreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      if (mounted) _refresh();
+    });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   @override
@@ -144,23 +168,35 @@ class _TitleBarState extends State<TitleBar>
   /// 可能已变）再重算标题位置，比例动态适应。
   @override
   void didChangeMetrics() {
-    _loadDisplays().then((_) => _refresh());
+    // 只在缩放/尺寸真变了才重读显示器：拖动中 metrics 连发但数值
+    // 没变的那些不算，免得平台调用与重算互相追赶。
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      final v = views.first;
+      if (v.devicePixelRatio == _lastDpr && v.physicalSize == _lastViewSize) {
+        _scheduleRefresh();
+        return;
+      }
+      _lastDpr = v.devicePixelRatio;
+      _lastViewSize = v.physicalSize;
+    }
+    _loadDisplays().then((_) => _scheduleRefresh());
   }
 
   @override
-  void onWindowMove() => _refresh();
+  void onWindowMove() => _scheduleRefresh();
 
   @override
-  void onWindowResize() => _refresh();
+  void onWindowResize() => _scheduleRefresh();
 
   @override
-  void onWindowMaximize() => _refresh();
+  void onWindowMaximize() => _scheduleRefresh();
 
   @override
-  void onWindowUnmaximize() => _refresh();
+  void onWindowUnmaximize() => _scheduleRefresh();
 
   @override
-  void onWindowRestore() => _refresh();
+  void onWindowRestore() => _scheduleRefresh();
 
   Future<void> _refresh() async {
     if (_refreshing) {
@@ -192,14 +228,12 @@ class _TitleBarState extends State<TitleBar>
         final topP = vp.dy * sf;
         final rightP = leftP + vs.width * sf;
         final bottomP = topP + vs.height * sf;
-        final overlapW = (winLeftP + winWidthP < rightP
-                ? winLeftP + winWidthP
-                : rightP) -
-            (winLeftP > leftP ? winLeftP : leftP);
-        final overlapH = (winTopP + winHeightP < bottomP
-                ? winTopP + winHeightP
-                : bottomP) -
-            (winTopP > topP ? winTopP : topP);
+        final overlapW =
+            (winLeftP + winWidthP < rightP ? winLeftP + winWidthP : rightP) -
+                (winLeftP > leftP ? winLeftP : leftP);
+        final overlapH =
+            (winTopP + winHeightP < bottomP ? winTopP + winHeightP : bottomP) -
+                (winTopP > topP ? winTopP : topP);
         final area =
             (overlapW > 0 ? overlapW : 0) * (overlapH > 0 ? overlapH : 0);
         if (area > bestArea) {
@@ -219,9 +253,16 @@ class _TitleBarState extends State<TitleBar>
           windowScale: dpr,
         );
       }
-      if (mounted && (x != _titleX || maximized != _maximized)) {
+      // 挪位取整且小于 1px 的变化不重建：亚像素抖动只会让标题在
+      // 光标下反复进出悬浮区，观感就是跨屏不稳定。
+      final rounded = x?.roundToDouble();
+      final moved = (rounded == null) != (_titleX == null) ||
+          (rounded != null &&
+              _titleX != null &&
+              (rounded - _titleX!).abs() >= 1);
+      if (mounted && (moved || maximized != _maximized)) {
         setState(() {
-          _titleX = x;
+          _titleX = rounded;
           _maximized = maximized;
         });
       }
@@ -231,7 +272,7 @@ class _TitleBarState extends State<TitleBar>
       _refreshing = false;
       if (_refreshQueued) {
         _refreshQueued = false;
-        _refresh();
+        _scheduleRefresh();
       }
     }
   }
@@ -241,6 +282,14 @@ class _TitleBarState extends State<TitleBar>
     // 再走托盘的 quit（销毁托盘图标、解除关窗拦截、销毁窗口）。
     await LocalService.shutdown();
     await TrayBridge.quit();
+  }
+
+  Future<void> _startDragging() async {
+    try {
+      await windowManager.startDragging();
+    } catch (_) {
+      // 原生拖动起不来就安静失败，不让未处理异步异常冒泡。
+    }
   }
 
   Future<void> _toggleMaximize() async {
@@ -270,48 +319,63 @@ class _TitleBarState extends State<TitleBar>
             final x = event.localPosition.dx;
             final onTitle =
                 x >= _titleLeft && x <= _titleLeft + TitleBar.titleWidth;
-            if (!onTitle) controller.close();
+            if (!onTitle) {
+              // 延到帧后关：指针按下派发途中同步拆浮层，命中测试/
+              // 悬浮更新正在进行，异常一次就毒化 MouseTracker。
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && controller.isOpen) controller.close();
+              });
+              WidgetsBinding.instance.scheduleFrame();
+            }
           },
           child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanStart: (_) => windowManager.startDragging(),
-          onDoubleTap: _toggleMaximize,
-          // 整个标题栏右键呼出同一菜单，菜单落在右键处。
-          onSecondaryTapDown: (details) =>
-              controller.open(position: details.localPosition),
-          child: Container(
-            height: TitleBar.height,
-            decoration: BoxDecoration(
-              color: Pal.bg1,
-              border: Border(bottom: BorderSide(color: Pal.line)),
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final centered =
-                    (constraints.maxWidth - TitleBar.titleWidth) / 2;
-                // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
-                // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
-                // dpr / View dpr，main builder 统一缩放留下的比值）。
-                final uiScale = MediaQuery.devicePixelRatioOf(context) /
-                    View.of(context).devicePixelRatio;
-                final titleX =
-                    _titleX == null ? centered : _titleX! / uiScale;
-                _titleLeft = titleX;
-                return Stack(
-                  children: [
-                    Positioned(
-                      left: titleX,
-                      top: 0,
-                      bottom: 0,
-                      child: Center(
-                        child: _titleButton(controller, titleX),
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => unawaited(_startDragging()),
+            onDoubleTap: _toggleMaximize,
+            // 整个标题栏右键呼出同一菜单，菜单落在右键处。同样延到
+            // 帧后开，不在指针派发途中建浮层。
+            onSecondaryTapDown: (details) {
+              final pos = details.localPosition;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && !controller.isOpen) {
+                  controller.open(position: pos);
+                }
+              });
+              WidgetsBinding.instance.scheduleFrame();
+            },
+            child: Container(
+              height: TitleBar.height,
+              decoration: BoxDecoration(
+                color: Pal.bg1,
+                border: Border(bottom: BorderSide(color: Pal.line)),
+              ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final centered =
+                      (constraints.maxWidth - TitleBar.titleWidth) / 2;
+                  // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
+                  // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
+                  // dpr / View dpr，main builder 统一缩放留下的比值）。
+                  final uiScale = MediaQuery.devicePixelRatioOf(context) /
+                      View.of(context).devicePixelRatio;
+                  final titleX =
+                      _titleX == null ? centered : _titleX! / uiScale;
+                  _titleLeft = titleX;
+                  return Stack(
+                    children: [
+                      Positioned(
+                        left: titleX,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: _titleButton(controller, titleX),
+                        ),
                       ),
-                    ),
-                  ],
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
           ),
         );
       },
@@ -360,8 +424,12 @@ class _TitleBarState extends State<TitleBar>
     final active = _hover || controller.isOpen;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
+      onEnter: (_) {
+        if (mounted && !_hover) setState(() => _hover = true);
+      },
+      onExit: (_) {
+        if (mounted && _hover) setState(() => _hover = false);
+      },
       child: InkWell(
         borderRadius: BorderRadius.circular(7),
         hoverColor: Colors.transparent,

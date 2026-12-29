@@ -45,8 +45,30 @@ void _append(String file, String line) {
   }
 }
 
+String? _lastCrashKey;
+DateTime? _lastCrashAt;
+int _suppressedCrashes = 0;
+
 /// 记一条异常。[where] 只是给人看的来源标记（frame / async / zone）。
+///
+/// 同一异常 10 秒内只记第一条、其余计数（2026-12-29 教训）：
+/// MouseTracker 毒化后每帧抛同一断言，几分钟就把 512KB 日志刷满
+/// 触发截断，真正首个异常（Null check）反而被冲掉，无从追根源。
 void crashLog(String where, Object error, [StackTrace? stack]) {
+  final key = '$where|$error';
+  final now = DateTime.now();
+  if (key == _lastCrashKey &&
+      _lastCrashAt != null &&
+      now.difference(_lastCrashAt!) < const Duration(seconds: 10)) {
+    _suppressedCrashes++;
+    return;
+  }
+  if (_suppressedCrashes > 0) {
+    _append('_crash.log', '[dedup] 上一条异常重复 $_suppressedCrashes 次已省略');
+    _suppressedCrashes = 0;
+  }
+  _lastCrashKey = key;
+  _lastCrashAt = now;
   final buf = StringBuffer('[$where] $error');
   if (stack != null) {
     final lines = stack.toString().trimRight().split('\n');

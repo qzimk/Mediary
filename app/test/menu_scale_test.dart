@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
@@ -106,6 +107,40 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(find.text('最大化'), findsNothing);
+    });
+
+    testWidgets('右键标题栏开菜单，鼠标扫过标题与菜单不抛异常', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: mediaryTheme(),
+        home: const Scaffold(
+          body: Column(children: [TitleBar(), Expanded(child: SizedBox())]),
+        ),
+      ));
+      await tester.pump();
+      final bar = tester.getRect(find.byType(TitleBar));
+      // 鼠标横扫标题栏（悬浮进出标题按钮）。
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset(bar.left + 10, bar.center.dy));
+      await gesture.moveTo(Offset(bar.center.dx, bar.center.dy));
+      await tester.pump();
+      await gesture.moveTo(Offset(bar.right - 10, bar.center.dy));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      // 右键呼出菜单（延到帧后开），扫过菜单项再左键点别处关。
+      await tester.tapAt(Offset(bar.left + 30, bar.center.dy),
+          buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text('最大化'), findsOneWidget);
+      await gesture.moveTo(tester.getCenter(find.text('最小化')));
+      await tester.pump();
+      await gesture.moveTo(Offset(bar.left + 20, bar.center.dy));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(Offset(bar.left + 20, bar.center.dy));
+      await tester.pumpAndSettle();
+      expect(find.text('最大化'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await gesture.removePointer();
     });
   });
 }
