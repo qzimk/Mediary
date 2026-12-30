@@ -185,6 +185,14 @@ class Library extends ChangeNotifier {
   /// 用户选择的分组方式，见 [kGroupModes]。默认按天，不是按中心。
   String groupId = 'day';
 
+  /// 默认分类页（center:）自己的分组选择。'default' = 分类内部按类型
+  /// 分段（原结构）；选了具体方式就按那个分，不动普通页的 [groupId]。
+  String centerGroupId = 'default';
+
+  /// 当前页实际生效的分组 id（分类页看 [centerGroupId]）。
+  String get effectiveGroupId =>
+      page.startsWith('center:') ? centerGroupId : groupId;
+
   /// 首页的展示档：`modules` 智能模块墙 / `grid` 网格 / `list` 列表。
   ///
   /// 放在 Library 而不是 home.dart 的 State 里，一是切页面回来还停在同一档，
@@ -1307,6 +1315,11 @@ class Library extends ChangeNotifier {
         if (savedGroup != null && kGroupModes.any((g) => g.id == savedGroup)) {
           groupId = savedGroup;
         }
+        final savedCenterGroup = map['centerGroupMode'] as String?;
+        if (savedCenterGroup == 'default' ||
+            kGroupModes.any((g) => g.id == savedCenterGroup)) {
+          centerGroupId = savedCenterGroup!;
+        }
         cropMode = CropMode.values.firstWhere(
           (m) => m.name == map['crop'],
           orElse: () => CropMode.original,
@@ -1505,6 +1518,7 @@ class Library extends ChangeNotifier {
         'sort': sortId,
         'group': groupByDay,
         'groupMode': groupId,
+        'centerGroupMode': centerGroupId,
         'crop': cropMode.name,
         'autoClassify': autoClassify,
         'autoCollections': autoCollections,
@@ -3184,7 +3198,7 @@ class Library extends ChangeNotifier {
     // VirtualGrid 以 sections 的 identity 判断是否重建行计划，sections
     // 稳定，网格布局就稳定——缩略图陆续到达不再引发整面重排（相册主流做法）。
     final key =
-        '$_version|$page|$groupId|${filterGroup?.id}|${list.length}|${identityHashCode(list)}';
+        '$_version|$page|$effectiveGroupId|${filterGroup?.id}|${list.length}|${identityHashCode(list)}';
     if (_sectionsCache != null && _sectionsKey == key) return _sectionsCache!;
     final out = _computeSections(list);
     _sectionsCache = out;
@@ -3193,14 +3207,15 @@ class Library extends ChangeNotifier {
   }
 
   List<GallerySection> _computeSections(List<MediaItem> list) {
-    // 中心页：中心内部仍按类型分组。图片、视频、展示文档、可展示网页、
-    // 三维模型各自成段，绝不糊成一面墙。
-    if (page.startsWith('center:')) {
+    // 默认分类页：没选分组时内部按类型分段（图片/视频/文档各自成段）；
+    // 用户在顶部选了具体方式就按那个分（2026-12-30 业主定：分类板块
+    // 也要有分组按钮，不能只有写死结构）。
+    if (page.startsWith('center:') && centerGroupId == 'default') {
       final center = _centerOfPage(page);
       if (center != null) return _groupSections(list, groupsOfCenter(center));
     }
     // 其余页面（全部文件、搜索、集合…）：分组方式完全由用户决定。
-    switch (groupId) {
+    switch (effectiveGroupId) {
       case 'none':
         return [GallerySection('none', '', list)];
       case 'type':
@@ -4035,10 +4050,16 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 用户选择分组方式。中心页有自己的类型结构，不受这里影响。
+  /// 用户选择分组方式。默认分类页写 [centerGroupId]（可回 'default'），
+  /// 不污染普通页的 [groupId]，反之亦然。
   void setGroupMode(String id) {
-    if (!kGroupModes.any((g) => g.id == id)) return;
-    groupId = id;
+    if (page.startsWith('center:')) {
+      if (id != 'default' && !kGroupModes.any((g) => g.id == id)) return;
+      centerGroupId = id;
+    } else {
+      if (!kGroupModes.any((g) => g.id == id)) return;
+      groupId = id;
+    }
     _persistPrefs();
     notifyListeners();
   }

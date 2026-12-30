@@ -6035,7 +6035,7 @@ class _DeckStageState extends State<_DeckStage> {
               }
             },
             child: ViewerSurface(
-              key: ValueKey('deck-${widget.item.id}-$_page'),
+              key: ValueKey('deck-${widget.item.id}'),
               contentSize: Size(slideW, slideH),
               content: _slideCanvas(slide, slideW, slideH, emuPx),
             ),
@@ -6296,6 +6296,8 @@ class _ConvertedDeckStage extends StatefulWidget {
 class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
   String? _pdfPath;
   String? _error;
+  String _phase = '借 LibreOffice 转换演示稿';
+  OfficeConvertCancel? _cancel;
 
   @override
   void initState() {
@@ -6307,10 +6309,18 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
   void didUpdateWidget(covariant _ConvertedDeckStage old) {
     super.didUpdateWidget(old);
     if (old.item.id != widget.item.id) {
+      _cancel?.cancel();
       _pdfPath = null;
       _error = null;
       _load();
     }
+  }
+
+  @override
+  void dispose() {
+    // 离开影幕就别让转换占着串行队列堵后面的文件。
+    _cancel?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -6320,14 +6330,31 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
       setState(() => _error = '没有本地路径，无法转换');
       return;
     }
+    final cancel = OfficeConvertCancel();
+    _cancel = cancel;
     final r = await convertOfficeToPdf(path,
         size: item.size,
-        mtimeMs: item.modified.millisecondsSinceEpoch);
+        mtimeMs: item.modified.millisecondsSinceEpoch,
+        cancel: cancel,
+        onPhase: (phase) {
+          if (mounted && item.id == widget.item.id && phase != _phase) {
+            setState(() => _phase = phase);
+          }
+        });
     if (!mounted || item.id != widget.item.id) return;
     setState(() {
       _pdfPath = r.pdfPath;
-      _error = r.error;
+      _error = r.cancelled ? '转换已取消' : r.error;
     });
+  }
+
+  void _retry() {
+    setState(() {
+      _error = null;
+      _pdfPath = null;
+      _phase = '借 LibreOffice 转换演示稿';
+    });
+    _load();
   }
 
   @override
@@ -6342,13 +6369,25 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
         onAction: widget.item.absPath != null
             ? () => openItemExternally(widget.item.absPath)
             : null,
+        secondaryLabel: '重试转换',
+        onSecondary: _retry,
       );
     }
     final pdf = _pdfPath;
     if (pdf == null) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: _LoadStage(item: widget.item, phase: '借 LibreOffice 转换演示稿'),
+      return Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: _LoadStage(item: widget.item, phase: _phase),
+          ),
+          const SizedBox(height: 14),
+          TextButton(
+            onPressed: () => _cancel?.cancel(),
+            child: const Text('取消转换', style: TextStyle(fontSize: 12)),
+          ),
+        ],
       );
     }
     // 合成 PDF 条目复用 PDF 影幕（滚动/缩放/页码全套现成）。

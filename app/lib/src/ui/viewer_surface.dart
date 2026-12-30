@@ -60,7 +60,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
   /// 内容左上角在视口坐标系里的位置。
   Offset _o = Offset.zero;
 
-  ViewFit _fit = ViewFit.fit;
+  /// 当前档位；null = 用户手动缩放过，不再冒充某个档位。
+  ViewFit? _fit = ViewFit.fit;
 
   Size _viewport = Size.zero;
   Size _content = Size.zero;
@@ -83,7 +84,7 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
       _fit = widget.initial;
       _placed = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _apply(_fit);
+        if (mounted) _apply(widget.initial);
       });
     }
   }
@@ -148,6 +149,7 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
       anchor.dy - (anchor.dy - _o.dy) * k,
     );
     _s = s2;
+    _fit = null;
     _clampOffset();
     setState(() {});
   }
@@ -162,6 +164,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
   void _onDoubleTap() {
     _apply(_fit == ViewFit.actual ? ViewFit.fit : ViewFit.actual);
   }
+
+  /// 手动缩放后档位芯片必须熄灭，否则「适应」亮着、画面却不是适应。
 
   void _onScaleStart(ScaleStartDetails d) {
     _dragScaleStart = _s;
@@ -186,15 +190,33 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     return LayoutBuilder(
       builder: (context, box) {
         final v = Size(box.maxWidth, box.maxHeight);
-        final sizeChanged = v != _viewport;
+        final sizeChanged = v != _viewport && _viewport != Size.zero;
         _viewport = v;
         if (widget.contentSize != _content) _content = widget.contentSize;
-        if (!_placed || sizeChanged) {
+        if (!_placed) {
+          // 首帧同步落位：旧版 postFrame 才 apply，第一帧以 scale=1
+          // 左上角闪一下再跳到适应，pptx 这种 1280 宽内容最明显。
           _placed = true;
-          // 布局完成后才能算位置：首帧时 viewport 还是 0。
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _apply(_fit);
-          });
+          _fit = widget.initial;
+          _s = _scaleFor(_fit!).clamp(widget.minScale, widget.maxScale);
+          final sc0 = _scaled;
+          _o = Offset(
+            sc0.width <= v.width ? (v.width - sc0.width) / 2 : 0,
+            sc0.height <= v.height ? (v.height - sc0.height) / 2 : 0,
+          );
+          _clampOffset();
+        } else if (sizeChanged && _fit != null) {
+          // 窗口变尺寸：还停在某个档位就按新视口重算该档；手动缩放过
+          // （_fit==null）只夹位置，不把用户缩放打回适应。
+          _s = _scaleFor(_fit!).clamp(widget.minScale, widget.maxScale);
+          final sc0 = _scaled;
+          _o = Offset(
+            sc0.width <= v.width ? (v.width - sc0.width) / 2 : _o.dx,
+            sc0.height <= v.height ? (v.height - sc0.height) / 2 : _o.dy,
+          );
+          _clampOffset();
+        } else if (sizeChanged) {
+          _clampOffset();
         }
         final sc = _scaled;
         return Stack(
@@ -213,12 +235,26 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
                       onScaleEnd: (_) => setState(() => _dragging = false),
                       child: Stack(
                         children: [
+                          // 内容按原始尺寸排版再整体 Transform 缩放。
+                          // 旧版只把 Positioned 框放大：位图会填满框所以
+                          // 看不出来，pptx 矢量形状坐标不跟缩放，放大时
+                          // 白纸变大、形状原地不动——就是「缩放混乱」。
                           Positioned(
                             left: _o.dx,
                             top: _o.dy,
                             width: sc.width,
                             height: sc.height,
-                            child: RepaintBoundary(child: widget.content),
+                            child: RepaintBoundary(
+                              child: Transform.scale(
+                                scale: _s,
+                                alignment: Alignment.topLeft,
+                                child: SizedBox(
+                                  width: _content.width,
+                                  height: _content.height,
+                                  child: widget.content,
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                       ),

@@ -245,12 +245,21 @@ class Toolbar extends StatelessWidget {
               );
             },
           ),
-          // 中心页的结构由中心自己决定（按类型），不给一个用不上的分组开关。
-          if (!lib.page.startsWith('center:'))
+          // 默认分类页同样给分组按钮（2026-12-30 业主定）：默认是分类
+          // 内部按类型分段，用户可选具体方式、也可切回默认。
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
               appMenuHeader('分组方式'),
+              if (lib.page.startsWith('center:'))
+                appMenuItem(
+                  icon: Icons.dashboard_outlined,
+                  label: '按类型（默认）',
+                  subtitle: '分类内部按类型分段',
+                  checked: lib.centerGroupId == 'default',
+                  width: 272,
+                  onPressed: () => lib.setGroupMode('default'),
+                ),
               for (final g in kGroupModes)
                 appMenuItem(
                   icon: switch (g.id) {
@@ -263,18 +272,19 @@ class Toolbar extends StatelessWidget {
                   },
                   label: g.label,
                   subtitle: g.hint,
-                  checked: lib.groupId == g.id,
+                  checked: lib.effectiveGroupId == g.id,
                   width: 272,
                   onPressed: () => lib.setGroupMode(g.id),
                 ),
             ],
             builder: (context, controller, child) {
-              final current = kGroupModes.firstWhere((g) => g.id == lib.groupId, orElse: () => kGroupModes.first);
+              final current = kGroupModes.firstWhere((g) => g.id == lib.effectiveGroupId, orElse: () => kGroupModes.first);
+              final isDefault = lib.page.startsWith('center:') && lib.centerGroupId == 'default';
               return ToolButton(
                 icon: Icons.segment,
-                label: current.label,
-                tooltip: '分组 · ${current.label}',
-                active: lib.groupId != 'none',
+                label: isDefault ? '按类型' : current.label,
+                tooltip: '分组 · ${isDefault ? '按类型（默认）' : current.label}',
+                active: lib.effectiveGroupId != 'none',
                 onTap: () => controller.isOpen ? controller.close() : controller.open(),
               );
             },

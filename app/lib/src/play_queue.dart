@@ -153,6 +153,9 @@ class PlayQueue extends ChangeNotifier with SafeNotify {
     _items.removeAt(i);
     if (_items.isEmpty) {
       _index = -1;
+    } else if (i < _index) {
+      // 删的是当前项之前的：当前位左移一格，否则「当前」悄悄换了首。
+      _index--;
     } else if (_index >= _items.length) {
       _index = _items.length - 1;
     }

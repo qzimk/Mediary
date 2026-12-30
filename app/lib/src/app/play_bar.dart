@@ -203,6 +203,76 @@ class _PlayBarState extends State<PlayBar> {
     );
   }
 
+  /// 清空当前播放队列并停播。旧语义只清清单、引擎继续播当前曲，
+  /// 播放条还挂着「队列已空但在播」的怪状态；清空就是全停。
+  /// 不弹确认：与原底部「清空队列」同口径，队列可从命名队列/重新点选恢复。
+  void _clearQueue(PlayQueue q) {
+    if (q.length == 0 && PlaybackEngine.i.current == null) return;
+    PlaybackEngine.i.stop();
+    q.clear();
+    lib.toast('播放队列已清空');
+  }
+
+  /// 移除单个条目。移除的正是正在播放项：队列还有就接播同位置的
+  /// 下一项（没有下一项接最后一项），队列空了就停播——不留
+  /// 「队列里没它、声音还在」的怪状态。移除其它项不打断播放。
+  void _removeQueueItem(PlayQueue q, int i) {
+    if (i < 0 || i >= q.length) return;
+    final item = q.items[i];
+    final wasCurrent = PlaybackEngine.i.current?.id == item.id;
+    q.removeAt(i);
+    if (!wasCurrent) return;
+    if (q.length == 0) {
+      PlaybackEngine.i.stop();
+    } else {
+      final next = q.items[i.clamp(0, q.length - 1)];
+      q.jumpTo(i.clamp(0, q.length - 1));
+      PlaybackEngine.i.playItem(next);
+    }
+  }
+
+  /// 队列菜单头：标题 + 项数 + 快捷清除。清除原来埋在菜单底部
+  /// （曲目菜单要滚过 30 行才够得着），快捷按钮必须在打开即见处。
+  Widget _queueHeader(PlayQueue q, String title, double width) {
+    final empty = q.length == 0;
+    return SizedBox(
+      width: width,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        child: Row(children: [
+          Expanded(
+            child: Text('$title · ${q.length} 项',
+                style: Tx.faint.copyWith(letterSpacing: 1.2)),
+          ),
+          Tooltip(
+            message: empty ? '队列已空' : '清空队列并停播',
+            child: InkWell(
+              onTap: empty ? null : () => _clearQueue(q),
+              borderRadius: BorderRadius.circular(Radii.control),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: empty ? Pal.veil : Pal.dangerSurface,
+                  borderRadius: BorderRadius.circular(Radii.control),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.delete_outline,
+                      size: 13, color: empty ? Pal.text4 : Pal.danger),
+                  const SizedBox(width: 4),
+                  Text('清空',
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: empty ? Pal.text4 : Pal.danger)),
+                ]),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
   Widget _queueMenu(BuildContext context, PlayQueue q) {
     PlayQueueStore.i.load();
     final queues = PlayQueueStore.i.queues;
@@ -215,6 +285,8 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
+        _queueHeader(q, '播放队列', 216),
+        appMenuDivider(),
         if (queues.isEmpty)
           Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
@@ -239,12 +311,6 @@ class _PlayBarState extends State<PlayBar> {
             label: '管理队列',
             width: 216,
             onPressed: () => _manageQueuesDialog(context)),
-        appMenuItem(
-            icon: Icons.delete_outline,
-            label: '清空队列',
-            danger: true,
-            width: 216,
-            onPressed: q.clear),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
@@ -280,6 +346,9 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
+        _queueHeader(q, '播放队列',
+            (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0)),
+        appMenuDivider(),
         for (var i = 0; i < shown; i++)
           MenuItemButton(
             style: menuItemStyle().copyWith(
@@ -341,6 +410,24 @@ class _PlayBarState extends State<PlayBar> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 2),
+                  // 单项移除：24px 热区与打开影幕钮同规格。点它只移除
+                  // 这一项（正在播放则接播下一项），不触发整行播放。
+                  Tooltip(
+                    message: '移除此项',
+                    child: GestureDetector(
+                      onTap: () => _removeQueueItem(q, i),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Icon(Icons.close_rounded,
+                              size: 14, color: Pal.text3),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -350,13 +437,6 @@ class _PlayBarState extends State<PlayBar> {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Text('还有 ${q.length - shown} 项', style: Tx.faint),
           ),
-        appMenuDivider(),
-        appMenuItem(
-          icon: Icons.delete_outline,
-          label: '清空队列',
-          danger: true,
-          onPressed: q.clear,
-        ),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
