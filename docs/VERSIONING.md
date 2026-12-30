@@ -74,3 +74,11 @@ Flutter 的 `pubspec.yaml` 只接受三段加 build：`version: 0.1.0+1`。
 由 `test/runlock.ps1` 的 `Get-RunVersionLine()` 统一生成（版本读 `app/pubspec.yaml`，
 哈希读 `git rev-parse --short HEAD`，读不到写 `unknown`）。**报告缺这一行视为规则未执行**，
 那份读数不能当作证据引用。
+
+## 发版渠道（2026-12-29 用户定）
+
+不用 GitHub Actions 跑门禁或打包（账号 billing 锁定、用户用不了
+PayPal）。安装包本地编好再推上 Release：Windows 用
+`packaging/windows/build_installer.ps1` 出 NSIS 安装包，Linux 云端编。
+`.github/workflows/release.yml` 只保留手动触发备用，推 tag 不自动
+启动 Actions。

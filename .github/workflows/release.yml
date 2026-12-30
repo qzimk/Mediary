@@ -26,8 +26,8 @@
 name: release
 
 on:
-  push:
-    tags: ["v*"]
+  # 2026-12-29 用户定：不用 Actions 跑门禁/打包，本地编好再推 Release。
+  # 自动触发已摘除，推 tag 不再启动 Actions；仅保留手动触发备用。
   workflow_dispatch:
     inputs:
       tag:
