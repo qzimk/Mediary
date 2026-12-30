@@ -8,7 +8,11 @@ import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart'
-    show FilteringTextInputFormatter, HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
+    show
+        FilteringTextInputFormatter,
+        HardwareKeyboard,
+        KeyDownEvent,
+        LogicalKeyboardKey;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:media_kit/media_kit.dart';
@@ -1108,6 +1112,22 @@ class PreviewStage extends StatelessWidget {
     return buildSpan('stage', () => _stage(context));
   }
 
+  /// 列表里当前演示稿之后的下一份演示稿：打开当前这份后后台预转，
+  /// 翻过去缓存命中秒开。没有就 null。
+  MediaItem? _nextDeckAfter(MediaItem cur) {
+    final i = list.indexWhere((e) => e.id == cur.id);
+    if (i < 0) return null;
+    for (var j = i + 1; j < list.length; j++) {
+      final e = list[j];
+      if (const {'pptx', 'ppsx', 'ppt', 'pps', 'odp', 'key'}.contains(e.ext) &&
+          e.absPath != null &&
+          !e.missing) {
+        return e;
+      }
+    }
+    return null;
+  }
+
   Widget _stage(BuildContext context) {
     if (item.missing) return _MissingStage(item: item);
     switch (item.kind) {
@@ -1153,13 +1173,18 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.csv:
         return _DocStage(item: item, source: docSource);
       case MediaKind.office:
-        // pptx/ppsx 内置放映；ppt/pps/odp/key 借 LibreOffice 转 PDF
-        // 复用 PDF 影幕（没装给明确降级卡）。其余 Office 仍降级卡。
-        if (const {'pptx', 'ppsx'}.contains(item.ext)) {
-          return _DeckStage(item: item);
-        }
-        if (const {'ppt', 'pps', 'odp', 'key'}.contains(item.ext)) {
-          return _ConvertedDeckStage(item: item);
+        // 演示稿统一借 LibreOffice 转 PDF 复用 PDF 影幕（2026-12-31
+        // 业主定）：完整呈现器只在影幕窗口里运作，翻页/缩放走影幕
+        // 统一控件，不把 pptx 内部 UI 嵌进来；自研 OOXML 渲染版式
+        // 还原有天花板，只作没装 LibreOffice 时的兜底。等待靠转换
+        // 缓存 + 预转下一份 + 真实阶段文案缓解。
+        if (const {'pptx', 'ppsx', 'ppt', 'pps', 'odp', 'key'}
+            .contains(item.ext)) {
+          return _ConvertedDeckStage(
+            item: item,
+            selfRenderFallback: const {'pptx', 'ppsx'}.contains(item.ext),
+            prewarmNext: _nextDeckAfter(item),
+          );
         }
         return _MessageStage(item: item);
       default:
@@ -6022,52 +6047,57 @@ class _DeckStageState extends State<_DeckStage> {
         return KeyEventResult.ignored;
       },
       child: Column(
-      children: [
-        Expanded(
-          child: Listener(
-            // 单击（按下抬起几乎同位）下一页；拖动是平移，不翻页。
-            onPointerDown: (e) => _downAt = e.position,
-            onPointerUp: (e) {
-              final down = _downAt;
-              _downAt = null;
-              if (down != null && (e.position - down).distance < 5) {
-                _go(_page + 1);
-              }
-            },
-            child: ViewerSurface(
-              key: ValueKey('deck-${widget.item.id}'),
-              contentSize: Size(slideW, slideH),
-              content: _slideCanvas(slide, slideW, slideH, emuPx),
+        children: [
+          Expanded(
+            child: Listener(
+              // 单击（按下抬起几乎同位）下一页；拖动是平移，不翻页。
+              onPointerDown: (e) => _downAt = e.position,
+              onPointerUp: (e) {
+                final down = _downAt;
+                _downAt = null;
+                if (down != null && (e.position - down).distance < 5) {
+                  _go(_page + 1);
+                }
+              },
+              child: ViewerSurface(
+                key: ValueKey('deck-${widget.item.id}'),
+                contentSize: Size(slideW, slideH),
+                content: _slideCanvas(slide, slideW, slideH, emuPx),
+              ),
             ),
           ),
-        ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(32, 6, 26, 10),
-          child: Row(
-            children: [
-              Text('${_page + 1} / ${deck.slides.length}',
-                  style: TextStyle(
-                      fontSize: 11, color: Pal.text2, letterSpacing: 0.4)),
-              const SizedBox(width: 10),
-              Text('单击/方向键下一页 · 拖动平移 · 滚轮缩放',
-                  style: TextStyle(fontSize: 10, color: Pal.text4)),
-              const Spacer(),
-              _deckBtn(Icons.chevron_left, '上一页',
-                  _page > 0 ? () => _go(_page - 1) : null),
-              const SizedBox(width: 2),
-              _deckBtn(Icons.chevron_right, '下一页',
-                  _page < deck.slides.length - 1 ? () => _go(_page + 1) : null),
-              if (widget.item.absPath != null) ...[
+          Container(
+            padding: const EdgeInsets.fromLTRB(32, 6, 26, 10),
+            child: Row(
+              children: [
+                Text('${_page + 1} / ${deck.slides.length}',
+                    style: TextStyle(
+                        fontSize: 11, color: Pal.text2, letterSpacing: 0.4)),
                 const SizedBox(width: 10),
-                TextButton(
-                  onPressed: () => openItemExternally(widget.item.absPath!),
-                  child: const Text('用系统程序打开', style: TextStyle(fontSize: 11)),
-                ),
+                Text('单击/方向键下一页 · 拖动平移 · 滚轮缩放',
+                    style: TextStyle(fontSize: 10, color: Pal.text4)),
+                const Spacer(),
+                _deckBtn(Icons.chevron_left, '上一页',
+                    _page > 0 ? () => _go(_page - 1) : null),
+                const SizedBox(width: 2),
+                _deckBtn(
+                    Icons.chevron_right,
+                    '下一页',
+                    _page < deck.slides.length - 1
+                        ? () => _go(_page + 1)
+                        : null),
+                if (widget.item.absPath != null) ...[
+                  const SizedBox(width: 10),
+                  TextButton(
+                    onPressed: () => openItemExternally(widget.item.absPath!),
+                    child:
+                        const Text('用系统程序打开', style: TextStyle(fontSize: 11)),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-      ],
+        ],
       ),
     );
   }
@@ -6125,11 +6155,13 @@ class _DeckStageState extends State<_DeckStage> {
     Widget child;
     if (s.isImage) {
       // srcRect 裁切：把整图放大到裁切窗的倒数再偏移，ClipRect 收口。
-      final img = Image.memory(s.imageBytes!,
-          fit: BoxFit.fill, gaplessPlayback: true);
+      final img =
+          Image.memory(s.imageBytes!, fit: BoxFit.fill, gaplessPlayback: true);
       final visW = 1 - s.cropL - s.cropR;
       final visH = 1 - s.cropT - s.cropB;
-      child = (visW <= 0.01 || visH <= 0.01 || (s.cropL == 0 && s.cropT == 0 && s.cropR == 0 && s.cropB == 0))
+      child = (visW <= 0.01 ||
+              visH <= 0.01 ||
+              (s.cropL == 0 && s.cropT == 0 && s.cropR == 0 && s.cropB == 0))
           ? img
           : ClipRect(
               child: OverflowBox(
@@ -6137,8 +6169,7 @@ class _DeckStageState extends State<_DeckStage> {
                 maxWidth: double.infinity,
                 maxHeight: double.infinity,
                 child: Transform.translate(
-                  offset: Offset(
-                      -s.cropL / visW * (s.cx / emuPx),
+                  offset: Offset(-s.cropL / visW * (s.cx / emuPx),
                       -s.cropT / visH * (s.cy / emuPx)),
                   child: SizedBox(
                     width: s.cx / emuPx / visW,
@@ -6158,9 +6189,7 @@ class _DeckStageState extends State<_DeckStage> {
       };
       child = DecoratedBox(
         decoration: BoxDecoration(
-          color: s.fillArgb == null
-              ? Colors.transparent
-              : Color(s.fillArgb!),
+          color: s.fillArgb == null ? Colors.transparent : Color(s.fillArgb!),
         ),
         child: Padding(
           padding: EdgeInsets.fromLTRB(s.insetL / emuPx, s.insetT / emuPx,
@@ -6184,8 +6213,8 @@ class _DeckStageState extends State<_DeckStage> {
       );
     }
     if (s.rotationDeg != 0) {
-      child = Transform.rotate(
-          angle: s.rotationDeg * math.pi / 180, child: child);
+      child =
+          Transform.rotate(angle: s.rotationDeg * math.pi / 180, child: child);
     }
     return child;
   }
@@ -6250,7 +6279,9 @@ class _DeckStageState extends State<_DeckStage> {
                 for (var i = 0; i < row.length; i++)
                   Expanded(
                     flex: totalCol > 0 && i < s.colWidthsEmu.length
-                        ? (s.colWidthsEmu[i] / totalCol * 1000).round().clamp(1, 1000) *
+                        ? (s.colWidthsEmu[i] / totalCol * 1000)
+                                .round()
+                                .clamp(1, 1000) *
                             row[i].span
                         : row[i].span,
                     child: DecoratedBox(
@@ -6281,14 +6312,18 @@ class _DeckStageState extends State<_DeckStage> {
       ],
     );
   }
-
 }
 
-/// ppt/pps/odp/key 查看：借 LibreOffice 转 PDF 后复用 PDF 影幕。
-/// 没装/转换失败给明确降级卡（说明+系统程序打开），不转圈。
+/// 演示稿查看：借 LibreOffice 转 PDF 后复用 PDF 影幕，页面本身
+/// 就是完整呈现，翻页/缩放/页码全走 PDF 影幕统一控件。
+/// pptx/ppsx 没装 LibreOffice 或转换失败时回自研渲染兜底
+/// （[_DeckStage]）；旧格式没得兜底，给明确降级卡不转圈。
 class _ConvertedDeckStage extends StatefulWidget {
-  const _ConvertedDeckStage({required this.item});
+  const _ConvertedDeckStage(
+      {required this.item, this.selfRenderFallback = false, this.prewarmNext});
   final MediaItem item;
+  final bool selfRenderFallback;
+  final MediaItem? prewarmNext;
   @override
   State<_ConvertedDeckStage> createState() => _ConvertedDeckStageState();
 }
@@ -6296,6 +6331,7 @@ class _ConvertedDeckStage extends StatefulWidget {
 class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
   String? _pdfPath;
   String? _error;
+  bool _useSelfRender = false;
   String _phase = '借 LibreOffice 转换演示稿';
   OfficeConvertCancel? _cancel;
 
@@ -6312,6 +6348,7 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
       _cancel?.cancel();
       _pdfPath = null;
       _error = null;
+      _useSelfRender = false;
       _load();
     }
   }
@@ -6335,15 +6372,27 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
     final r = await convertOfficeToPdf(path,
         size: item.size,
         mtimeMs: item.modified.millisecondsSinceEpoch,
-        cancel: cancel,
-        onPhase: (phase) {
-          if (mounted && item.id == widget.item.id && phase != _phase) {
-            setState(() => _phase = phase);
-          }
-        });
+        cancel: cancel, onPhase: (phase) {
+      if (mounted && item.id == widget.item.id && phase != _phase) {
+        setState(() => _phase = phase);
+      }
+    });
     if (!mounted || item.id != widget.item.id) return;
+    if (r.pdfPath != null) {
+      // 当前这份好了，趁用户看的时候预转下一份（串行队列里排它后面，
+      // 不抢当前；翻过去时缓存命中秒开）。
+      final next = widget.prewarmNext;
+      if (next?.absPath != null) {
+        prewarmOfficeConvert(next!.absPath!,
+            size: next.size, mtimeMs: next.modified.millisecondsSinceEpoch);
+      }
+    }
     setState(() {
       _pdfPath = r.pdfPath;
+      // 没装/转换失败且有自研兜底：直接自研呈现，不给降级卡；
+      // 用户主动取消不兜底（取消就是不想等，降级卡给重试入口）。
+      _useSelfRender =
+          r.pdfPath == null && !r.cancelled && widget.selfRenderFallback;
       _error = r.cancelled ? '转换已取消' : r.error;
     });
   }
@@ -6352,6 +6401,7 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
     setState(() {
       _error = null;
       _pdfPath = null;
+      _useSelfRender = false;
       _phase = '借 LibreOffice 转换演示稿';
     });
     _load();
@@ -6359,6 +6409,7 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_useSelfRender) return _DeckStage(item: widget.item);
     final error = _error;
     if (error != null) {
       return _DegradeStage(

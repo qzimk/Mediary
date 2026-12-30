@@ -6,7 +6,7 @@ import 'plat/net.dart';
 import 'plat/update.dart';
 
 /// 当前版本，与 pubspec.yaml version 同步（改版本时两处一起改）。
-const kAppVersion = '0.3.0';
+const kAppVersion = '0.3.4+11';
 
 /// 发布源：GitHub Releases。仓库私有/未发 Release 时接口 404，
 /// 状态落 noSource（链路完整、诚实标注未接发布），不假装已是最新。
@@ -18,36 +18,72 @@ enum UpdatePhase {
   checking,
   upToDate,
   available,
+
+  /// 有新版本但 Release 里没有本平台可静默安装的资产：
+  /// 只告知，不提示下载（点了也下不到能装的包）。
+  availableNoDownload,
   downloading,
   readyToRestart,
   noSource,
   error,
 }
 
-/// 比较语义版本：a>b 返回正，相等 0，a<b 返回负。容忍 v 前缀与 +build。
+/// 比较版本：a>b 返回正，相等 0，a<b 返回负。容忍 v 前缀。
+/// 三段相同再比 +构建号：P0 覆盖同一 Release 只加构建号，
+/// 不比构建号就永远检不出那次修复（2026-12-31 业主定核对准确）。
+/// 缺构建号按 0：远程只有 tag 三段时，同三段本地带构建号即本地不旧。
 int compareVersions(String a, String b) {
-  List<int> parse(String v) => v
-      .trim()
-      .replaceFirst(RegExp(r'^[vV]'), '')
-      .split('+')
-      .first
-      .split('-')
-      .first
-      .split('.')
-      .map((s) => int.tryParse(s) ?? 0)
-      .toList();
-  final pa = parse(a), pb = parse(b);
+  (List<int>, int) parse(String v) {
+    final t = v.trim().replaceFirst(RegExp(r'^[vV]'), '');
+    final plus = t.split('+');
+    final core = plus.first
+        .split('-')
+        .first
+        .split('.')
+        .map((e) => int.tryParse(e) ?? 0)
+        .toList();
+    final build = plus.length > 1 ? (int.tryParse(plus[1]) ?? 0) : 0;
+    return (core, build);
+  }
+
+  final (pa, ba) = parse(a);
+  final (pb, bb) = parse(b);
   for (var i = 0; i < 3; i++) {
     final x = i < pa.length ? pa[i] : 0;
     final y = i < pb.length ? pb[i] : 0;
     if (x != y) return x.compareTo(y);
   }
-  return 0;
+  return ba.compareTo(bb);
 }
 
-/// 软件更新状态机：检查 → 后台静默下载 → 点击重启更新。
-/// 下载在后台自动进行不打扰用户；重启更新后软件关闭、静默安装、
-/// 自动重启，中间无安装器窗口无杂项弹窗。单例，左栏左上呈现。
+/// 远程版本号：Release 名带构建号（如「Mediary 0.3.4+11」）优先，
+/// tag 只有三段。两者都解析不出返回 null（不误报有更新）。
+String? remoteVersionOf({String? tag, String? name}) {
+  final m = RegExp(r'(\d+\.\d+\.\d+\+\d+)').firstMatch(name ?? '');
+  if (m != null) return m.group(1);
+  final t = (tag ?? '').trim().replaceFirst(RegExp(r'^[vV]'), '');
+  return RegExp(r'^\d+\.\d+\.\d+(\+\d+)?$').hasMatch(t) ? t : null;
+}
+
+enum UpdateDecision { upToDate, available, availableNoDownload }
+
+/// 是否提示更新的纯判定：本地相等/更新不提示；远程更新但无
+/// 本平台资产只告知不提示下载。
+UpdateDecision decideUpdate(
+    {required String current,
+    required String? remote,
+    required bool hasAsset}) {
+  if (remote == null || compareVersions(remote, current) <= 0) {
+    return UpdateDecision.upToDate;
+  }
+  return hasAsset
+      ? UpdateDecision.available
+      : UpdateDecision.availableNoDownload;
+}
+
+/// 软件更新状态机：只检测+提示，用户点击确认才下载
+/// （2026-12-31 业主定：新版本不要自动下载）。下载后点击重启：
+/// 软件关闭、静默安装、自动重启，中间无杂项弹窗。单例，左栏呈现。
 class AppUpdate extends ChangeNotifier {
   AppUpdate._();
   static final AppUpdate i = AppUpdate._();
@@ -62,6 +98,7 @@ class AppUpdate extends ChangeNotifier {
 
   bool get hasUpdate =>
       phase == UpdatePhase.available ||
+      phase == UpdatePhase.availableNoDownload ||
       phase == UpdatePhase.downloading ||
       phase == UpdatePhase.readyToRestart;
 
@@ -69,9 +106,10 @@ class AppUpdate extends ChangeNotifier {
         UpdatePhase.idle => '检查更新',
         UpdatePhase.checking => '正在检查更新…',
         UpdatePhase.upToDate => '已是最新 · v$kAppVersion',
-        UpdatePhase.available => '发现新版本 v$latestVersion · 后台下载中',
+        UpdatePhase.available => '发现新版本 v$latestVersion · 点击下载',
+        UpdatePhase.availableNoDownload => '发现新版本 v$latestVersion · 暂无本平台安装包',
         UpdatePhase.downloading =>
-          '新版本后台下载中 ${(progress * 100).clamp(0, 100).toStringAsFixed(0)}%',
+          '正在下载新版本 ${(progress * 100).clamp(0, 100).toStringAsFixed(0)}%',
         UpdatePhase.readyToRestart => '点击重启更新到 v$latestVersion',
         UpdatePhase.noSource => 'v$kAppVersion · 未接发布源',
         UpdatePhase.error => '更新失败 · 点击重试',
@@ -85,8 +123,7 @@ class AppUpdate extends ChangeNotifier {
   }
 
   Future<void> check() async {
-    if (phase == UpdatePhase.checking ||
-        phase == UpdatePhase.downloading) {
+    if (phase == UpdatePhase.checking || phase == UpdatePhase.downloading) {
       return;
     }
     phase = UpdatePhase.checking;
@@ -111,28 +148,26 @@ class AppUpdate extends ChangeNotifier {
     }
     try {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
-      final tag = (json['tag_name'] as String? ?? '').trim();
-      latestVersion = tag.replaceFirst(RegExp(r'^[vV]'), '');
-      if (tag.isEmpty || compareVersions(tag, kAppVersion) <= 0) {
-        phase = UpdatePhase.upToDate;
-        notifyListeners();
-        return;
-      }
-      // 按平台挑安装包资产；挑不到仍报有新版本，下载时再诚实失败。
+      final remote = remoteVersionOf(
+          tag: json['tag_name'] as String?, name: json['name'] as String?);
+      latestVersion = remote;
       final assets = (json['assets'] as List? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
       final picked = _pickAsset(assets);
       _assetUrl = picked?['browser_download_url'] as String?;
       _assetName = picked?['name'] as String?;
-      phase = UpdatePhase.available;
+      phase = switch (decideUpdate(
+          current: kAppVersion, remote: remote, hasAsset: _assetUrl != null)) {
+        UpdateDecision.upToDate => UpdatePhase.upToDate,
+        UpdateDecision.available => UpdatePhase.available,
+        UpdateDecision.availableNoDownload => UpdatePhase.availableNoDownload,
+      };
     } catch (_) {
       phase = UpdatePhase.error;
     }
     notifyListeners();
-    // 后台静默下载：发现新版本就直接下，不等用户点、不弹窗，
-    // 下完左上变「点击重启更新」，用户只在重启那一下参与。
-    if (phase == UpdatePhase.available) download();
+    // 只提示不自动下载：用户点左栏确认后 onTap 才进 download()。
   }
 
   Map<String, dynamic>? _pickAsset(List<Map<String, dynamic>> assets) {
@@ -141,10 +176,13 @@ class AppUpdate extends ChangeNotifier {
       return keys.any(n.contains);
     }
 
+    // 只挑本平台能静默安装的资产：Windows 安装包（portable zip
+    // 不算）、mac dmg/pkg、Linux AppImage/tar.gz（deb 需提权，
+    // helper 装不了，不挑）。挑不到返回 null，不拿别平台的包顶替。
     final order = switch (defaultTargetPlatform) {
-      TargetPlatform.windows => ['.exe', '.msi', 'windows'],
-      TargetPlatform.macOS => ['.dmg', '.pkg', 'macos', 'mac'],
-      TargetPlatform.linux => ['.appimage', '.tar.gz', 'linux'],
+      TargetPlatform.windows => ['setup.exe', '.msi'],
+      TargetPlatform.macOS => ['.dmg', '.pkg'],
+      TargetPlatform.linux => ['.appimage', '.tar.gz'],
       _ => const <String>[],
     };
     for (final key in order) {
@@ -152,7 +190,7 @@ class AppUpdate extends ChangeNotifier {
         if (nameHas(a, [key])) return a;
       }
     }
-    return assets.isEmpty ? null : assets.first;
+    return null;
   }
 
   Future<void> download() async {
@@ -166,16 +204,14 @@ class AppUpdate extends ChangeNotifier {
     progress = 0;
     notifyListeners();
     _installerPath = await downloadUpdate(
-        _assetUrl!, _assetName ?? 'mediary-update.bin',
-        onProgress: (p) {
+        _assetUrl!, _assetName ?? 'mediary-update.bin', onProgress: (p) {
       // 进度按整百分点通知，别让后台下载每块都刷左栏。
       if ((p * 100).floor() == (progress * 100).floor() && p < 1) return;
       progress = p;
       notifyListeners();
     });
-    phase = _installerPath == null
-        ? UpdatePhase.error
-        : UpdatePhase.readyToRestart;
+    phase =
+        _installerPath == null ? UpdatePhase.error : UpdatePhase.readyToRestart;
     notifyListeners();
   }
 

@@ -2,10 +2,15 @@
 library;
 
 class OfficeConvertResult {
-  const OfficeConvertResult({this.pdfPath, this.error, this.cancelled = false});
+  const OfficeConvertResult(
+      {this.pdfPath,
+      this.error,
+      this.cancelled = false,
+      this.missingLibreOffice = false});
   final String? pdfPath;
   final String? error;
   final bool cancelled;
+  final bool missingLibreOffice;
 }
 
 class OfficeConvertCancel {
@@ -21,4 +26,8 @@ Future<OfficeConvertResult> convertOfficeToPdf(String path,
         required int mtimeMs,
         void Function(String phase)? onPhase,
         OfficeConvertCancel? cancel}) async =>
-    const OfficeConvertResult(error: '网页版不能借本机 LibreOffice 转换');
+    const OfficeConvertResult(
+        error: '网页版不能借本机 LibreOffice 转换', missingLibreOffice: true);
+
+void prewarmOfficeConvert(String path,
+    {required int size, required int mtimeMs}) {}

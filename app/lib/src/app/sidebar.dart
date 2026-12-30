@@ -48,7 +48,7 @@ class Sidebar extends StatelessWidget {
         border: collapsed ? Border(right: BorderSide(color: Pal.veil)) : null,
       ),
       child: collapsed
-          ? _collapsedBody(counts, pinnedCollections)
+          ? _collapsedBody(context, counts, pinnedCollections)
           : _expandedBody(context, counts, pinnedCollections),
     );
   }
@@ -259,8 +259,8 @@ class Sidebar extends StatelessWidget {
 
   /* ---------------- 折叠形态（只剩图标，靠 tooltip 认名） ---------------- */
 
-  Widget _collapsedBody(
-      Map<String, int> counts, List<CollectionView> pinnedCollections) {
+  Widget _collapsedBody(BuildContext context, Map<String, int> counts,
+      List<CollectionView> pinnedCollections) {
     return Column(
       children: [
         // 展开/收起按钮两态同尺寸同位置（2026-12-28 业主定）：同为
@@ -354,7 +354,8 @@ class Sidebar extends StatelessWidget {
                     icon: Icons.cloud_off_outlined,
                     label: '${source.name} · 0.4 即将接入',
                     active: false,
-                    onTap: () => showCloudPreviewDialog(context, kindLabel: source.kind.label),
+                    onTap: () => showCloudPreviewDialog(context,
+                        kindLabel: source.kind.label),
                   ),
             ],
           ),
@@ -1339,7 +1340,8 @@ class _RemoteSourceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () => showCloudPreviewDialog(context, kindLabel: source.kind.label),
+      onTap: () =>
+          showCloudPreviewDialog(context, kindLabel: source.kind.label),
       child: SizedBox(
         height: 31,
         child: Padding(
@@ -1722,6 +1724,7 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
           UpdatePhase.checking => Icons.sync,
           UpdatePhase.upToDate => Icons.check_circle_outline,
           UpdatePhase.available => Icons.system_update_alt,
+          UpdatePhase.availableNoDownload => Icons.system_update_alt,
           UpdatePhase.downloading => Icons.downloading,
           UpdatePhase.readyToRestart => Icons.restart_alt,
           UpdatePhase.noSource => Icons.info_outline,

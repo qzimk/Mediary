@@ -17,10 +17,18 @@ import 'dart:async';
 import 'dart:io';
 
 class OfficeConvertResult {
-  const OfficeConvertResult({this.pdfPath, this.error, this.cancelled = false});
+  const OfficeConvertResult(
+      {this.pdfPath,
+      this.error,
+      this.cancelled = false,
+      this.missingLibreOffice = false});
   final String? pdfPath;
   final String? error;
   final bool cancelled;
+
+  /// 没装 LibreOffice：pptx 调用方据此回自研渲染兜底，
+  /// 与「装了但转换失败」分开（后者也兜底，但文案不同）。
+  final bool missingLibreOffice;
 }
 
 /// 取消令牌：影幕点取消时调 [cancel]，转换进程被杀、队列放行。
@@ -63,10 +71,9 @@ Future<String?> _findSoffice() async {
   }
   // PATH 兜底（用户装在非默认位置）。
   try {
-    final r = await Process.run(
-        Platform.isWindows ? 'where' : 'which',
-        [Platform.isWindows ? 'soffice.com' : 'soffice'])
-        .timeout(const Duration(seconds: 5));
+    final r = await Process.run(Platform.isWindows ? 'where' : 'which', [
+      Platform.isWindows ? 'soffice.com' : 'soffice'
+    ]).timeout(const Duration(seconds: 5));
     if (r.exitCode == 0) {
       final first = '${r.stdout}'.trim().split('\n').first.trim();
       if (first.isNotEmpty && File(first).existsSync()) {
@@ -142,9 +149,18 @@ Future<OfficeConvertResult> convertOfficeToPdf(String path,
   return run;
 }
 
+/// 后台预转：影幕打开一份演示稿后预转列表里下一份，
+/// 翻过去时缓存命中秒开。失败静默（真打开时再走正式链报错），
+/// 已缓存直接返回不排队。
+void prewarmOfficeConvert(String path,
+    {required int size, required int mtimeMs}) {
+  if (_cachedPdf(path, size, mtimeMs) != null) return;
+  convertOfficeToPdf(path, size: size, mtimeMs: mtimeMs)
+      .then((_) {}, onError: (_) {});
+}
+
 Future<OfficeConvertResult> _convert(String path, int size, int mtimeMs,
-    {void Function(String phase)? onPhase,
-    OfficeConvertCancel? cancel}) async {
+    {void Function(String phase)? onPhase, OfficeConvertCancel? cancel}) async {
   if (!File(path).existsSync()) {
     return const OfficeConvertResult(error: '文件不存在，无法转换');
   }
@@ -152,7 +168,7 @@ Future<OfficeConvertResult> _convert(String path, int size, int mtimeMs,
   final soffice = await _findSoffice();
   if (soffice == null) {
     return const OfficeConvertResult(
-        error: '本机没有 LibreOffice，旧格式演示稿无法在影幕里逐页查看');
+        error: '本机没有 LibreOffice，演示稿无法借它转换逐页查看', missingLibreOffice: true);
   }
   final dir = _cacheDir();
   if (dir == null) {
@@ -167,7 +183,10 @@ Future<OfficeConvertResult> _convert(String path, int size, int mtimeMs,
     tmp = Directory.systemTemp.createTempSync('mediary-convert-');
     onPhase?.call('借 LibreOffice 转换演示稿（大文件可能要几十秒）');
     // 独立 UserInstallation：不跟用户正在开的 LibreOffice 抢单实例锁。
-    final profile = '${tmp.path}${sep}profile';
+    // profile 常驻缓存目录复用：每次新建 profile 要重走首启初始化，
+    // 是「等太久」的大头；转换串行，复用无并发冲突。
+    final profile = '$dir${sep}profile';
+    Directory(profile).createSync(recursive: true);
     proc = await Process.start(soffice, [
       '--headless',
       '--invisible',
@@ -188,8 +207,8 @@ Future<OfficeConvertResult> _convert(String path, int size, int mtimeMs,
     p.stderr.listen((d) => stderrBuf.write(String.fromCharCodes(d)));
     p.stdout.listen((_) {});
     final deadline = DateTime.now().add(const Duration(seconds: 90));
-    var code = await p.exitCode.timeout(const Duration(seconds: 90),
-        onTimeout: () {
+    var code =
+        await p.exitCode.timeout(const Duration(seconds: 90), onTimeout: () {
       p.kill();
       return -1;
     });
@@ -198,9 +217,8 @@ Future<OfficeConvertResult> _convert(String path, int size, int mtimeMs,
     }
     // 产物名 = 原文件名换 .pdf（LibreOffice 规则）。
     final base = path.split(RegExp(r'[/\\]')).last;
-    final stem = base.contains('.')
-        ? base.substring(0, base.lastIndexOf('.'))
-        : base;
+    final stem =
+        base.contains('.') ? base.substring(0, base.lastIndexOf('.')) : base;
     final produced = File('${tmp.path}$sep$stem.pdf');
     // GUI 启动器（soffice.exe）会先返回、产物后到：轮询等文件出现
     // 且大小稳定，不把「还没写完」误判成失败。

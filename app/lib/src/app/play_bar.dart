@@ -128,18 +128,22 @@ class _PlayBarState extends State<PlayBar> {
             if (engine.error != null)
               Container(
                 padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                decoration: BoxDecoration(color: Pal.veilStrong, borderRadius: BorderRadius.circular(Radii.control)),
+                decoration: BoxDecoration(
+                    color: Pal.veilStrong,
+                    borderRadius: BorderRadius.circular(Radii.control)),
                 child: Row(children: [
                   Icon(Icons.error_outline, size: 13, color: Pal.text2),
                   const SizedBox(width: 6),
-                  Expanded(child: Text(engine.error!, style: TextStyle(fontSize: 11, color: Pal.text2))),
+                  Expanded(
+                      child: Text(engine.error!,
+                          style: TextStyle(fontSize: 11, color: Pal.text2))),
                   TextButton(
-                    onPressed: () {
-                      PlayQueue.i.removeById(cur.id);
-                      PlayQueueStore.i.removeItemEverywhere(cur.id);
-                      engine.stop();
-                    },
-                    child: const Text('清出队列')),
+                      onPressed: () {
+                        PlayQueue.i.removeById(cur.id);
+                        PlayQueueStore.i.removeItemEverywhere(cur.id);
+                        engine.stop();
+                      },
+                      child: const Text('清出队列')),
                 ]),
               ),
             if (engine.current?.id == cur.id && engine.dur > 0)
@@ -233,41 +237,48 @@ class _PlayBarState extends State<PlayBar> {
 
   /// 队列菜单头：标题 + 项数 + 快捷清除。清除原来埋在菜单底部
   /// （曲目菜单要滚过 30 行才够得着），快捷按钮必须在打开即见处。
-  Widget _queueHeader(PlayQueue q, String title, double width) {
+  /// [width] 是菜单内容区全宽（行宽 + 行内边距）：头部比行窄时
+  /// Expanded 撑不满，清空钮贴不到右缘（2026-12-31 业主报）。
+  /// 菜单内边距 8 + 这里左右各 4，按钮右缘净退让 12。
+  /// [showClear] 只给曲目菜单：队列管理菜单再放一份清空容易点错，
+  /// 清空只留一个入口（2026-12-31 业主定）。
+  Widget _queueHeader(PlayQueue q, String title, double width,
+      {bool showClear = true}) {
     final empty = q.length == 0;
     return SizedBox(
       width: width,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
         child: Row(children: [
           Expanded(
             child: Text('$title · ${q.length} 项',
                 style: Tx.faint.copyWith(letterSpacing: 1.2)),
           ),
-          Tooltip(
-            message: empty ? '队列已空' : '清空队列并停播',
-            child: InkWell(
-              onTap: empty ? null : () => _clearQueue(q),
-              borderRadius: BorderRadius.circular(Radii.control),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                decoration: BoxDecoration(
-                  color: empty ? Pal.veil : Pal.dangerSurface,
-                  borderRadius: BorderRadius.circular(Radii.control),
+          if (showClear)
+            Tooltip(
+              message: empty ? '队列已空' : '清空队列并停播',
+              child: InkWell(
+                onTap: empty ? null : () => _clearQueue(q),
+                borderRadius: BorderRadius.circular(Radii.control),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: empty ? Pal.veil : Pal.dangerSurface,
+                    borderRadius: BorderRadius.circular(Radii.control),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.delete_outline,
+                        size: 13, color: empty ? Pal.text4 : Pal.danger),
+                    const SizedBox(width: 4),
+                    Text('清空',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: empty ? Pal.text4 : Pal.danger)),
+                  ]),
                 ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.delete_outline,
-                      size: 13, color: empty ? Pal.text4 : Pal.danger),
-                  const SizedBox(width: 4),
-                  Text('清空',
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: empty ? Pal.text4 : Pal.danger)),
-                ]),
               ),
             ),
-          ),
         ]),
       ),
     );
@@ -285,7 +296,7 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
-        _queueHeader(q, '播放队列', 216),
+        _queueHeader(q, '播放队列', 216, showClear: false),
         appMenuDivider(),
         if (queues.isEmpty)
           Padding(
@@ -346,8 +357,10 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
+        // 行是 SizedBox(w) + MenuItemButton 左右内边距各 8，
+        // 头部须同宽 w+16，清空钮才真正靠右。
         _queueHeader(q, '播放队列',
-            (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0)),
+            (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0) + 16),
         appMenuDivider(),
         for (var i = 0; i < shown; i++)
           MenuItemButton(
@@ -391,7 +404,8 @@ class _PlayBarState extends State<PlayBar> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(q.items[i].missing ? '已丢失' : PlayBar._kindOf(q.items[i]), style: Tx.faint),
+                  Text(q.items[i].missing ? '已丢失' : PlayBar._kindOf(q.items[i]),
+                      style: Tx.faint),
                   const SizedBox(width: 8),
                   // 不用 IconButton：默认 48px 触控层在选单行里浮动层过大、
                   // 贴着左边文字。紧凑 24px 热区，与文字拉开 8px。
@@ -469,12 +483,12 @@ class _PlayBarState extends State<PlayBar> {
   }
 }
 
-
 /// 装载命名队列：索引没有就顺路径找原文件；丢失的明确报数，不静默吞。
 Future<void> _loadNamedQueue(Library lib, NamedQueue queue) async {
   final r = await resolveNamedQueue(queue, lib.items);
   if (r.missing.isNotEmpty) {
-    lib.toast('队列「${queue.name}」有 ${r.missing.length} 个文件已丢失：${r.missing.map((e) => e.name).take(3).join('、')}');
+    lib.toast(
+        '队列「${queue.name}」有 ${r.missing.length} 个文件已丢失：${r.missing.map((e) => e.name).take(3).join('、')}');
   }
   if (r.items.isEmpty) return;
   PlayQueue.i.seed(r.items, r.items.first);
