@@ -3766,7 +3766,7 @@ class Library extends ChangeNotifier {
   /// 侧栏切中心 / 切盘 / 切文件夹 / 切来源是第一性导航，`setPage` 会把栈清掉，
   /// 所以这里不再看查询：搜索词不是一级目录，不该让返回键亮起来
   /// （退搜索仍走 Esc / 搜索框自己的清除）。
-  bool get canGoBack => _nav.isNotEmpty;
+  bool get canGoBack => _nav.isNotEmpty || inspectorBack.isNotEmpty;
   int get navDepth => _nav.length;
 
   /// 从 [from] 到 [to] 是不是「同一栏里继续往下一层」。
@@ -3822,6 +3822,9 @@ class Library extends ChangeNotifier {
 
   /// 回退一步。返回 false 表示已经在起点。
   bool goBack() {
+    // 信息栏同目录/相似跳转是最近的一步，先退它，逐级回到最开始的文件；
+    // 退完才轮到搜索与页面栈（顶栏箭头与 Alt+← 共用这一条）。
+    if (inspectorBackPop()) return true;
     if (query.isNotEmpty) {
       // 搜索不是「另一页」，但用户按回退时最先想退掉的就是它。
       setQuery('');
@@ -4166,26 +4169,112 @@ class Library extends ChangeNotifier {
       });
 
   /// 面板内跳转到另一个文件的详情（不开预览），并记住来路。
+  ///
+  /// 栈上限 40（与页面栈同口径）；跳回栈里已有的文件等于退到那一层，
+  /// 截断其后条目，不让 A→B→A→B 把栈越叠越深、返回键永远退不完。
   void inspectorJumpTo(MediaItem item) {
     final cur = selectedItem;
+    if (cur != null && cur.id == item.id) return;
+    final at = inspectorBack.indexWhere((e) => e.id == item.id);
+    if (at >= 0) {
+      inspectorBack.removeRange(at, inspectorBack.length);
+    } else if (cur != null) {
+      inspectorBack.add(cur);
+      if (inspectorBack.length > 40) inspectorBack.removeAt(0);
+    }
     _keepInspectorHistory = true;
     select(item, list: const []);
     _keepInspectorHistory = false;
-    if (cur != null && cur.id != item.id) {
-      inspectorBack.add(cur);
-      // select 已经通知过一轮，这里栈变了需要再通知一次（返回条要出现）。
-      _bumpSelection();
-    }
+    // select 已经通知过一轮，这里栈变了需要再通知一次（返回条要出现）。
+    _bumpSelection();
   }
 
   /// 面板后退一层。成功返回 true。
+  ///
+  /// 栈里文件已被移出索引时跳过它继续退，不把选中指向不存在的东西；
+  /// 全失效则清栈返回 false，交给页面栈。
   bool inspectorBackPop() {
-    if (inspectorBack.isEmpty) return false;
-    final prev = inspectorBack.removeLast();
-    _keepInspectorHistory = true;
-    select(prev, list: const []);
-    _keepInspectorHistory = false;
-    return true;
+    while (inspectorBack.isNotEmpty) {
+      final prev = inspectorBack.removeLast();
+      if (!items.any((e) => e.id == prev.id)) continue;
+      _keepInspectorHistory = true;
+      select(prev, list: const []);
+      _keepInspectorHistory = false;
+      _bumpSelection();
+      return true;
+    }
+    return false;
+  }
+
+  String? _similarForKey;
+  List<(MediaItem, String)> _similarForCache = const [];
+
+  /// 信息栏「相似文件」：与同目录异曲同工的另一个出口。
+  ///
+  /// 信号按强度叠加：相似簇（比例/色调/项目）> 画面指纹距离 >
+  /// 共同标签 > 同专辑 > 同艺人 > 同拍摄设备。只扫一遍全表，
+  /// 结果按条目+数据版本缓存，面板重建不重算。
+  List<(MediaItem, String)> similarFor(MediaItem item, {int limit = 6}) {
+    final key = '${item.id}|$_version|$limit';
+    if (_similarForKey == key) return _similarForCache;
+    final score = <String, (int, MediaItem, String)>{};
+    void offer(MediaItem o, int s, String reason) {
+      if (o.id == item.id) return;
+      final cur = score[o.id];
+      if (cur == null || s > cur.$1) score[o.id] = (s, o, reason);
+    }
+
+    for (final c in similarClustersCached()) {
+      if (!c.items.any((e) => e.id == item.id)) continue;
+      for (final o in c.items) {
+        offer(o, 100, c.reason);
+      }
+    }
+    final myTags = tagsOf(item).toSet();
+    for (final o in items) {
+      if (o.id == item.id) continue;
+      if (item.dhash != null && o.dhash != null) {
+        final d = _dhashDistance(item.dhash!, o.dhash!);
+        if (d <= 12) offer(o, 90 - d, '画面相近');
+      }
+      if (myTags.isNotEmpty) {
+        final shared = tagsOf(o).where(myTags.contains).toList();
+        if (shared.isNotEmpty) offer(o, 60 + shared.length, '同标签「${shared.first}」');
+      }
+      final album = item.audio?.album;
+      if (album != null && album.isNotEmpty && o.audio?.album == album) {
+        offer(o, 80, '同专辑');
+      }
+      final artist = item.audio?.artist;
+      if (artist != null && artist.isNotEmpty && o.audio?.artist == artist) {
+        offer(o, 70, '同艺人');
+      }
+      if (item.camera != null &&
+          item.camera!.isNotEmpty &&
+          o.camera == item.camera &&
+          o.kind == item.kind) {
+        offer(o, 40, '同拍摄设备');
+      }
+    }
+    final ranked = score.values.toList()
+      ..sort((a, b) => b.$1.compareTo(a.$1));
+    _similarForKey = key;
+    return _similarForCache = [
+      for (final e in ranked.take(limit)) (e.$2, e.$3),
+    ];
+  }
+
+  static int _dhashDistance(String a, String b) {
+    var d = 0;
+    final n = a.length < b.length ? a.length : b.length;
+    for (var i = 0; i < n; i++) {
+      var x = int.parse(a[i], radix: 16) ^ int.parse(b[i], radix: 16);
+      while (x != 0) {
+        d += x & 1;
+        x >>= 1;
+      }
+    }
+    return d;
   }
 
   void selectAll(List<MediaItem> list) => traceCalc('selectAll', () {

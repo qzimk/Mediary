@@ -713,29 +713,14 @@ class _ContentThumbState extends State<ContentThumb> {
       // 第二档：能打开它的软件的图标，居中陈列（不铺满，图标不是画面）；
       // 图标也取不到才画类型字形。
       if (_iconBytes != null) {
-        return DecoratedBox(
-          decoration: BoxDecoration(color: Pal.bg2),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Center(
-                child: FractionallySizedBox(
-                  widthFactor: 0.46,
-                  heightFactor: 0.46,
-                  child: Image.memory(
-                    _iconBytes!,
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                    cacheWidth: 256,
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 8,
-                top: 8,
-                child: _pill(item.ext.toUpperCase(), Pal.mediaWellFaint),
-              ),
-            ],
+        // 与内置图标同一版式（AppIconFace）：小槽图标与左上文字不重合。
+        return AppIconFace(
+          ext: item.ext,
+          icon: Image.memory(
+            _iconBytes!,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            cacheWidth: 256,
           ),
         );
       }

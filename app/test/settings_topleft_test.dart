@@ -20,7 +20,7 @@ void main() {
           builder: (context, _) => Align(
             alignment: Alignment.topLeft,
             child: SizedBox(
-              width: collapsed ? 56 : 240,
+              width: collapsed ? 56 : 236,
               height: 800,
               child: Sidebar(
                 lib: lib,
@@ -72,5 +72,14 @@ void main() {
     expect(lib.page, 'settings');
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 600));
+  });
+
+  testWidgets('左栏最小宽 236：顶行三者不溢出（截图）', (tester) async {
+    await pumpSidebar(tester, collapsed: false);
+    expect(tester.takeException(), isNull, reason: '236 宽左栏溢出/塌陷');
+    await expectLater(find.byType(Sidebar),
+        matchesGoldenFile('goldens/leftrail-width.png'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 9));
   });
 }

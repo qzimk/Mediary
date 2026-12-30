@@ -308,15 +308,10 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
     final readonly = <MetaField>[for (final g in groups) ...g.fields];
     final editable = spec.writableSpecsFor(formatOfName(item.name)).length;
     final sameDirAll = lib.items.where((i) => i.id != item.id && i.dir == item.dir).toList();
-    final relClusters = lib
-        .similarClustersCached()
-        .where((c) => c.items.any((e) => e.rel == item.rel))
-        .toList();
-    final similarAll = <MediaItem>[
-      for (final c in relClusters)
-        for (final i in c.items)
-          if (i.rel != item.rel) i,
-    ];
+    // 相似文件与同目录异曲同工：另一个跳到别的文件的出口。信号不止
+    // 相似簇（簇没算完/文件不在簇里时旧版整块消失，等于没有这个出口），
+    // 指纹/标签/专辑/艺人/设备都算，见 Library.similarFor。
+    final similarAll = lib.similarFor(item);
 
     return perfSpan(widget.perfTag, () {
       return Container(
@@ -447,18 +442,18 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           ),
                         if (similarAll.isNotEmpty)
                           _FoldGroup(
-                            title: '相似内容',
+                            title: '相似文件',
                             open: _open('similar'),
                             onToggle: () => _toggleFold('similar'),
                             trailing: Text(
-                              relClusters.first.reason,
+                              similarAll.first.$2,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: Tx.body2.copyWith(fontSize: 11, color: Pal.text4),
                             ),
                             child: _SimilarBlock(
                               thumbs: thumbs,
-                              items: similarAll.take(3).toList(),
+                              items: [for (final e in similarAll) e.$1],
                               onTap: widget.onRelatedTap,
                             ),
                           ),
@@ -1922,7 +1917,7 @@ class _FileRow extends StatelessWidget {
   }
 }
 
-/// 「相似内容」（设计稿 18:81）：3 列、高 140、gap 4、图圆角 6。
+/// 「相似文件」（设计稿 18:81）：3 列、高 140、gap 4、图圆角 6。
 class _SimilarBlock extends StatelessWidget {
   const _SimilarBlock({required this.thumbs, required this.items, required this.onTap});
   final ThumbEngine thumbs;
@@ -1931,11 +1926,24 @@ class _SimilarBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    // 3 列两行：与同目录先露 6 行同量级，出口够多又不把面板撑长。
+    return Column(
       children: [
-        for (var i = 0; i < items.length; i++) ...[
-          if (i > 0) const SizedBox(width: Insets.xs),
-          Expanded(child: _SimilarTile(item: items[i], thumbs: thumbs, onTap: onTap)),
+        for (var r = 0; r * 3 < items.length; r++) ...[
+          if (r > 0) const SizedBox(height: Insets.xs),
+          Row(
+            children: [
+              for (var c = 0; c < 3; c++) ...[
+                if (c > 0) const SizedBox(width: Insets.xs),
+                Expanded(
+                  child: r * 3 + c < items.length
+                      ? _SimilarTile(
+                          item: items[r * 3 + c], thumbs: thumbs, onTap: onTap)
+                      : const SizedBox(height: 140),
+                ),
+              ],
+            ],
+          ),
         ],
       ],
     );
@@ -1953,7 +1961,7 @@ class _SimilarTile extends StatelessWidget {
     return Tooltip(
       message: item.name,
       child: GestureDetector(
-        // 点相似内容 = 把视线挪到它身上（和同目录行一样），不是打开预览。
+        // 点相似文件 = 把视线挪到它身上（和同目录行一样），不是打开影幕。
         onTap: () => onTap(item),
         child: SizedBox(
           height: 140,

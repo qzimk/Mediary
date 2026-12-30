@@ -81,31 +81,11 @@ class BundledAppIcon extends StatelessWidget {
     final app = kExtStandardApp[ext];
     final asset = app == null ? null : kBundledAppIconAsset[app];
     if (asset == null) return MediaPlaceholder(item: item);
-    return DecoratedBox(
-      decoration: BoxDecoration(color: Pal.bg2),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Center(
-            child: FractionallySizedBox(
-              widthFactor: 0.46,
-              heightFactor: 0.46,
-              child: asset.endsWith('.svg')
-                  ? SvgPicture.asset(asset, fit: BoxFit.contain)
-                  : Image.asset(asset,
-                      fit: BoxFit.contain, cacheWidth: 256),
-            ),
-          ),
-          if (ext.isNotEmpty)
-            Positioned(
-              left: 8,
-              top: 8,
-              child: Text(ext.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 8.5, color: Pal.text4, letterSpacing: 1)),
-            ),
-        ],
-      ),
+    return AppIconFace(
+      ext: ext,
+      icon: asset.endsWith('.svg')
+          ? SvgPicture.asset(asset, fit: BoxFit.contain)
+          : Image.asset(asset, fit: BoxFit.contain, cacheWidth: 256),
     );
   }
 }
@@ -125,4 +105,48 @@ Color placeholderTone(MediaItem? item) {
   if (luma >= 62) return _toneLight;
   if (luma <= 34) return _toneDark;
   return _toneMid;
+}
+
+
+/// 应用图标面：居中图标 + 左上角扩展名。小卡统一走这里（内置图标与
+/// 本机抽取图标同版式），改一次处处跟随。
+///
+/// 小槽（胶片栏 58px 格）图标 46% 时左上角与扩展名文字重合：槽越小
+/// 图标占比越收、文字越小并贴边退让，保证两者净距为正；大卡维持原样。
+class AppIconFace extends StatelessWidget {
+  const AppIconFace({super.key, required this.ext, required this.icon});
+  final String ext;
+  final Widget icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(color: Pal.bg2),
+      child: LayoutBuilder(builder: (context, c) {
+        final small = c.maxWidth < 96 || c.maxHeight < 96;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Center(
+              child: FractionallySizedBox(
+                widthFactor: small ? 0.36 : 0.46,
+                heightFactor: small ? 0.36 : 0.46,
+                child: icon,
+              ),
+            ),
+            if (ext.isNotEmpty)
+              Positioned(
+                left: small ? 6 : 8,
+                top: small ? 5 : 8,
+                child: Text(ext.toUpperCase(),
+                    style: TextStyle(
+                        fontSize: small ? 7.5 : 8.5,
+                        color: Pal.text4,
+                        letterSpacing: 1)),
+              ),
+          ],
+        );
+      }),
+    );
+  }
 }

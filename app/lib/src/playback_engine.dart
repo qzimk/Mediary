@@ -348,7 +348,7 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
   bool step(int delta) {
     final q = PlayQueue.i;
     if (q.length == 0) return false;
-    final nextIndex = q.index < 0 ? 0 : (q.index + delta + q.length) % q.length;
+    final nextIndex = q.nextIndex(delta);
     final item = q.items[nextIndex];
     q.jumpTo(nextIndex);
     if (!isPlayable(item)) return false;

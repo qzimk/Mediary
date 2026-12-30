@@ -132,7 +132,8 @@ class _ShellState extends State<Shell> {
   bool _sidebarOverlayOpen = false;
   double _sidebarWidth = kSidebarDefaultW;
   static const double kSidebarDefaultW = 272;
-  static const double kSidebarMinW = 260;
+  // 顶行收紧后（2026-12-31）最小宽 260→236：更新区仍够放状态文案。
+  static const double kSidebarMinW = 236;
   static const double kSidebarMaxW = 420;
 
   /// 左栏拖动中的虚拟边：与右栏同一套，拖动只画高亮线、不挤压文件

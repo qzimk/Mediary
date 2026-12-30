@@ -36,6 +36,18 @@ class PlayBar extends StatefulWidget {
 
 class _PlayBarState extends State<PlayBar> {
   final _anim = Listenable.merge([PlayQueue.i, PlaybackEngine.i]);
+
+  @override
+  void initState() {
+    super.initState();
+    // 重启恢复当前队列清单（不自动出声）；索引后到时 items 可能还空，
+    // 下一帧再试一次由 restore 内部 _restored 守卫防重复——空表时不标记。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.lib.items.isNotEmpty) {
+        PlayQueue.i.restore(widget.lib.items);
+      }
+    });
+  }
   bool _collapsed = false;
   Library get lib => widget.lib;
   void Function(MediaItem) get onOpen => widget.onOpen;
@@ -186,6 +198,12 @@ class _PlayBarState extends State<PlayBar> {
                   icon: Icons.skip_next_rounded,
                   tooltip: '下一首',
                   onTap: () => engine.step(1)),
+              const SizedBox(width: 2),
+              _BarIcon(
+                  icon: Icons.shuffle_rounded,
+                  tooltip: q.shuffle ? '随机播放已开启' : '随机播放',
+                  active: q.shuffle,
+                  onTap: () => q.setShuffle(!q.shuffle)),
               const SizedBox(width: 2),
               _BarIcon(
                   icon: Icons.open_in_full_rounded,
@@ -694,12 +712,14 @@ class _BarIcon extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.primary = false,
+    this.active = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
   final bool primary;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -720,7 +740,9 @@ class _BarIcon extends StatelessWidget {
                     : (hover ? Pal.veil : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control),
               ),
-              child: Icon(icon, size: primary ? 18 : 15, color: Pal.text2),
+              child: Icon(icon,
+                  size: primary ? 18 : 15,
+                  color: active ? Pal.accent : Pal.text2),
             ),
           ),
         ),

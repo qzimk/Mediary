@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../design/tokens.dart';
 import '../library.dart';
 import '../models.dart';
+import '../play_queue.dart';
 import '../theme.dart';
 
 /// 右键菜单。
@@ -114,8 +115,28 @@ Future<void> showFileMenu(
   VoidCallback? onOpen,
 }) {
   final fav = lib.isFav(item);
+  // 多选时右键其中一首 = 整批加入（按选中顺序去重）；单选只加这一首。
+  final batch = lib.selected.length > 1 && lib.selected.contains(item.id)
+      ? [for (final e in lib.items) if (lib.selected.contains(e.id)) e]
+      : [item];
+  final playable = batch.where(isPlayable).toList();
   return showItemMenu(context, [
     ItemMenuItem('打开', Icons.open_in_full, () => onOpen?.call()),
+    if (playable.isNotEmpty) ...[
+      ItemMenuItem(
+        playable.length > 1 ? '加入播放队列（${playable.length} 项）' : '加入播放队列',
+        Icons.playlist_add_rounded,
+        () {
+          final added = PlayQueue.i.addAll(playable);
+          lib.toast(added > 0 ? '已加入 $added 项到播放队列' : '已在播放队列里');
+        },
+      ),
+      if (playable.length == 1)
+        ItemMenuItem('下一首播放', Icons.skip_next_rounded, () {
+          final ok = PlayQueue.i.insertNext(playable.first);
+          lib.toast(ok ? '已排到下一首' : '正在播放这一首');
+        }),
+    ],
     ItemMenuItem('复制文件名', Icons.content_copy, () async {
       await Clipboard.setData(ClipboardData(text: item.name));
       lib.toast('已复制文件名');

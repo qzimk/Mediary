@@ -1751,7 +1751,7 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
         return SizedBox(
           height: 56,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 12, 0),
+            padding: const EdgeInsets.fromLTRB(8, 0, 12, 0),
             child: Row(
               children: [
                 Expanded(
@@ -1760,7 +1760,7 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
                       onTap: u.onTap,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 9, vertical: 7),
+                            horizontal: 7, vertical: 7),
                         decoration: BoxDecoration(
                           color: hovering ? Pal.veil : Colors.transparent,
                           borderRadius: BorderRadius.circular(Radii.control),
@@ -1770,7 +1770,7 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
                             Icon(icon,
                                 size: 15,
                                 color: u.hasUpdate ? Pal.accent : Pal.text3),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 6),
                             Expanded(
                               child: Text(u.label,
                                   maxLines: 1,
@@ -1796,7 +1796,7 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 _SidebarToggleButton(
                   icon: Icons.settings_outlined,
                   tooltip: '设置',
@@ -1805,9 +1805,9 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
                   onTap: () => widget.lib.setPage('settings'),
                 ),
                 if (widget.onCollapse != null) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   Container(width: 1, height: 18, color: Pal.line),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   _SidebarToggleButton(
                       icon: Icons.chevron_left,
                       tooltip: '收起侧栏',

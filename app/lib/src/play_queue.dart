@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -80,18 +81,20 @@ class PlayQueue extends ChangeNotifier with SafeNotify {
     notifyListeners();
   }
 
-  /// 只纳一条：已在队列里就跟随当前位（不重建用户队列），
-  /// 不在则队列只剩这一条。呈现单个文件时用这个，不 seed 全视图。
+  /// 只纳一条：已在队列里就跟随当前位，不在则追加到队尾并指向它。
+  /// 呈现单个文件时用这个，不 seed 全视图。
+  ///
+  /// 不许清空重建（2026-12-31 业主报 bug）：先把一首加入队列、再打开
+  /// 第二首，旧实现把队列清成只剩正播这首，用户建的队列被无声吃掉。
+  /// 「点击呈现只把单个文件纳入队列」是纳入，不是替换。
   void seedOne(MediaItem item) {
     if (!isPlayable(item)) return;
     final at = _items.indexWhere((e) => e.id == item.id);
     if (at >= 0) {
       _index = at;
     } else {
-      _items
-        ..clear()
-        ..add(item);
-      _index = 0;
+      _items.add(item);
+      _index = _items.length - 1;
     }
     notifyListeners();
   }
@@ -143,8 +146,7 @@ class PlayQueue extends ChangeNotifier with SafeNotify {
 
   void _step(int d) {
     if (_items.isEmpty) return;
-    final base = _index < 0 ? 0 : _index;
-    _index = (base + d + _items.length) % _items.length;
+    _index = nextIndex(d);
     notifyListeners();
   }
 
@@ -167,6 +169,107 @@ class PlayQueue extends ChangeNotifier with SafeNotify {
     if (at < 0) return false;
     removeAt(at);
     return true;
+  }
+
+  bool shuffle = false;
+  final math.Random _rng = math.Random();
+
+  void setShuffle(bool v) {
+    shuffle = v;
+    notifyListeners();
+  }
+
+  /// 下一位下标：随机开时避开当前项（只有一项时还是它），
+  /// 关时顺序绕回。引擎 step 与队列 next 共用这一处口径。
+  int nextIndex(int delta) {
+    if (_items.isEmpty) return -1;
+    if (shuffle && _items.length > 1) {
+      var n = _index;
+      while (n == _index) {
+        n = _rng.nextInt(_items.length);
+      }
+      return n;
+    }
+    final base = _index < 0 ? 0 : _index;
+    return (base + delta + _items.length) % _items.length;
+  }
+
+  /// 批量追加（多选/整集合加入）：按序入队、已在队列跳过不重复，
+  /// 返回实际加入数。正播不被打断（不动当前位）。
+  int addAll(Iterable<MediaItem> items) {
+    var added = 0;
+    for (final item in items) {
+      if (!isPlayable(item)) continue;
+      if (_items.any((e) => e.id == item.id)) continue;
+      _items.add(item);
+      added++;
+    }
+    if (added > 0) {
+      if (_index < 0) _index = 0;
+      notifyListeners();
+    }
+    return added;
+  }
+
+  /// 拖动排序的落点逻辑：移动后当前位跟着同一首走。
+  void move(int from, int to) {
+    if (from < 0 || from >= _items.length) return;
+    final target = to.clamp(0, _items.length - 1);
+    if (from == target) return;
+    final curId = current?.id;
+    final item = _items.removeAt(from);
+    _items.insert(target, item);
+    if (curId != null) _index = _items.indexWhere((e) => e.id == curId);
+    notifyListeners();
+  }
+
+  static const String _persistKey = 'mediary.playQueue.current.v1';
+  bool _restored = false;
+
+  @override
+  void notifyListeners() {
+    // 当前队列持久化：重启恢复清单与当前位（不自动出声）。
+    try {
+      lsSet(
+          _persistKey,
+          jsonEncode({
+            'items': [for (final e in _items) e.id],
+            'paths': {
+              for (final e in _items)
+                if (e.absPath != null) e.id: e.absPath,
+            },
+            'names': {for (final e in _items) e.id: e.name},
+            'index': _index,
+            'shuffle': shuffle,
+          }));
+    } catch (_) {}
+    super.notifyListeners();
+  }
+
+  /// 启动恢复一次：顺 id/路径解析，丢失的跳过。只恢复清单不播放。
+  Future<void> restore(List<MediaItem> library) async {
+    if (_restored) return;
+    _restored = true;
+    final raw = lsGet(_persistKey);
+    if (raw == null || _items.isNotEmpty) return;
+    try {
+      final map = jsonDecode(raw) as Map;
+      final q = NamedQueue.fromJson({
+        'id': 'current',
+        'name': 'current',
+        'items': map['items'],
+        'paths': map['paths'],
+        'names': map['names'],
+      });
+      if (q == null) return;
+      final r = await resolveNamedQueue(q, library);
+      if (r.items.isEmpty || _items.isNotEmpty) return;
+      _items.addAll(r.items);
+      final idx = (map['index'] as num?)?.toInt() ?? 0;
+      _index = idx.clamp(0, _items.length - 1);
+      shuffle = map['shuffle'] == true;
+      notifyListeners();
+    } catch (_) {}
   }
 
   void clear() {
