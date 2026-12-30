@@ -27,10 +27,11 @@ const List<NavPage> kPages = [
   NavPage('dups', '重复文件', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),
-  // 批量编辑是一条操作页，不是一种视图；放在视图之后、设置之前，
+  // 批量编辑是一条操作页，不是一种视图；放在视图之后，
   // 既在「媒体库」这一栏里找得到，也不会被当成第五种看文件的姿势。
   NavPage('batchEdit', '批量编辑', Icons.edit_outlined),
-  NavPage('settings', '设置', Icons.tune),
+  // 设置不在这里：2026-12-31 业主定突出化，入口上移左上角与更新状态、
+  // 收起按钮并列（收起态图标条保留齿轮），不再埋在媒体库列表末尾。
 ];
 
 /// Secondary navigation: the three presentation centres. This is the main

@@ -64,7 +64,7 @@ class Sidebar extends StatelessWidget {
         // 状态提示（同日业主定）：已是最新/发现新版本/下载中/点击重启
         // 更新，更新区可点推进链路。展开/收起箭头接在最上面且不纳入
         // 更新区：展开时更新区右边独立分区左箭头收起，收起时顶部右箭头展开。
-        _UpdateStatusBar(onCollapse: onToggleCollapsed),
+        _UpdateStatusBar(lib: lib, onCollapse: onToggleCollapsed),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
@@ -290,6 +290,16 @@ class Sidebar extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.only(top: 4, bottom: 8),
             children: [
+              // 设置突出化（2026-12-31 业主定）：收起态图标条顶部保留
+              // 齿轮常驻可点，不因收起就找不到设置；与顶部展开箭头
+              // （更新提示兼任）分工不冲突。
+              _NavIcon(
+                icon: Icons.settings_outlined,
+                label: '设置',
+                active: lib.page == 'settings',
+                onTap: () => lib.setPage('settings'),
+              ),
+              _GapRule(),
               for (final page in kPages)
                 _NavIcon(
                   icon: page.icon,
@@ -1698,9 +1708,12 @@ class _DriveRailItemState extends State<_DriveRailItem> {
 /// 左上软件更新状态行（展开态）：状态文案 + 图标，更新区可点推进
 /// 检查 → 后台静默下载 → 点击重启更新链路。收起箭头不纳入更新区：
 /// 与更新区独立分区、独立热区、竖线视觉分隔，各执一方（2026-12-28 业主定）。
+/// 设置齿轮与更新状态、收起按钮并列在同一行（2026-12-31 业主定
+/// 突出化），旧入口（媒体库列表末尾）已撤，只此一处主入口。
 /// 首次呈现自动检查一次。
 class _UpdateStatusBar extends StatefulWidget {
-  const _UpdateStatusBar({this.onCollapse});
+  const _UpdateStatusBar({required this.lib, this.onCollapse});
+  final Library lib;
   final VoidCallback? onCollapse;
   @override
   State<_UpdateStatusBar> createState() => _UpdateStatusBarState();
@@ -1783,6 +1796,14 @@ class _UpdateStatusBarState extends State<_UpdateStatusBar> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
+                _SidebarToggleButton(
+                  icon: Icons.settings_outlined,
+                  tooltip: '设置',
+                  iconSize: 19,
+                  active: widget.lib.page == 'settings',
+                  onTap: () => widget.lib.setPage('settings'),
+                ),
                 if (widget.onCollapse != null) ...[
                   const SizedBox(width: 6),
                   Container(width: 1, height: 18, color: Pal.line),
@@ -1810,11 +1831,18 @@ class _SidebarToggleButton extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.badge = false,
+    this.active = false,
+    this.iconSize = 20,
   });
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
   final bool badge;
+
+  /// 当前页高亮（设置齿轮用）：与折叠轨 _NavIcon 同口径——bg3 面 +
+  /// 图标转正文色，不描边。
+  final bool active;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
@@ -1832,13 +1860,16 @@ class _SidebarToggleButton extends StatelessWidget {
               height: 32,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: hovering ? Pal.veil : Colors.transparent,
+                color: active
+                    ? Pal.bg3
+                    : (hovering ? Pal.veil : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control),
               ),
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  Icon(icon, size: 20, color: Pal.text2),
+                  Icon(icon,
+                      size: iconSize, color: active ? Pal.text : Pal.text2),
                   if (badge)
                     Positioned(
                       right: -3,

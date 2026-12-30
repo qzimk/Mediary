@@ -2366,6 +2366,8 @@ class Library extends ChangeNotifier {
   /* ---------------- queries ---------------- */
   String get pageTitle {
     if (page == devicePage) return '本机';
+    // 设置已不在 kPages（入口在左上角），标题单独给，别落到「全部文件」。
+    if (page == 'settings') return '设置';
     // 文件夹页：标题就是路径本身（`C: / Users / <用户名>`）。顶栏没有第二处
     // 能表达「我在哪」，面包屑只能由这一行兼任。
     if (page.startsWith('path:')) {
