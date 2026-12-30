@@ -46,3 +46,14 @@ superseded_by: null
 | `screenshots/` `test-assets/` | 界面截图与测试素材 |
 
 Web 版代码保留但不维护（原因与边界见 [ADR-0004](docs/adr/0004-web-legacy-retired.md)）。
+
+## 协议
+
+Mediary 采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（非商业协议）。
+
+- 非商业使用、学习、研究、修改与再分发可以，但必须保留版权声明（`Required Notice: Copyright (c) 2026 qzimk (Mediary)`）与协议全文。
+- **严禁商用盈利**：不得将本软件或其衍生作品用于任何商业目的。
+- **严禁抄袭冒充**：不得冒充原作者、不得将本软件改名换皮后声称为自己的作品。
+- **严禁抹除署名**：不得删除或篡改版权声明与协议文本。
+
+协议全文见 [LICENSE](LICENSE)，官方文本见 https://polyformproject.org/licenses/noncommercial/1.0.0 。
