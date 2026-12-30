@@ -56,11 +56,16 @@ void DrawTitleMenuIcon(HDC dc, int icon, int cx, int cy, COLORREF color) {
       MoveToEx(dc, cx + s, cy - s, nullptr);
       LineTo(dc, cx - s, cy + s);
       break;
-    case 4:  // 退出：电源弧 + 竖线
-      Arc(dc, cx - s, cy - s, cx + s, cy + s, cx + Scaled(3), cy - s,
-          cx - Scaled(3), cy - s);
-      MoveToEx(dc, cx, cy - s - Scaled(2), nullptr);
-      LineTo(dc, cx, cy);
+    case 4:  // 退出：门框 + 向右箭头（logout；电源读起来像关机）
+      MoveToEx(dc, cx + Scaled(1), cy - s, nullptr);
+      LineTo(dc, cx - s, cy - s);
+      LineTo(dc, cx - s, cy + s);
+      LineTo(dc, cx + Scaled(1), cy + s);
+      MoveToEx(dc, cx - Scaled(2), cy, nullptr);
+      LineTo(dc, cx + s, cy);
+      MoveToEx(dc, cx + Scaled(2), cy - Scaled(4), nullptr);
+      LineTo(dc, cx + s, cy);
+      LineTo(dc, cx + Scaled(2), cy + Scaled(4));
       break;
     default:
       break;

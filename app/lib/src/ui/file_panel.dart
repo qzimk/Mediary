@@ -648,11 +648,15 @@ class PanelAction extends StatelessWidget {
             borderRadius: BorderRadius.circular(Radii.control),
             border: Border.all(color: active ? Pal.accentLine : (hover ? Pal.line : Colors.transparent)),
           ),
-          child: Row(
+          // 图标与文字贴近（间距 4），整组与按钮左右边界退让 12
+          // （2026-12-30 业主定）；宽度测量在 PanelActionRow 同步。
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Insets.md),
+            child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(width:22,height:22,decoration:BoxDecoration(color:active?Pal.accentSoft:Pal.bg2,borderRadius:BorderRadius.circular(6)),child:Icon(icon, size: 13, color: active ? Pal.accent2 : Pal.text2)),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               Flexible(
                 child: Text(
                   label,
@@ -666,6 +670,7 @@ class PanelAction extends StatelessWidget {
                 ),
               ),
             ],
+            ),
           ),
         ),
       );
@@ -697,10 +702,11 @@ class PanelActionRow extends StatelessWidget {
   /// 按钮间距（设计稿：288 = 3×92 + 2×6）。
   static const double _gap = 6;
 
-  /// 图标尺寸与图标→文字的间距，和 [PanelAction] 里那两行一一对应，
-  /// 量出来的宽度才作数。
-  static const double _iconSize = 15;
-  static const double _iconGap = 6;
+  /// 图标底块、图标→文字间距、左右内边距，和 [PanelAction] 一一
+  /// 对应，量出来的宽度才作数（旧值 15/6 与底块 22 早已对不上）。
+  static const double _iconSize = 22;
+  static const double _iconGap = 4;
+  static const double _edgePad = Insets.md * 2;
 
   static TextStyle get _labelStyle =>
       Tx.body2.copyWith(fontSize: 13, fontWeight: FontWeight.w400);
@@ -714,7 +720,7 @@ class PanelActionRow extends StatelessWidget {
       // 装得下，实际每颗都差一截，于是标签被截成「打…」。
       textScaler: scaler,
     )..layout();
-    return _iconSize + _iconGap + tp.width.ceilToDouble();
+    return _edgePad + _iconSize + _iconGap + tp.width.ceilToDouble();
   }
 
   @override
@@ -1259,13 +1265,14 @@ class _InfoBlock extends StatelessWidget {
             focusRequest: focusRequest,
             showTitle: false,
             // 铅笔和「可编辑」在卡里：卡的底色就是这一块的身份，头戳在卡外
-            // 只是旁边的一行批注。上下各 6 —— 卡自己有 2，合计 8，和下面
-            // 「只读」那块（块 4 + 头 4）对齐。
+            // 只是旁边的一行批注。上 6（卡自己有 2，合计 8，和下面「只读」
+            // 那块对齐），下 2 —— 头和第一行属性拉近，行自己的上 padding
+            // 已经给了呼吸感。
             groupHeader: const _SubLabel(
               icon: Icons.edit_outlined,
               text: '可编辑',
               inset: 0,
-              padding: EdgeInsets.only(top: Insets.xs + 2, bottom: Insets.xs + 2),
+              padding: EdgeInsets.only(top: Insets.xs + 2, bottom: 2),
             ),
           ),
         if (readonly.isNotEmpty)

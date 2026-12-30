@@ -23,11 +23,14 @@ import 'dart:typed_data';
 import 'package:mediary_service/apply_update.dart';
 import 'package:mediary_service/app_icon.dart';
 import 'package:mediary_service/audio_probe.dart';
+import 'package:mediary_service/dir_enum.dart';
 import 'package:mediary_service/image_probe.dart';
 import 'package:mediary_service/query.dart';
+import 'package:mediary_service/thumb_gen.dart';
 import 'package:mediary_service/web_snap.dart';
 
 const String kTag = 'mediary-local-scan';
+
 /// v3：条目多了 `t`（EXIF 拍摄时间）与 `c`（相机）。
 /// v4：条目多了 `W/H`（解码后的真实尺寸）、`x`（64 位 dHash，十六进制串）、
 ///     `g`（平均色）、`lu`（明度）。版本一升旧缓存自动作废，客户端不需要迁移逻辑。
@@ -39,6 +42,7 @@ const String kTag = 'mediary-local-scan';
 const int kIndexVersion = 9;
 const int kDefaultPort = 8790;
 const int kPortSpan = 10;
+
 /// 索引条目上限。原先 20 万，实测本机索引已到 203068 条——上限先于
 /// 盘扫完就把后面的目录截断了。抬到 100 万：缓存文件与内存随条数线性涨
 /// （20 万时缓存约 6 MB），真正的约束是界面侧的视图计算与门禁的内存口径，
@@ -73,9 +77,17 @@ class ServiceConfig {
         final map = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
         final roots = (map['roots'] as List?)?.cast<String>();
         return ServiceConfig(
-          roots: (roots == null || roots.isEmpty) ? defaultRoots() : roots.map(_normalizeRoot).toList(),
-          extraExcludes: ((map['exclude'] as List?) ?? const []).cast<String>().map((e) => e.toLowerCase()).toSet(),
-          autoExcludes: ((map['autoExclude'] as List?) ?? const []).cast<String>().map((e) => e.replaceAll('\\', '/').toLowerCase()).toSet(),
+          roots: (roots == null || roots.isEmpty)
+              ? defaultRoots()
+              : roots.map(_normalizeRoot).toList(),
+          extraExcludes: ((map['exclude'] as List?) ?? const [])
+              .cast<String>()
+              .map((e) => e.toLowerCase())
+              .toSet(),
+          autoExcludes: ((map['autoExclude'] as List?) ?? const [])
+              .cast<String>()
+              .map((e) => e.replaceAll('\\', '/').toLowerCase())
+              .toSet(),
           includeBinary: map['includeBinary'] == true,
           includeArchive: map['includeArchive'] != false,
         );
@@ -101,7 +113,8 @@ class ServiceConfig {
         if (letter == 'A' || letter == 'B') continue; // 软驱盘符，几乎不会是数据盘
         if (_safeIsDir('$letter:/')) out.add('$letter:/');
       }
-      if (out.isEmpty) out.add('${Directory.current.path.replaceAll('\\', '/')}/');
+      if (out.isEmpty)
+        out.add('${Directory.current.path.replaceAll('\\', '/')}/');
       return out;
     }
     if (Platform.isMacOS) {
@@ -163,26 +176,24 @@ class ServiceConfig {
 /* 重复 / 相似图片                                                      */
 /* ------------------------------------------------------------------ */
 
-/// 两张图在 dHash 上的汉明距离。64 位会被拆成两段 32 位来算：
-/// Dart 的 int 在原生端是 64 位，直接 `(a ^ b) >>> i` 也行，但拆两段更直观。
-int _hamming(String a, String b) {
-  if (a == b) return 0;
-  final ha = int.parse(a.substring(0, 8), radix: 16);
-  final la = int.parse(a.substring(8), radix: 16);
-  final hb = int.parse(b.substring(0, 8), radix: 16);
-  final lb = int.parse(b.substring(8), radix: 16);
-  return _pop(ha ^ hb) + _pop(la ^ lb);
-}
+/// dHash 十六进制串拆成高低两个 32 位整数。聚类前每条只解析一次：
+/// 旧版在每一对比较里对两个串各 parse 两次，比较次数乘上解析成本，
+/// 是 O(n²) 之外再叠一层大常数。
+(int, int) _hashParts(String s) => (
+      int.parse(s.substring(0, 8), radix: 16),
+      int.parse(s.substring(8), radix: 16),
+    );
 
+/// 32 位 popcount（SWAR 位并行计数，常数步）。
 int _pop(int v) {
   var x = v & 0xFFFFFFFF;
-  var c = 0;
-  while (x != 0) {
-    c += x & 1;
-    x >>= 1;
-  }
-  return c;
+  x -= (x >> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >> 2) & 0x33333333);
+  return (((x + (x >> 4)) & 0x0F0F0F0F) * 0x01010101) >> 24;
 }
+
+int _hammingParts(int ha, int la, int hb, int lb) =>
+    _pop(ha ^ hb) + _pop(la ^ lb);
 
 /// 相似分组的结果缓存：键是索引的生成时间，扫描一结束自然失效。
 Map<String, Object?>? _dupCache;
@@ -195,7 +206,7 @@ DateTime? _dupPathCacheFor;
 Future<Set<String>> _dupPathSet(IndexStore store) async {
   final gen = store.generatedAt;
   if (_dupPathCache != null && _dupPathCacheFor == gen) return _dupPathCache!;
-  // dup 检索词也不能在服务主线程同步算 O(n²)：走 isolate 异步版。
+  // dup 检索词也不能在服务主线程同步算聚类：走 isolate 异步版。
   final payload = await duplicatePayloadAsync(store);
   final set = <String>{};
   for (final g in (payload['groups'] as List).cast<Map<String, Object?>>()) {
@@ -216,9 +227,11 @@ Future<Set<String>> _dupPathSet(IndexStore store) async {
 ///  2. 长宽比相差 ≤ 8%（防止把同一张图裁成两种构图后硬凑）；
 ///  3. 像素尺寸相差不超过 4 倍（缩略图与原件可以同组，1280 与 12000 不同组）。
 ///
-/// 复杂度是 O(n²)，但 n 只是「解得出图的那部分」（本机约 5000 张），
-/// 且结果按索引版本缓存，只在扫描结束后算一次。真到十万张再换分桶。
-/// O(n²) 聚类进 isolate 跑，不堵服务主线程（堵了所有请求都卡）。
+/// 候选对用多索引哈希生成，不做全对比较：64 位哈希切 4 段 16 位，
+/// 汉明距离 ≤6 的两条必有一段距离 ≤1，枚举该段邻居查桶即可。
+/// 期望复杂度 O(n + 候选对数)；极端情况下大量条目哈希高度聚集
+/// （如海量同哈希截图）候选会退化，仍在 isolate 里跑、不堵主线程，
+/// 且结果按索引版本缓存。
 Future<Map<String, Object?>>? _dupInFlight;
 DateTime? _dupInFlightFor;
 
@@ -226,12 +239,16 @@ Future<Map<String, Object?>> duplicatePayloadAsync(IndexStore store) {
   final gen = store.generatedAt;
   if (_dupCache != null && _dupCacheFor == gen) return Future.value(_dupCache!);
   // stale-while-revalidate：generatedAt 每次 put/remove 都变，缓存几乎
-  // 永远失效；有旧结果先回旧的，后台重算，不让请求等 O(n²)。
+  // 永远失效；有旧结果先回旧的，后台重算，不让请求等聚类。
   if (_dupCache != null) {
     if (_dupInFlight == null) {
       final entries0 = store.entries.values.toList();
-      _dupInFlight = Isolate.run(() => _duplicateCompute(entries0, gen)).then((payload) {
-        _dupCache = payload; _dupCacheFor = gen; _dupInFlight = null; return payload;
+      _dupInFlight =
+          Isolate.run(() => _duplicateCompute(entries0, gen)).then((payload) {
+        _dupCache = payload;
+        _dupCacheFor = gen;
+        _dupInFlight = null;
+        return payload;
       });
       _dupInFlightFor = gen;
     }
@@ -240,7 +257,8 @@ Future<Map<String, Object?>> duplicatePayloadAsync(IndexStore store) {
   // 在飞去重：并发请求共用同一次 isolate 计算，不重复算。
   if (_dupInFlight != null && _dupInFlightFor == gen) return _dupInFlight!;
   final entries = store.entries.values.toList();
-  final future = Isolate.run(() => _duplicateCompute(entries, gen)).then((payload) {
+  final future =
+      Isolate.run(() => _duplicateCompute(entries, gen)).then((payload) {
     _dupCache = payload;
     _dupCacheFor = gen;
     if (_dupInFlightFor == gen) _dupInFlight = null;
@@ -270,25 +288,64 @@ Map<String, Object?> _duplicateCompute(List<Entry> all, DateTime? gen) {
     if (ra != rb) parent[rb] = ra;
   }
 
-  for (var i = 0; i < items.length; i++) {
-    final a = items[i];
-    final aw = a.width!, ah = a.height!;
-    for (var j = i + 1; j < items.length; j++) {
-      final b = items[j];
-      final bw = b.width!, bh = b.height!;
-      final ratioA = aw / ah, ratioB = bw / bh;
-      if ((ratioA - ratioB).abs() > 0.08) continue;
-      final areaA = aw * ah, areaB = bw * bh;
-      final big = areaA > areaB ? areaA : areaB;
-      final small = areaA > areaB ? areaB : areaA;
+  // 预解析哈希与几何量：每条只算一次，候选比较里只剩整数运算。
+  final n = items.length;
+  final hi = List<int>.filled(n, 0), lo = List<int>.filled(n, 0);
+  final chi = List<int?>.filled(n, null), clo = List<int?>.filled(n, null);
+  final ratio = List<double>.filled(n, 0), area = List<int>.filled(n, 0);
+  for (var i = 0; i < n; i++) {
+    final e = items[i];
+    final parts = _hashParts(e.dhash!);
+    hi[i] = parts.$1;
+    lo[i] = parts.$2;
+    final c = e.dhash2;
+    if (c != null) {
+      final center = _hashParts(c);
+      chi[i] = center.$1;
+      clo[i] = center.$2;
+    }
+    ratio[i] = e.width! / e.height!;
+    area[i] = e.width! * e.height!;
+  }
+
+  // 多索引哈希：64 位切 4 段 16 位，总距离 ≤6 则必有一段距离 ≤1
+  // （四段都 ≥2 时总距离 ≥8）。每段枚举自身 + 16 个一位翻转邻居查桶，
+  // 每条 68 次查表，候选量远小于全对比较。桶增量建：处理 i 时桶里
+  // 只有 j<i；同一对可能多段命中，用小 Set 去重（只装当前 i 的候选）。
+  int segment(int i, int s) =>
+      s < 2 ? (lo[i] >> (s * 16)) & 0xFFFF : (hi[i] >> ((s - 2) * 16)) & 0xFFFF;
+
+  final segBuckets = <int, List<int>>{};
+  for (var i = 0; i < n; i++) {
+    final candidates = <int>{};
+    for (var s = 0; s < 4; s++) {
+      final v = segment(i, s);
+      final exact = segBuckets[(s << 16) | v];
+      if (exact != null) candidates.addAll(exact);
+      for (var b = 0; b < 16; b++) {
+        final bucket = segBuckets[(s << 16) | (v ^ (1 << b))];
+        if (bucket != null) candidates.addAll(bucket);
+      }
+    }
+    for (final j in candidates) {
+      if ((ratio[i] - ratio[j]).abs() > 0.08) continue;
+      final big = area[i] > area[j] ? area[i] : area[j];
+      final small = area[i] > area[j] ? area[j] : area[i];
       if (small == 0 || big / small > 4) continue;
       // 两道关：全幅结构像，且中央那一块也像。
       // 只看全幅会把「同一种界面的不同截图」判成重复——实测两张
       // 相隔一天的 PixPin 截图 full-frame 汉明是 0，中央裁切后立刻分开。
-      if (_hamming(a.dhash!, b.dhash!) > 6) continue;
-      final ca = a.dhash2, cb = b.dhash2;
-      if (ca != null && cb != null && _hamming(ca, cb) > 4) continue;
+      if (_hammingParts(hi[i], lo[i], hi[j], lo[j]) > 6) continue;
+      final ca = chi[i], cb = chi[j];
+      if (ca != null &&
+          cb != null &&
+          _hammingParts(ca, clo[i]!, cb, clo[j]!) > 4) {
+        continue;
+      }
       union(i, j);
+    }
+    for (var s = 0; s < 4; s++) {
+      (segBuckets[(s << 16) | segment(i, s)] ??= <int>[]).add(i);
     }
   }
 
@@ -476,7 +533,9 @@ class Entry implements QueryEntry {
       dhash2: m['x2'] as String?,
       rgb: (m['g'] as num?)?.toInt(),
       luma: (m['lu'] as num?)?.toInt(),
-      audio: (m['au'] is Map) ? AudioMeta.fromJson((m['au'] as Map).cast<String, Object?>()) : null,
+      audio: (m['au'] is Map)
+          ? AudioMeta.fromJson((m['au'] as Map).cast<String, Object?>())
+          : null,
       audioProbed: m['ap'] == 1,
     );
   }
@@ -540,7 +599,10 @@ Future<ExifInfo?> readExif(String path) async {
         }
       }
     }
-    final cameraText = [make, model].where((s) => s != null && s.trim().isNotEmpty).join(' ').trim();
+    final cameraText = [make, model]
+        .where((s) => s != null && s.trim().isNotEmpty)
+        .join(' ')
+        .trim();
     if (dateTimeMs == null && cameraText.isEmpty) return null;
     return ExifInfo(dateTimeMs, cameraText.isEmpty ? null : cameraText);
   } catch (_) {
@@ -572,7 +634,9 @@ int _findTiffStart(List<int> b) {
     return -1;
   }
   if (_isPng(b)) return _pngExifStart(b);
-  if (b.length > 8 && ((b[0] == 0x49 && b[1] == 0x49) || (b[0] == 0x4D && b[1] == 0x4D))) return 0;
+  if (b.length > 8 &&
+      ((b[0] == 0x49 && b[1] == 0x49) || (b[0] == 0x4D && b[1] == 0x4D)))
+    return 0;
   return -1;
 }
 
@@ -602,7 +666,10 @@ int _pngExifStart(List<int> b) {
         b[i + 6] == 0x49 && // I
         b[i + 7] == 0x66; // f
     if (isExif) return len >= 8 ? i + 8 : -1;
-    if (b[i + 4] == 0x49 && b[i + 5] == 0x44 && b[i + 6] == 0x41 && b[i + 7] == 0x54) {
+    if (b[i + 4] == 0x49 &&
+        b[i + 5] == 0x44 &&
+        b[i + 6] == 0x41 &&
+        b[i + 7] == 0x54) {
       return -1; // IDAT 之后不会再有 eXIf
     }
     i += 8 + len + 4; // 数据 + CRC
@@ -693,7 +760,12 @@ int? _parseExifDate(String? s) {
   final h = int.tryParse(s.substring(11, 13));
   final mi = int.tryParse(s.substring(14, 16));
   final se = int.tryParse(s.substring(17, 19));
-  if (y == null || mo == null || d == null || h == null || mi == null || se == null) return null;
+  if (y == null ||
+      mo == null ||
+      d == null ||
+      h == null ||
+      mi == null ||
+      se == null) return null;
   if (y < 1900 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   return DateTime(y, mo, d, h, mi, se).millisecondsSinceEpoch;
 }
@@ -702,9 +774,29 @@ int? _parseExifDate(String? s) {
 /* 索引状态                                                            */
 /* ------------------------------------------------------------------ */
 
+/// 扫描状态机：idle → queued → scanning → finalizing →
+/// done/cancelled/failed。结束只认终态阶段，不靠计数猜。
+/// [found] 是本轮新确认数、[files] 是 preserved+found，两者同一
+/// runId 内只增不减；新一轮 runId+1 后 found 从 0 起，界面按
+/// runId 分段显示，数字不会跨轮摆动。
 class ScanState {
   bool scanning = false;
+  String phase = 'idle';
+  int runId = 0;
+  int found = 0;
   int files = 0;
+  String error = '';
+  final List<String> queuedDrives = [];
+
+  bool get terminal =>
+      phase == 'done' || phase == 'cancelled' || phase == 'failed';
+
+  void reportFound(int base, int total) {
+    final f = total - base;
+    if (f > found) found = f;
+    if (total > files) files = total;
+  }
+
   int dirs = 0;
   int skippedDirs = 0;
   String current = '';
@@ -718,6 +810,17 @@ class ScanState {
 
   bool paused = false;
   bool cancelled = false;
+
+  /// 分段计时（本轮累计）：枚举 / 记账 / 内容补算各占多少。
+  /// 优化顺序靠这个定，不靠猜（2026-12-30 索引对齐）。
+  int enumMs = 0;
+  int bookMs = 0;
+  int backfillMs = 0;
+
+  /// 内容补算进度：文件名层先可用，EXIF/音频/像素后台补。
+  int backfillTotal = 0;
+  int backfillDone = 0;
+  int backfillPending = 0;
   DateTime? startedAt;
   DateTime? finishedAt;
 
@@ -726,7 +829,12 @@ class ScanState {
 
   Map<String, Object?> toJson() => {
         'scanning': scanning,
+        'phase': phase,
+        'runId': runId,
+        'found': found,
         'files': files,
+        'error': error,
+        'queuedDrives': queuedDrives,
         'dirs': dirs,
         'skippedDirs': skippedDirs,
         'current': current,
@@ -735,6 +843,12 @@ class ScanState {
         'paused': paused,
         'cancelled': cancelled,
         'doneDrives': doneDrives,
+        'enumMs': enumMs,
+        'bookMs': bookMs,
+        'backfillMs': backfillMs,
+        'backfillTotal': backfillTotal,
+        'backfillDone': backfillDone,
+        'backfillPending': backfillPending,
         'startedAt': startedAt?.toIso8601String(),
         'finishedAt': finishedAt?.toIso8601String(),
       };
@@ -845,8 +959,7 @@ class IndexStore {
         'roots': roots,
         'stats': {'total': total},
         'drives': {
-          for (final e in driveScanAt.entries)
-            e.key: e.value.toIso8601String(),
+          for (final e in driveScanAt.entries) e.key: e.value.toIso8601String(),
         },
         'files': entries.values.map((e) => e.toJson()).toList(growable: false),
       };
@@ -951,11 +1064,24 @@ String volumeLabelOf(String letter) {
     final kernel = _kernel32 ??= DynamicLibrary.open('kernel32.dll');
     final crt = _msvcrt ??= DynamicLibrary.open('msvcrt.dll');
     final getInfo = kernel.lookupFunction<
-        Int32 Function(Pointer<Uint16>, Pointer<Uint16>, Uint32, Pointer<Uint32>,
-            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, Uint32),
-        int Function(Pointer<Uint16>, Pointer<Uint16>, int, Pointer<Uint32>,
-            Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint16>, int)>(
-        'GetVolumeInformationW');
+        Int32 Function(
+            Pointer<Uint16>,
+            Pointer<Uint16>,
+            Uint32,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint16>,
+            Uint32),
+        int Function(
+            Pointer<Uint16>,
+            Pointer<Uint16>,
+            int,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint32>,
+            Pointer<Uint16>,
+            int)>('GetVolumeInformationW');
     final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
         Pointer<Uint8> Function(int)>('malloc');
     final free = crt.lookupFunction<Void Function(Pointer<Uint8>),
@@ -969,8 +1095,8 @@ String volumeLabelOf(String letter) {
     const labelChars = 256;
     final label = malloc(labelChars * 2).cast<Uint16>();
     final fsName = malloc(64 * 2).cast<Uint16>();
-    final ok = getInfo(root, label, labelChars, nullptr, nullptr, nullptr,
-        fsName, 64);
+    final ok =
+        getInfo(root, label, labelChars, nullptr, nullptr, nullptr, fsName, 64);
     var out = '';
     if (ok != 0) {
       final buf = StringBuffer();
@@ -1002,7 +1128,8 @@ final Set<String> kStaleDrives = <String>{};
 /// 源码、配置、结构化/表格数据、归档、字体、程序文件一律不收。
 const Set<String> _mediaExts = {
   // images
-  'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'ico', 'svg',
+  'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif',
+  'heic', 'ico', 'svg',
   // video
   'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv',
   // audio
@@ -1019,7 +1146,8 @@ const Set<String> _mediaExts = {
   // 工程源文件（v3.10 起收纳）。只收「打开的工程」，不收编译/导入中间产物
   // —— `.asset` `.meta` `.pak` `.manifest` `.dat` `.pdb` 这些仍一律不收。
   // 3D：建模 / 场景 / 雕刻 / CAD 实体
-  'skp', 'blend', 'blend1', 'max', 'c4d', 'ma', 'mb', '3dm', '3ds', 'dae', 'ply',
+  'skp', 'blend', 'blend1', 'max', 'c4d', 'ma', 'mb', '3dm', '3ds', 'dae',
+  'ply',
   'lwo', 'lws', 'x3d', 'wrl', 'usd', 'usda', 'usdc', 'usdz', 'abc', 'vrm',
   'ztl', 'zpr', 'hip', 'hipnc', 'f3d', 'sldprt', 'sldasm', 'prt', 'stp', 'step',
   'iges', 'igs',
@@ -1036,7 +1164,17 @@ const Set<String> _mediaExts = {
 };
 
 const Set<String> _archiveExts = {'zip', 'rar', '7z', 'tar', 'gz'};
-const Set<String> _binaryExts = {'exe', 'dll', 'so', 'bin', 'dmg', 'iso', 'msi', 'sys', 'pak'};
+const Set<String> _binaryExts = {
+  'exe',
+  'dll',
+  'so',
+  'bin',
+  'dmg',
+  'iso',
+  'msi',
+  'sys',
+  'pak'
+};
 
 /// 值得读 EXIF 的格式。HEIC 的 EXIF 在 ISO-BMFF 的 box 里，不走 APP1，
 /// 需要另一套解析；先不给它开，等真有 HEIC 图库再补。
@@ -1062,8 +1200,10 @@ const Set<String> _skipFileNames = {
 
 const Set<String> _skipDirNames = {
   // 系统
-  'windows', 'program files', 'program files (x86)', 'programdata', 'windowsapps',
-  r'$recycle.bin', 'system volume information', 'recovery', r'$windows.~bt', r'$windows.~ws',
+  'windows', 'program files', 'program files (x86)', 'programdata',
+  'windowsapps',
+  r'$recycle.bin', 'system volume information', 'recovery', r'$windows.~bt',
+  r'$windows.~ws',
   'perflogs', 'config.msi', 'msocache',
   // 用户缓存 / 应用数据
   'appdata', 'application data', 'local settings',
@@ -1073,7 +1213,8 @@ const Set<String> _skipDirNames = {
   'target', 'build', 'dist', 'obj', '.next', '.nuxt', '.terraform',
   '.venv', 'venv', '.idea', '.vscode',
   // macOS
-  'library', 'deriveddata', '.trash', '.trashes', '.spotlight-v100', '.fseventsd',
+  'library', 'deriveddata', '.trash', '.trashes', '.spotlight-v100',
+  '.fseventsd',
   // 其它
   'temp', 'tmp',
 };
@@ -1092,7 +1233,8 @@ const Set<String> _skipDirNames = {
 class _ProbePool {
   static int defaultWorkers() => (Platform.numberOfProcessors ~/ 2).clamp(2, 6);
 
-  _ProbePool({int? workers}) : workers = (workers ?? defaultWorkers()).clamp(1, 32);
+  _ProbePool({int? workers})
+      : workers = (workers ?? defaultWorkers()).clamp(1, 32);
 
   final int workers;
 
@@ -1134,11 +1276,27 @@ Map<String, ImageMeta?> _probeChunk(List<String> paths, List<int> sizes) {
   return result;
 }
 
+class _BackfillJob {
+  const _BackfillJob(this.path, this.size, this.mtimeMs, this.ext,
+      {required this.needExif,
+      required this.needAudio,
+      required this.needPixel});
+  final String path;
+  final int size;
+  final int mtimeMs;
+  final String ext;
+  final bool needExif;
+  final bool needAudio;
+  final bool needPixel;
+}
+
 class Scanner {
   Scanner(this.config, this.store, {int? workers})
       : _pool = _ProbePool(workers: workers);
 
   final _ProbePool _pool;
+  final DirEnumPool _enumPool =
+      DirEnumPool((Platform.numberOfProcessors ~/ 2).clamp(2, 6));
 
   final ServiceConfig config;
   final IndexStore store;
@@ -1151,6 +1309,15 @@ class Scanner {
   bool _cancelRequested = false;
   List<String>? _onlyDrives;
   String _kind = 'manual';
+
+  /// 排队中的后续盘：扫 C 时点 D 不再静默丢弃，C 完自动接 D。
+  final List<({List<String>? drives, String kind, Completer<void> done})>
+      _queue = [];
+
+  /// 脏目录增量与主扫描互斥：两者都写 found/replaceAll，并发会让
+  /// 横幅计数在两份口径间跳、且互相覆盖条目。
+  bool _dirtyRunning = false;
+  int _baseCount = 0;
 
   /// 这一轮有多少条目是从缓存原样沿用的（没重新解码）。
   int _reused = 0;
@@ -1223,7 +1390,8 @@ class Scanner {
       exif = await readExif(norm);
     }
     AudioMeta? audio;
-    if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) && size > 512) {
+    if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) &&
+        size > 512) {
       audio = await probeAudio(norm, size: size);
     }
     final base = reusePixel ? store.entries[norm] : null;
@@ -1256,15 +1424,44 @@ class Scanner {
     );
   }
 
-  Future<void> start({List<String>? drives, String kind = 'manual'}) {
-    if (_running) return _done?.future ?? Future<void>.value();
+  /// 请求扫描；正在扫则排队。返回是否排队（界面据此说清状态）。
+  bool requestScan({List<String>? drives, String kind = 'manual'}) {
+    if (_running) {
+      final dup = _queue.any(
+          (j) => j.drives?.join(',') == drives?.join(',') && j.kind == kind);
+      if (!dup) {
+        _queue.add((drives: drives, kind: kind, done: Completer<void>()));
+        _syncQueued();
+      }
+      return true;
+    }
     _running = true;
     _cancelRequested = false;
     _onlyDrives = drives;
     _kind = kind;
     _done = Completer<void>();
     unawaited(_run());
+    return false;
+  }
+
+  Future<void> start({List<String>? drives, String kind = 'manual'}) {
+    if (_running) {
+      final c = Completer<void>();
+      _queue.add((drives: drives, kind: kind, done: c));
+      _syncQueued();
+      return c.future;
+    }
+    requestScan(drives: drives, kind: kind);
     return _done!.future;
+  }
+
+  void _syncQueued() {
+    store.state.queuedDrives
+      ..clear()
+      ..addAll([
+        for (final j in _queue)
+          ...(j.drives ?? const ['全部']).map((d) => d.toUpperCase()),
+      ]);
   }
 
   /// 用户点「取消」：**不立刻抛异常**，让正在走的那一层把结果落盘后安静收尾。
@@ -1273,6 +1470,15 @@ class Scanner {
     if (!_running) return;
     _cancelRequested = true;
     store.state.cancelled = true;
+    // 取消连排队的一起取消，否则用户以为停了、下一盘又自己开扫。
+    for (final j in _queue) {
+      if (!j.done.isCompleted) j.done.complete();
+    }
+    _queue.clear();
+    _syncQueued();
+    _backfillQueue.clear();
+    _backfillQueued.clear();
+    store.state.backfillPending = 0;
     _log('scan cancel requested');
   }
 
@@ -1291,13 +1497,47 @@ class Scanner {
   }
 
   Future<void> _run() async {
+    while (true) {
+      await _runJob();
+      if (_cancelRequested || _queue.isEmpty) break;
+      final next = _queue.removeAt(0);
+      _syncQueued();
+      _onlyDrives = next.drives;
+      _kind = next.kind;
+      _done = next.done;
+      _cancelRequested = false;
+    }
+    _running = false;
+    _onlyDrives = null;
+  }
+
+  Future<void> _runJob() async {
     final started = DateTime.now();
     final roots = _rootsFor(_onlyDrives);
+    // 等脏目录增量收尾再开扫，见 _dirtyRunning。
+    if (_dirtyRunning) {
+      store.state
+        ..scanning = true
+        ..phase = 'queued';
+      while (_dirtyRunning && !_cancelRequested) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
     store.state
       ..scanning = true
+      ..phase = 'scanning'
+      ..runId += 1
+      ..found = 0
       ..files = 0
+      ..error = ''
       ..dirs = 0
       ..skippedDirs = 0
+      ..enumMs = 0
+      ..bookMs = 0
+      ..backfillMs = 0
+      ..backfillTotal = 0
+      ..backfillDone = 0
+      ..backfillPending = 0
       ..current = ''
       ..drive = ''
       ..kind = _kind
@@ -1305,7 +1545,8 @@ class Scanner {
       ..paused = paused
       ..startedAt = started
       ..doneDrives.clear();
-    _log('scan start · roots=${roots.join(', ')} · kind=$_kind · workers=${_pool.workers}');
+    _log(
+        'scan start · roots=${roots.join(', ')} · kind=$_kind · workers=${_pool.workers}');
 
     // 只重扫指定盘时，其它盘的条目必须原样留下——否则「索引 C 盘」会把
     // D 盘的内容一起抹掉，用户看到的就是「点了一下，别的盘空了」。
@@ -1322,6 +1563,8 @@ class Scanner {
       if (!inside) found[e.path] = e;
     }
     _reused = 0;
+    _baseCount = found.length;
+    store.state.files = _baseCount;
     final snapshot = Map<String, Entry>.from(store.entries);
     final startedRoots = <String>{};
     // 取消（或被暂停拖到超时）时还没轮到扫的盘：把它们原来的条目补回去。
@@ -1342,7 +1585,10 @@ class Scanner {
         startedRoots.add(root);
         store.state.drive = driveKeyOf(root);
         await _walkRoot(root, found);
-        store.driveScanAt[driveKeyOf(root)] = DateTime.now();
+        // 取消是半程，不能标成扫完——否则界面以为这盘已索引完。
+        if (!_cancelRequested) {
+          store.driveScanAt[driveKeyOf(root)] = DateTime.now();
+        }
         store.state.doneDrives.add(driveKeyOf(root));
         store.replaceAll(found);
         saveCacheSoon();
@@ -1351,15 +1597,26 @@ class Scanner {
       // 少了这一步，「扫全部盘」被中途取消就等于把后面那些盘的条目全抹掉
       // ——实测 S4 取消一次扫描，E 盘 8 万条从索引里凭空消失，界面显示空盘。
       backfillUnstarted();
+      store.state.phase = 'finalizing';
+      store.state.reportFound(_baseCount, found.length);
       store.replaceAll(found);
       await _saveCache();
+      store.state.phase =
+          _cancelRequested ? 'cancelled' : (roots.isEmpty ? 'failed' : 'done');
+      // 文件名层已落账可用；内容补算后台跑，不挡扫描终态与横幅收尾。
+      if (!_cancelRequested) _startBackfill();
+      if (roots.isEmpty) store.state.error = '目标盘不在线';
       final ms = DateTime.now().difference(started).inMilliseconds;
-      _log('scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s'
+      _log(
+          'scan done · ${found.length} files · reused $_reused · ${(ms / 1000).toStringAsFixed(1)}s'
           '${_cancelRequested ? ' · cancelled' : ''}');
     } catch (e) {
       // 已经走完的目录是有价值的结果，不能因为最后一步抛异常就全丢：
       // 落一次盘，至少让这一轮的解码成果留在索引里。
       _log('scan failed · $e');
+      store.state
+        ..phase = 'failed'
+        ..error = '$e';
       backfillUnstarted();
       if (found.isNotEmpty) {
         store.replaceAll(found);
@@ -1367,13 +1624,14 @@ class Scanner {
         _log('partial saved · ${found.length} files');
       }
     } finally {
+      if (!store.state.terminal) {
+        store.state.phase = _cancelRequested ? 'cancelled' : 'done';
+      }
       store.state
-        ..scanning = false
+        ..scanning = _queue.isNotEmpty
         ..current = ''
-        ..drive = ''
         ..finishedAt = DateTime.now();
-      _running = false;
-      _onlyDrives = null;
+      if (_queue.isEmpty) store.state.drive = '';
       _done?.complete();
     }
   }
@@ -1396,136 +1654,346 @@ class Scanner {
     return out;
   }
 
-  Future<void> _walkRoot(String root, Map<String, Entry> found) async {
-    final stack = <String>[root];
-    final pendingProbe = <String, int>{};
+  /// 文件名层扫描：只记账（路径/大小/mtime），内容元数据进补算队列。
+  ///
+  /// 旧主干逐文件串行 await stat+EXIF+音频，图片探针攒批阻塞遍历——
+  /// 2 万文件合成树实测 67.7s。现在：目录枚举走 isolate 池并行
+  /// （Windows FindFirstFileExW 批量带回大小/时间，非 Windows 同步
+  /// list+stat 在 worker 里），记账在主 isolate，EXIF/音频/像素全部
+  /// 排进 [_backfill] 后台补算，扫描终态不再等内容层。
+  Future<void> _walkRoot(String root, Map<String, Entry> found,
+      {bool report = true}) async {
+    final queue = <String>[root];
+    var active = 0;
+    final done = Completer<void>();
+    final enumWatch = Stopwatch();
+    final bookWatch = Stopwatch();
 
-    Future<void> flushProbe() async {
-      if (pendingProbe.isEmpty) return;
-      final metas = await _pool.probeAll(Map.of(pendingProbe));
-      pendingProbe.clear();
-      for (final e in metas.entries) {
-        final cur = found[e.key];
-        if (cur != null) found[e.key] = cur.withPixel(e.value);
+    void maybeDone() {
+      if (queue.isEmpty && active == 0 && !done.isCompleted) {
+        done.complete();
       }
     }
 
-    while (stack.isNotEmpty) {
-      if (found.length >= kMaxEntries) {
-        stack.clear();
-        break;
-      }
-      if (_cancelRequested) {
-        // 取消：把已经看过的目录留在 found 里（调用方会落盘），不再往下走。
-        stack.clear();
-        break;
-      }
-      while (paused && !_cancelRequested) {
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-      final dirPath = stack.removeLast();
-      store.state.current = dirPath;
-      List<FileSystemEntity> children;
-      try {
-        // 异步列目录：目录再大也不会把整个事件循环占死，
-        // 扫描期间 /api/file、/api/health 照常可响应。
-        children = await Directory(dirPath).list(followLinks: false).toList();
-      } on FileSystemException {
-        store.state.skippedDirs++;
-        continue;
-      }
-      store.state.dirs++;
-      final normDir = dirPath.replaceAll('\\', '/');
-      if (children.length > 50000 &&
-          normDir.split('/').where((s) => s.isNotEmpty).length > 1) {
-        if (config.autoExcludes.add(normDir.toLowerCase())) {
-          config.saveAutoExcludes();
+    Future<void> worker() async {
+      while (true) {
+        if (_cancelRequested || found.length >= kMaxEntries) {
+          queue.clear();
+          maybeDone();
+          return;
         }
-        store.state.skippedDirs++;
-        continue;
-      }
-      for (final child in children) {
-        final path = child.path.replaceAll('\\', '/');
-        final name = path.split('/').last;
-        if (name.startsWith('.')) continue;
-        if (child is Directory) {
-          if (_skipDir(name, path)) {
+        while (paused && !_cancelRequested) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        if (queue.isEmpty) {
+          if (active == 0) {
+            maybeDone();
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          continue;
+        }
+        final dirPath = queue.removeLast();
+        active++;
+        try {
+          if (report) store.state.current = dirPath;
+          enumWatch.start();
+          var children = await _enumPool.enumDir(dirPath);
+          if (children == null) {
+            // 枚举池/FFI 失败降级：旧异步列目录+逐文件 stat，扫描不挂。
+            children = await _enumFallback(dirPath);
+          }
+          enumWatch.stop();
+          if (children == null) {
             store.state.skippedDirs++;
             continue;
           }
-          stack.add(path);
-          continue;
-        }
-        if (child is! File) continue;
-        final lowerName = name.toLowerCase();
-        if (_skipFileNames.contains(lowerName)) continue;
-        if (lowerName.startsWith(r'~$') || lowerName.endsWith('.tmp') || lowerName.endsWith('.crdownload')) continue;
-        final ext = _extOf(name);
-        if (!_keepExt(ext)) continue;
-        int size;
-        int mtime;
-        try {
-          // 异步 stat：逐文件把控制权还给事件循环，接口请求得以穿插处理。
-          final stat = await child.stat();
-          size = stat.size;
-          mtime = stat.modified.millisecondsSinceEpoch;
-        } on FileSystemException {
-          continue;
-        }
-        if (size <= 0) continue;
-        // 增量复用：路径 + 大小 + 修改时间都没动，就直接沿用缓存里的条目，
-        // 不读 EXIF、不解码、不算 dHash。以前是全盘重解一遍——18 万个文件要
-        // 跑十几分钟，7 个核占满，机器上别的东西全跟着卡。现在只走目录 + stat。
-        final prev = store.entries[path];
-        // 视频旧条目没有音轨元数据（探针扩展前索引的）：不复用，重新探一次，
-        // 否则听觉中心永远看不到带音轨视频。探过仍无音频的用 audioProbed 标记防反复探。
-        final needAudioReprobe = kVideoAudioExts.contains(ext) && prev != null && !prev.audioProbed && (prev.audio == null || (prev.audio!.sampleRate == null && !prev.audio!.hasTrack));
-        if (prev != null && prev.size == size && prev.modifiedMs == mtime && !needAudioReprobe) {
-          found[path] = prev;
-          _reused++;
-          store.state.files = found.length;
-          continue;
-        }
-        // EXIF 只在图片上读，读的是文件头 96KB，不影响大文件扫描速度。
-        ExifInfo? exif;
-        if (_exifExts.contains(ext) && size > _exifMinBytes) {
-          exif = await readExif(path);
-        }
-        // 音频：标签与时长解析很轻（实测每首 10–65ms），而且库里音频是
-        // 几百个量级，直接在记账阶段同步做掉，不像图片那样需要排进池子。
-        // WAV 会顺带解 PCM 算响度与包络，也给同一份结果。
-        AudioMeta? audio;
-        if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) && size > 512) {
-          audio = await probeAudio(path, size: size);
-        }
-        found[path] = Entry(
-          path: path,
-          name: name,
-          dir: path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '',
-          size: size,
-          modifiedMs: mtime,
-          shotMs: exif?.shotMs,
-          camera: exif?.camera,
-          audio: audio,
-          audioProbed: kVideoAudioExts.contains(ext),
-        );
-        store.state.files = found.length;
-        // 像素级元数据（尺寸 / dHash / 平均色 / 明度）单独排队：解码是整条
-        // 扫描链路里唯一的重活，放在目录循环里同步做，一个满是大图的目录
-        // 就能把整个扫描卡住几分钟。这里先记账，等这个目录看完再并发补。
-        if (kProbeExts.contains(ext) && size > 512 && size <= kProbeMaxBytes) {
-          pendingProbe[path] = size;
-          // 攒够一批再解码，而不是「每个目录解一批」。后者在「一个目录只有
-          // 两三张图」的盘上会把并行度压到 1，实测只有 32 文件/秒；攒到 128
-          // 再交给 8 个 worker，同样的机器能跑到几百文件/秒。
-          if (pendingProbe.length >= 128) await flushProbe();
+          store.state.dirs++;
+          final normDir = dirPath.replaceAll('\\', '/');
+          if (children.length > 50000 &&
+              normDir.split('/').where((s) => s.isNotEmpty).length > 1) {
+            if (config.autoExcludes.add(normDir.toLowerCase())) {
+              config.saveAutoExcludes();
+            }
+            store.state.skippedDirs++;
+            continue;
+          }
+          bookWatch.start();
+          final base = normDir.endsWith('/')
+              ? normDir.substring(0, normDir.length - 1)
+              : normDir;
+          for (final child in children) {
+            final name = child.name;
+            if (name.startsWith('.')) continue;
+            final path = '$base/$name';
+            if (child.isDir) {
+              if (_skipDir(name, path)) {
+                store.state.skippedDirs++;
+                continue;
+              }
+              queue.add(path);
+              continue;
+            }
+            final lowerName = name.toLowerCase();
+            if (_skipFileNames.contains(lowerName)) continue;
+            if (lowerName.startsWith(r'~$') ||
+                lowerName.endsWith('.tmp') ||
+                lowerName.endsWith('.crdownload')) continue;
+            final ext = _extOf(name);
+            if (!_keepExt(ext)) continue;
+            final size = child.size;
+            final mtime = child.mtimeMs;
+            if (size <= 0) continue;
+            // 增量复用：path+size+mtime 没动就沿用旧条目（含已补算的
+            // 内容元数据），不进补算队列。
+            final prev = store.entries[path];
+            final needAudioReprobe = kVideoAudioExts.contains(ext) &&
+                prev != null &&
+                !prev.audioProbed &&
+                (prev.audio == null ||
+                    (prev.audio!.sampleRate == null &&
+                        !prev.audio!.hasTrack));
+            if (prev != null &&
+                prev.size == size &&
+                prev.modifiedMs == mtime &&
+                !needAudioReprobe) {
+              found[path] = prev;
+              _reused++;
+              if (report) store.state.reportFound(_baseCount, found.length);
+              continue;
+            }
+            // 只记账：内容字段先空，补算队列随后填。消费方对空字段
+            // 本就有占位（宽高比默认、排序回退 mtime、dHash 缺席不聚类），
+            // 补到后 rev++ 渐进修正。
+            found[path] = Entry(
+              path: path,
+              name: name,
+              dir: base,
+              size: size,
+              modifiedMs: mtime,
+              shotMs: prev?.shotMs,
+              camera: prev?.camera,
+              width: prev?.width,
+              height: prev?.height,
+              dhash: prev?.dhash,
+              dhash2: prev?.dhash2,
+              rgb: prev?.rgb,
+              luma: prev?.luma,
+              audio: prev?.audio,
+              audioProbed: prev?.audioProbed ?? false,
+            );
+            if (report) store.state.reportFound(_baseCount, found.length);
+            _enqueueBackfill(path, size, mtime, ext,
+                needAudioReprobe: needAudioReprobe);
+          }
+          bookWatch.stop();
+        } finally {
+          active--;
+          maybeDone();
         }
       }
-      // 每个目录处理完再让出一次，保证长目录里的请求也不会饿死。
-      await Future<void>.delayed(Duration.zero);
     }
-    // 收尾：不足一批的那些（可能是几十张散落在各处的图）也要落地。
-    await flushProbe();
+
+    final workers = (Platform.numberOfProcessors ~/ 2).clamp(2, 6);
+    await Future.wait([for (var i = 0; i < workers; i++) worker()]);
+    store.state.enumMs += enumWatch.elapsedMilliseconds;
+    store.state.bookMs += bookWatch.elapsedMilliseconds;
+  }
+
+  /// 枚举降级路径：旧 Directory.list + 逐文件 stat。
+  Future<List<DirEntry>?> _enumFallback(String dirPath) async {
+    try {
+      final out = <DirEntry>[];
+      await for (final e in Directory(dirPath).list(followLinks: false)) {
+        final name = e.path.replaceAll('\\', '/').split('/').last;
+        if (e is Directory) {
+          out.add(DirEntry(name, true, 0, 0));
+        } else if (e is File) {
+          try {
+            final st = await e.stat();
+            out.add(DirEntry(
+                name, false, st.size, st.modified.millisecondsSinceEpoch));
+          } on FileSystemException {
+            continue;
+          }
+        }
+      }
+      return out;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /* ---------------- 内容补算队列 ---------------- */
+
+  final List<_BackfillJob> _backfillQueue = [];
+  final Set<String> _backfillQueued = {};
+  bool _backfillRunning = false;
+
+  void _enqueueBackfill(String path, int size, int mtime, String ext,
+      {bool needAudioReprobe = false}) {
+    final needExif = _exifExts.contains(ext) && size > _exifMinBytes;
+    final needAudio = (kAudioExts.contains(ext) ||
+            kVideoAudioExts.contains(ext)) &&
+        size > 512;
+    final needPixel =
+        kProbeExts.contains(ext) && size > 512 && size <= kProbeMaxBytes;
+    if (!needExif && !needAudio && !needPixel) return;
+    if (!_backfillQueued.add(path)) return;
+    _backfillQueue.add(_BackfillJob(path, size, mtime, ext,
+        needExif: needExif, needAudio: needAudio, needPixel: needPixel));
+    store.state.backfillTotal++;
+    store.state.backfillPending = _backfillQueue.length;
+  }
+
+  /// 可见区优先接口：界面报当前可见路径，队列里这些条目提到最前。
+  /// 与缩略图同一口径——用户正看的先补，上下邻域随后。
+  void prioritizeBackfill(List<String> paths) {
+    if (_backfillQueue.isEmpty || paths.isEmpty) return;
+    final want = paths.map((p) => p.replaceAll('\\', '/')).toSet();
+    final front = <_BackfillJob>[];
+    _backfillQueue.removeWhere((j) {
+      if (want.contains(j.path)) {
+        front.add(j);
+        return true;
+      }
+      return false;
+    });
+    _backfillQueue.insertAll(0, front);
+  }
+
+  /// 补算 runner：扫描落账（replaceAll）后启动，逐批探 EXIF/音频/像素
+  /// 并写回 store（校验 size+mtime 未变才写，防覆盖更新的条目）。
+  /// 暂停时停、取消时清队列；进度在 ScanState 可查。
+  void _startBackfill() {
+    if (_backfillRunning || _backfillQueue.isEmpty) return;
+    _backfillRunning = true;
+    unawaited(() async {
+      final watch = Stopwatch()..start();
+      try {
+        // 最近修改优先：新文件更可能是用户正要看的。
+        _backfillQueue.sort((a, b) => b.mtimeMs.compareTo(a.mtimeMs));
+        while (_backfillQueue.isNotEmpty) {
+          if (_cancelRequested) {
+            _backfillQueue.clear();
+            _backfillQueued.clear();
+            break;
+          }
+          while (paused && !_cancelRequested) {
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          }
+          // 一批 64：EXIF/音频在 isolate 里并行探，像素走既有探针池。
+          final batch = _backfillQueue.take(64).toList();
+          _backfillQueue.removeRange(0, batch.length);
+          for (final j in batch) {
+            _backfillQueued.remove(j.path);
+          }
+          final metaJobs = [
+            for (final j in batch)
+              if (j.needExif || j.needAudio) j,
+          ];
+          final metas = metaJobs.isEmpty
+              ? const <String, (ExifInfo?, AudioMeta?)>{}
+              : await _probeMetaBatch(metaJobs);
+          final pixelJobs = {
+            for (final j in batch)
+              if (j.needPixel) j.path: j.size,
+          };
+          final pixels = pixelJobs.isEmpty
+              ? const <String, ImageMeta?>{}
+              : await _pool.probeAll(pixelJobs);
+          var changed = false;
+          for (final j in batch) {
+            final cur = store.entries[j.path];
+            if (cur == null ||
+                cur.size != j.size ||
+                cur.modifiedMs != j.mtimeMs) {
+              continue;
+            }
+            final meta = metas[j.path];
+            var next = Entry(
+              path: cur.path,
+              name: cur.name,
+              dir: cur.dir,
+              size: cur.size,
+              modifiedMs: cur.modifiedMs,
+              shotMs: meta?.$1?.shotMs ?? cur.shotMs,
+              camera: meta?.$1?.camera ?? cur.camera,
+              width: cur.width,
+              height: cur.height,
+              dhash: cur.dhash,
+              dhash2: cur.dhash2,
+              rgb: cur.rgb,
+              luma: cur.luma,
+              audio: meta?.$2 ?? cur.audio,
+              audioProbed:
+                  kVideoAudioExts.contains(j.ext) || cur.audioProbed,
+            );
+            if (j.needPixel) next = next.withPixel(pixels[j.path]);
+            store.entries[j.path] = next;
+            changed = true;
+            store.state.backfillDone++;
+          }
+          store.state.backfillPending = _backfillQueue.length;
+          if (changed) {
+            store.rev++;
+            saveCacheSoon();
+          }
+          await Future<void>.delayed(Duration.zero);
+        }
+      } catch (e) {
+        _log('backfill failed · $e');
+      } finally {
+        watch.stop();
+        store.state.backfillMs += watch.elapsedMilliseconds;
+        store.state.backfillPending = _backfillQueue.length;
+        _backfillRunning = false;
+        _log('backfill done · ${store.state.backfillDone}/'
+            '${store.state.backfillTotal} · '
+            '${(watch.elapsedMilliseconds / 1000).toStringAsFixed(1)}s');
+        if (_backfillQueue.isNotEmpty && !_cancelRequested) {
+          _startBackfill();
+        }
+      }
+    }());
+  }
+
+  /// EXIF+音频批量探：分片进 isolate 并行（旧版主干串行 await 是
+  /// 扫描慢的主因之一）。readExif/probeAudio 本身是文件读+解析，
+  /// 同步段不小，必须离开主 isolate。
+  Future<Map<String, (ExifInfo?, AudioMeta?)>> _probeMetaBatch(
+      List<_BackfillJob> jobs) async {
+    final workers = (Platform.numberOfProcessors ~/ 2).clamp(2, 6);
+    final out = <String, (ExifInfo?, AudioMeta?)>{};
+    var next = 0;
+    Future<void> work() async {
+      while (true) {
+        final start = next;
+        if (start >= jobs.length) return;
+        final end = math.min(start + 16, jobs.length);
+        next = end;
+        final slice = jobs.sublist(start, end);
+        final part = await Isolate.run(() async {
+          final r = <String, (ExifInfo?, AudioMeta?)>{};
+          for (final j in slice) {
+            ExifInfo? exif;
+            AudioMeta? audio;
+            try {
+              if (j.needExif) exif = await readExif(j.path);
+            } catch (_) {}
+            try {
+              if (j.needAudio) audio = await probeAudio(j.path, size: j.size);
+            } catch (_) {}
+            r[j.path] = (exif, audio);
+          }
+          return r;
+        });
+        out.addAll(part);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < workers; i++) work()]);
+    return out;
   }
 
   /// 文件系统变更后的「脏目录增量」：只重列发生变化的目录本身，不动全盘。
@@ -1536,7 +2004,16 @@ class Scanner {
   ///
   /// 盘离线时直接跳过：条目原样留着，等盘回来再对账。
   Future<int> rescanDirs(Iterable<String> dirs) async {
-    if (_running) return 0; // 主扫描正在跑，它自己会看到新文件
+    if (_running || _dirtyRunning) return 0; // 主扫描会看到新文件
+    _dirtyRunning = true;
+    try {
+      return await _rescanDirsInner(dirs);
+    } finally {
+      _dirtyRunning = false;
+    }
+  }
+
+  Future<int> _rescanDirsInner(Iterable<String> dirs) async {
     kDirtyStats['entered'] = (kDirtyStats['entered'] as int) + 1;
     var changed = 0;
     final seen = <String>{};
@@ -1554,25 +2031,22 @@ class Scanner {
       if (!driveOnline(key)) continue;
       if (_skipPath(dirKey)) continue;
       if (paused) return changed;
-      List<FileSystemEntity> children;
-      try {
-        children = await Directory(norm).list(followLinks: false).toList();
-        kDirtyStats['listed'] = (kDirtyStats['listed'] as int) + 1;
-      } on FileSystemException {
-        continue;
-      }
+      // 批量枚举带回大小/时间，不再逐文件 stat；失败降级旧路径。
+      var children = await _enumPool.enumDir(norm);
+      children ??= await _enumFallback(norm);
+      if (children == null) continue;
+      kDirtyStats['listed'] = (kDirtyStats['listed'] as int) + 1;
       final live = <String>{};
       for (final child in children) {
-        final path = child.path.replaceAll('\\', '/');
-        final name = path.split('/').last;
+        final name = child.name;
+        final path = '$dirKey/$name';
         if (name.startsWith('.')) continue;
-        if (child is Directory) {
+        if (child.isDir) {
           if (_skipDir(name, path)) continue;
           // 新目录整棵补进来；老目录不重复走（它的子目录有自己的事件）。
           if (!parentIdx.containsKey(path)) newDirs.add(path);
           continue;
         }
-        if (child is! File) continue;
         final lowerName = name.toLowerCase();
         if (_skipFileNames.contains(lowerName)) continue;
         if (lowerName.startsWith(r'~$') ||
@@ -1582,19 +2056,13 @@ class Scanner {
         }
         final ext = _extOf(name);
         if (!_keepExt(ext)) continue;
-        int size;
-        int mtime;
-        try {
-          final stat = await child.stat();
-          size = stat.size;
-          mtime = stat.modified.millisecondsSinceEpoch;
-        } on FileSystemException {
-          continue;
-        }
+        final size = child.size;
+        final mtime = child.mtimeMs;
         if (size <= 0) continue;
         live.add(path);
         final prev = store.entries[path];
-        if (prev != null && prev.size == size && prev.modifiedMs == mtime) continue;
+        if (prev != null && prev.size == size && prev.modifiedMs == mtime)
+          continue;
         final next = await reprobe(path, reusePixel: prev != null);
         if (next != null) {
           store.put(next);
@@ -1616,10 +2084,11 @@ class Scanner {
       // 一份工作副本走完所有新目录：每个新目录各复制一遍二十万条同样是白烧 CPU。
       final found = Map<String, Entry>.from(store.entries);
       for (final d in newDirs) {
-        await _walkRoot(d, found);
+        await _walkRoot(d, found, report: false);
         changed++;
       }
       store.replaceAll(found);
+      _startBackfill();
     }
     if (changed > 0) {
       _log('dirty rescan · dirs=${seen.length} · changed=$changed');
@@ -1643,7 +2112,8 @@ class Scanner {
       for (var i = 1; i < segs.length - 1; i++) {
         final name = segs[i].toLowerCase();
         if (name.isEmpty) continue;
-        if (_skipDirNames.contains(name) || config.extraExcludes.contains(name)) {
+        if (_skipDirNames.contains(name) ||
+            config.extraExcludes.contains(name)) {
           gone.add(path);
           break;
         }
@@ -1709,7 +2179,8 @@ class Scanner {
     final lower = name.toLowerCase();
     if (_skipDirNames.contains(lower)) return true;
     if (config.extraExcludes.contains(lower)) return true;
-    if (config.autoExcludes.contains(path.replaceAll('\\', '/').toLowerCase())) {
+    if (config.autoExcludes
+        .contains(path.replaceAll('\\', '/').toLowerCase())) {
       return true;
     }
     // OneDrive / Dropbox 之类的云占位目录照常扫描，但跳过回收站式的隐藏目录
@@ -1774,7 +2245,8 @@ class Scanner {
       final file = File(cachePath);
       if (!file.existsSync()) return false;
       final bytes = await file.readAsBytes();
-      final map = jsonDecode(utf8.decode(gzip.decode(bytes))) as Map<String, dynamic>;
+      final map =
+          jsonDecode(utf8.decode(gzip.decode(bytes))) as Map<String, dynamic>;
       if (map['tag'] != kTag) return false;
       store.loadFrom(map);
       _log('cache loaded · ${store.total} files · ${map['generatedAt']}');
@@ -1841,7 +2313,8 @@ void _watchIsolateEntry(Map<String, Object?> args) {
     const filter = 0x1 | 0x2 | 0x8 | 0x10; // 文件名/目录名/大小/修改时间
     while (true) {
       got.value = 0;
-      final ok = readChanges(handle, buf, bufLen, 1, filter, got, nullptr, nullptr);
+      final ok =
+          readChanges(handle, buf, bufLen, 1, filter, got, nullptr, nullptr);
       if (ok == 0) {
         // 目录句柄失效（盘拔了 / 权限被撤）：告诉上层，然后自杀。
         send.send({'drive': drive, 'fatal': true});
@@ -1861,7 +2334,9 @@ void _watchIsolateEntry(Map<String, Object?> args) {
         final next = _u32At(bytes, off);
         final nameLen = _u32At(bytes, off + 8);
         final units = <int>[];
-        for (var i = off + 12; i + 1 < off + 12 + nameLen && i + 1 < n; i += 2) {
+        for (var i = off + 12;
+            i + 1 < off + 12 + nameLen && i + 1 < n;
+            i += 2) {
           units.add(bytes[i] | (bytes[i + 1] << 8));
         }
         final name = String.fromCharCodes(units).replaceAll('\\', '/');
@@ -1982,15 +2457,21 @@ class DirWatcher {
     final errors = ReceivePort();
     final stats = kWatchStats.putIfAbsent(drive, () => WatchStats());
     try {
-      final iso = await Isolate.spawn(_watchIsolateEntry, {
-        'root': root,
-        'send': rp.sendPort,
-      }, debugName: 'watch-$drive', onError: errors.sendPort, errorsAreFatal: false);
+      final iso = await Isolate.spawn(
+          _watchIsolateEntry,
+          {
+            'root': root,
+            'send': rp.sendPort,
+          },
+          debugName: 'watch-$drive',
+          onError: errors.sendPort,
+          errorsAreFatal: false);
       _isolates[drive] = iso;
       errors.listen((msg) {
         stats
           ..fatal = true
-          ..error = '$msg'.length > 200 ? '${'$msg'.substring(0, 200)}…' : '$msg';
+          ..error =
+              '$msg'.length > 200 ? '${'$msg'.substring(0, 200)}…' : '$msg';
         _log('watch · $drive isolate error: $msg');
       });
       rp.listen((msg) {
@@ -2084,7 +2565,8 @@ const Map<String, String> _mimeByExt = {
 /// 下载变成「看得见、打不开」，Linux 上是普通 EACCES，沙盒化的发行包（Flatpak /
 /// Snap）又是另一层。这三种在 Dart 里都表现为 `Directory.list` 抛
 /// `FileSystemException`，所以拿「列一条」当探针最准，也最便宜。
-Future<Map<String, dynamic>> _probePath(String path, String label, String role) async {
+Future<Map<String, dynamic>> _probePath(
+    String path, String label, String role) async {
   final item = <String, dynamic>{'p': path, 'label': label, 'role': role};
   try {
     // 只取第一条就够判断了，绝不为「列个目录」把几万个入口读进来。
@@ -2142,7 +2624,8 @@ Future<Map<String, dynamic>> permsPayload(ServiceConfig config) async {
     }
   } else if (Platform.isLinux && home.isNotEmpty) {
     extras.add({'p': home, 'label': '主目录'});
-    if (ServiceConfig._safeIsDir('/run/media')) extras.add({'p': '/run/media', 'label': '可移动介质'});
+    if (ServiceConfig._safeIsDir('/run/media'))
+      extras.add({'p': '/run/media', 'label': '可移动介质'});
   }
 
   for (final e in extras) {
@@ -2209,6 +2692,29 @@ class ApiServer {
   /// 内嵌封面」，也缓存——否则每次滚动到这首都要再读一遍文件才知道没有。
   final Map<String, AudioCover?> _coverMem = {};
 
+  /// 服务端缩略图生成并发闸：纯 Dart 解码吃 CPU，限 4 路防一屏请求
+  /// 把服务事件循环与整机一起冲垮；超出的排队等。
+  int _thumbRunning = 0;
+  final List<Completer<void>> _thumbWaiters = [];
+
+  Future<void> _thumbAcquire() async {
+    if (_thumbRunning < 4) {
+      _thumbRunning++;
+      return;
+    }
+    final c = Completer<void>();
+    _thumbWaiters.add(c);
+    await c.future;
+  }
+
+  void _thumbRelease() {
+    if (_thumbWaiters.isNotEmpty) {
+      _thumbWaiters.removeAt(0).complete();
+    } else {
+      _thumbRunning--;
+    }
+  }
+
   /// 软件图标内存缓存：扩展名 → PNG 字节（null = 本机没有可取的图标）。
   /// 图标只取决于本机装了什么软件，与具体文件无关，所以按扩展名缓存，
   /// 服务重启后重新识别（装/卸软件自然生效）。
@@ -2226,7 +2732,9 @@ class ApiServer {
     for (var i = 0; i < kPortSpan; i++) {
       final candidate = kDefaultPort + i;
       try {
-        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, candidate, shared: false);
+        final server = await HttpServer.bind(
+            InternetAddress.loopbackIPv4, candidate,
+            shared: false);
         _server = server;
         port = candidate;
         server.listen(_handle);
@@ -2236,7 +2744,8 @@ class ApiServer {
         lastError = e;
       }
     }
-    throw StateError('无法绑定本地端口 $kDefaultPort–${kDefaultPort + kPortSpan - 1}：$lastError');
+    throw StateError(
+        '无法绑定本地端口 $kDefaultPort–${kDefaultPort + kPortSpan - 1}：$lastError');
   }
 
   Future<void> close() async {
@@ -2311,14 +2820,33 @@ class ApiServer {
             await _json(res, {'accepted': false, 'error': 'drive required'});
             return;
           }
-          if (!scanner.running) {
-            kStaleDrives.remove(d);
-            unawaited(scanner.start(drives: [d], kind: 'manual'));
-          }
+          kStaleDrives.remove(d);
+          final queued = scanner.requestScan(drives: [d], kind: 'manual');
           await _json(res, {
             'accepted': true,
             'scanning': scanner.running,
+            'queued': queued,
             'drive': d,
+          });
+          return;
+        case '/api/backfill/prioritize':
+          // 界面报可见区路径，补算队列提到最前（与缩略图同一优先级口径）。
+          if (req.method != 'POST') {
+            res.statusCode = HttpStatus.methodNotAllowed;
+            await res.close();
+            return;
+          }
+          try {
+            final body = await utf8.decoder.bind(req).join();
+            final decoded = jsonDecode(body);
+            final paths = decoded is Map && decoded['paths'] is List
+                ? [for (final e in decoded['paths'] as List) '$e']
+                : <String>[];
+            scanner.prioritizeBackfill(paths);
+          } catch (_) {}
+          await _json(res, {
+            'ok': true,
+            'backfillPending': store.state.backfillPending,
           });
           return;
         case '/api/scan/cancel':
@@ -2365,11 +2893,13 @@ class ApiServer {
             await _json(res, {'accepted': false, 'error': 'drive required'});
             return;
           }
-          if (!scanner.running) {
-            unawaited(scanner.start(drives: [d], kind: 'manual'));
-          }
-          await _json(res,
-              {'accepted': true, 'scanning': scanner.running, 'drive': d});
+          final queued = scanner.requestScan(drives: [d], kind: 'manual');
+          await _json(res, {
+            'accepted': true,
+            'scanning': scanner.running,
+            'queued': queued,
+            'drive': d,
+          });
           return;
         case '/api/dups':
           await _json(res, await duplicatePayloadAsync(store));
@@ -2412,6 +2942,9 @@ class ApiServer {
           return;
         case '/api/wave':
           await _wave(req, res);
+          return;
+        case '/api/thumb':
+          await _thumb(req, res);
           return;
         default:
           res.statusCode = HttpStatus.notFound;
@@ -2484,12 +3017,14 @@ class ApiServer {
     // 查询交给 IndexQuery：自由词走 contains，`w>2560` / `竖` / `暖` / `year:2019`
     // / `dup` 这些走索引里的像素与 EXIF 字段——这才是「能搜出来」的部分。
     final query = IndexQuery.parse(req.uri.queryParameters['q'] ?? '');
-    final dupPaths = query.tokens.any((t) => t == 'dup' || t == '重复' || t == '重复图片')
-        ? await _dupPathSet(store)
-        : null;
+    final dupPaths =
+        query.tokens.any((t) => t == 'dup' || t == '重复' || t == '重复图片')
+            ? await _dupPathSet(store)
+            : null;
     final Iterable<Entry> rows = query.isEmpty
         ? store.sortedByModified
-        : store.sortedByModified.where((e) => query.matches(e, dupPaths: dupPaths));
+        : store.sortedByModified
+            .where((e) => query.matches(e, dupPaths: dupPaths));
     final total = rows.length;
     final slice = limit > 0 ? rows.skip(offset).take(limit) : rows.skip(offset);
 
@@ -2532,7 +3067,8 @@ class ApiServer {
     }
 
     final stat = file.statSync();
-    final key = _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
+    final key =
+        _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
     final dir = Directory(_coverDir());
     if (!dir.existsSync()) dir.createSync(recursive: true);
     final sep = Platform.pathSeparator;
@@ -2589,6 +3125,80 @@ class ApiServer {
       ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
     res.add(bytes);
     await res.close();
+  }
+
+  /// 服务端缩略图：`GET /api/thumb?p=<path>&w=360`。
+  ///
+  /// 应用直读不到文件（权限受限）或多端共享时用：服务本地读原图、
+  /// isolate 里解码缩放、成品落 `.thumbs/` 共享磁盘缓存，应用只收
+  /// 几十 KB JPEG，不再整文件搬运。与 /api/file 同一条安全边界：
+  /// 只服务索引里登记过的路径。204 = 生成不出，应用退回冷解码。
+  Future<void> _thumb(HttpRequest req, HttpResponse res) async {
+    final raw = req.uri.queryParameters['p'];
+    if (raw == null || raw.isEmpty) {
+      res.statusCode = HttpStatus.badRequest;
+      await _json(res, {'error': 'missing p'});
+      return;
+    }
+    final path = raw.replaceAll('\\', '/');
+    if (!store.entries.containsKey(path)) {
+      res.statusCode = HttpStatus.forbidden;
+      await _json(res, {'error': 'not indexed'});
+      return;
+    }
+    final file = File(path);
+    if (!file.existsSync()) {
+      res.statusCode = HttpStatus.notFound;
+      await _json(res, {'error': 'file missing'});
+      return;
+    }
+    final w = (int.tryParse(req.uri.queryParameters['w'] ?? '') ?? 360)
+        .clamp(64, 720);
+    final stat = file.statSync();
+    final key =
+        '${_coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch)}-$w';
+    final dir = Directory(_thumbDir());
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final sep = Platform.pathSeparator;
+    final cached = File('${dir.path}$sep$key.jpg');
+    final none = File('${dir.path}$sep$key.none');
+    Uint8List? bytes;
+    if (cached.existsSync()) {
+      bytes = cached.readAsBytesSync();
+    } else if (none.existsSync()) {
+      res.statusCode = HttpStatus.noContent;
+      await res.close();
+      return;
+    } else {
+      await _thumbAcquire();
+      try {
+        bytes = await Isolate.run(() => makeThumbSync(path, w));
+      } finally {
+        _thumbRelease();
+      }
+      if (bytes == null || bytes.isEmpty) {
+        try {
+          none.writeAsStringSync('');
+        } catch (_) {}
+        res.statusCode = HttpStatus.noContent;
+        await res.close();
+        return;
+      }
+      try {
+        cached.writeAsBytesSync(bytes, flush: true);
+      } catch (_) {}
+    }
+    res.headers
+      ..set('Content-Type', 'image/jpeg')
+      ..set('Cache-Control', 'public, max-age=604800')
+      ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
+    res.add(bytes);
+    await res.close();
+  }
+
+  static String _thumbDir() {
+    final dir = File(Platform.script.toFilePath()).parent.parent.path;
+    return '$dir${Platform.pathSeparator}.thumbs';
   }
 
   /// 影幕高密波形：`GET /api/wave?p=<path>&segs=1024`（2026-12-28）。
@@ -2729,7 +3339,8 @@ class ApiServer {
       return;
     }
     final stat = file.statSync();
-    final key = _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
+    final key =
+        _coverKey(path, stat.size, stat.modified.millisecondsSinceEpoch);
     final dir = Directory(
         '${File(Platform.script.toFilePath()).parent.parent.path}${Platform.pathSeparator}.websnaps');
     if (!dir.existsSync()) dir.createSync(recursive: true);
@@ -2751,14 +3362,14 @@ class ApiServer {
         target = path;
         isLocal = true;
       } else if (ext == 'url' || ext == 'webloc') {
-        final head = await file.openRead(0, 65536).fold<BytesBuilder>(
-            BytesBuilder(), (b, chunk) => b..add(chunk));
+        final head = await file
+            .openRead(0, 65536)
+            .fold<BytesBuilder>(BytesBuilder(), (b, chunk) => b..add(chunk));
         target = parseWebShortcut(ext, head.toBytes());
       }
       if (target == null) {
         bytes = null;
-      } else if (!_webSnapFlight.containsKey(key) &&
-          _snapGate.waiting >= 4) {
+      } else if (!_webSnapFlight.containsKey(key) && _snapGate.waiting >= 4) {
         // 排队已满：回 503 让前端负缓存一阵再试，不写 .none
         // （不是截不到，是现在太忙），更不新起浏览器进程。
         res.statusCode = HttpStatus.serviceUnavailable;
@@ -2943,7 +3554,8 @@ class ApiServer {
       ..set('Access-Control-Allow-Origin', '*')
       ..set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
       ..set('Access-Control-Allow-Headers', 'Content-Type, Range')
-      ..set('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+      ..set('Access-Control-Expose-Headers',
+          'Content-Range, Content-Length, Accept-Ranges');
   }
 
   Future<void> _json(HttpResponse res, Object? payload) async {
@@ -2974,17 +3586,20 @@ String _setBackgroundPriority() {
     if (Platform.isWindows) {
       final k32 = DynamicLibrary.open('kernel32.dll');
       final getCurrentProcess =
-          k32.lookupFunction<IntPtr Function(), int Function()>('GetCurrentProcess');
-      final setPriorityClass = k32.lookupFunction<Int32 Function(IntPtr, Uint32),
+          k32.lookupFunction<IntPtr Function(), int Function()>(
+              'GetCurrentProcess');
+      final setPriorityClass = k32.lookupFunction<
+          Int32 Function(IntPtr, Uint32),
           int Function(int, int)>('SetPriorityClass');
       const belowNormalPriorityClass = 0x00004000;
-      final ok = setPriorityClass(getCurrentProcess(), belowNormalPriorityClass);
+      final ok =
+          setPriorityClass(getCurrentProcess(), belowNormalPriorityClass);
       return ok != 0 ? 'below-normal' : 'normal';
     }
     // macOS / Linux：DynamicLibrary.process() 能解析到 libc 导出的 POSIX 符号。
-    final setpriority = DynamicLibrary.process()
-        .lookupFunction<Int32 Function(Int32, Uint32, Int32), int Function(int, int, int)>(
-            'setpriority');
+    final setpriority = DynamicLibrary.process().lookupFunction<
+        Int32 Function(Int32, Uint32, Int32),
+        int Function(int, int, int)>('setpriority');
     const prioProcess = 0; // PRIO_PROCESS
     const who = 0; // 自己
     const nice = 10; // 越低越让路，10 = nice +10
@@ -3008,7 +3623,10 @@ Future<void> main(List<String> args) async {
     ));
   }
   final priorityLabel = _setBackgroundPriority();
-  final cliRoots = args.where((a) => a.startsWith('--root=')).map((a) => a.substring(7).replaceAll('\\', '/')).toList();
+  final cliRoots = args
+      .where((a) => a.startsWith('--root='))
+      .map((a) => a.substring(7).replaceAll('\\', '/'))
+      .toList();
   final cliWorkers = args
       .where((a) => a.startsWith('--workers='))
       .map((a) => int.tryParse(a.substring(10)))
@@ -3025,7 +3643,8 @@ Future<void> main(List<String> args) async {
           includeArchive: base.includeArchive,
         );
   final store = IndexStore();
-  final scanner = Scanner(config, store, workers: cliWorkers.isEmpty ? null : cliWorkers.first);
+  final scanner = Scanner(config, store,
+      workers: cliWorkers.isEmpty ? null : cliWorkers.first);
 
   final loaded = await Scanner.loadCache(store);
   final server = ApiServer(store, scanner);
@@ -3037,7 +3656,8 @@ Future<void> main(List<String> args) async {
   stdout.writeln('  地址      http://127.0.0.1:${server.port}');
   stdout.writeln('  平台      ${Platform.operatingSystem}');
   stdout.writeln('  扫描范围  ${config.roots.join('  ')}');
-  stdout.writeln('  并发      ${scanner.poolWorkers} 个解码 worker / ${Platform.numberOfProcessors} 逻辑核 · 进程优先级 $priorityLabel');
+  stdout.writeln(
+      '  并发      ${scanner.poolWorkers} 个解码 worker / ${Platform.numberOfProcessors} 逻辑核 · 进程优先级 $priorityLabel');
   stdout.writeln('  缓存      ${loaded ? '${store.total} 个文件' : '无（首次全量扫描）'}');
   stdout.writeln('  端口      仅监听 127.0.0.1，不对外网开放');
   stdout.writeln('');
@@ -3080,7 +3700,8 @@ Future<void> main(List<String> args) async {
             return;
           }
           if (scanner.paused || scanner.running) {
-            kDirtyStats['guardSkip'] = ((kDirtyStats['guardSkip'] as int?) ?? 0) + 1;
+            kDirtyStats['guardSkip'] =
+                ((kDirtyStats['guardSkip'] as int?) ?? 0) + 1;
             retry?.cancel();
             retry = Timer(const Duration(seconds: 2), () {});
             return;

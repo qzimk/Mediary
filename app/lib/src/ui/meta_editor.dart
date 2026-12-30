@@ -323,7 +323,8 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
           // 行与行之间一条 1px 分隔线。只读那一组没有卡片也没有线，两者一眼分得开：
           // 有底的那块是能改的。
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 12),
+            // 下边给 12：最后一行的下划线不能贴着卡底（与只读块下边同档）。
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
             decoration: BoxDecoration(
               color: Pal.bg2,
               // 设计稿这张卡的圆角是 8；tokens 里只有 6 / 7 / 12 三档，没有 8，
@@ -365,36 +366,67 @@ class _MetaEditorPanelState extends State<MetaEditorPanel> {
   Widget _fieldRow(MetaFieldSpec spec, {FocusNode? focus}) {
     return Container(
       // 行高照设计稿 20:73 的「一行 36」：上下各 9，中间是 12 号字的 18 行盒。
+      // 时间行日历按钮布局占位压到 18（见下），整行仍是 36。
       // 每一行（含最后一行）都带一条底部细线——稿里 20:74…20:104 每个行框都有。
       padding: const EdgeInsets.symmetric(vertical: 9),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: Pal.line, width: Strokes.hairline)),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        // 基线对齐：输入框内部文字基线比盒子中线低，按中线对齐标签
+        // 会整体高出值一截。时间行靠收 padding 保持行高 36，不再出现
+        // 「标签被提起来、行没动」。
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
           // 标签栏与只读字段同一栏宽、同一套字：一张面板里的所有行
           // 都要落在同一条竖线上（见 [MetaFieldView.labelWidth]）。
+          // 栏宽跟字号缩放，与只读行同一公式，字号放大时两块不脱节。
           SizedBox(
-            width: mf.MetaFieldView.labelWidth,
-            child: Text(spec.label, style: mf.MetaFieldView.labelStyle),
+            width: mf.MetaFieldView.labelWidth *
+                (MediaQuery.textScalerOf(context)
+                        .scale(mf.MetaFieldView.labelFontSize) /
+                    mf.MetaFieldView.labelFontSize),
+            child: Text(spec.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mf.MetaFieldView.labelStyle),
           ),
           const SizedBox(width: mf.MetaFieldView.labelGap),
           Expanded(
-            child: Row(children: [
-              Expanded(child: _FieldBox(
-              controller: _editors[spec.field]!,
-              focusNode: focus,
-              hint: spec.hint ?? '未设置',
-              multi: spec.type == MetaFieldType.multiText,
-              // 回车即提交：改一项按一次回车，是这批字段最短的一条路径。
-              onSubmitted: (_) => _commit(),
-              )),
-              if (spec.type == MetaFieldType.dateTime) ...[
-                const SizedBox(width: Insets.sm),
-                DateTimePickButton(controller: _editors[spec.field]!, title: '选择${spec.label}', onPicked: () => setState(() {})),
+            child: Row(
+              // 内层基线对齐：这一版文字与标签同线（实机验证过）。
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Expanded(
+                  child: _FieldBox(
+                    controller: _editors[spec.field]!,
+                    focusNode: focus,
+                    hint: spec.hint ?? '未设置',
+                    multi: spec.type == MetaFieldType.multiText,
+                    // 回车即提交：改一项按一次回车，是这批字段最短的一条路径。
+                    onSubmitted: (_) => _commit(),
+                  ),
+                ),
+                if (spec.type == MetaFieldType.dateTime) ...[
+                  const SizedBox(width: Insets.sm),
+                  // 基线 Row 里按钮会被顶到行顶；视觉下移 3 让图标中心
+                  // 对齐文字字形中心（基线排版下字形坐在行盒偏下处，
+                  // 按行几何居中会显得图标偏上；下移 4 又偏下，实机定 3）。
+                  // 不动布局，经验见 docs/设计系统.md 信息栏对齐条。
+                  Transform.translate(
+                    offset: const Offset(0, 3),
+                    child: DateTimePickButton(
+                        controller: _editors[spec.field]!,
+                        title: '选择${spec.label}',
+                        size: 18,
+                        iconSize: 18,
+                        onPicked: () => setState(() {})),
+                  ),
+                ],
               ],
-            ]),
+            ),
           ),
         ],
       ),
@@ -511,7 +543,9 @@ class _FieldBox extends StatelessWidget {
         border: InputBorder.none,
         contentPadding: EdgeInsets.zero,
         hintText: hint,
-        hintStyle: TextStyle(fontSize: 12, color: Pal.text4),
+        // 提示字必须和值同一套字体/行高：裸 TextStyle 走系统字体，
+        // 基线比标签低一截，整列看起来就没对齐。
+        hintStyle: Tx.body2.copyWith(color: Pal.text4),
       ),
       onSubmitted: onSubmitted,
     );

@@ -130,7 +130,11 @@ class GalleryView extends StatelessWidget {
     Widget scrolled(Widget Function(BuildContext, ScrollController) builder,
             {bool bar = true}) =>
         wrap(reveal(ScrollMemory(
-            lib: lib, progressive: false, bar: bar, builder: builder)));
+            lib: lib,
+            progressive: false,
+            bar: bar,
+            timeTicks: true,
+            builder: builder)));
 
     // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
     // 视口附近的内容，预览与多选也能直接使用完整的本地结果集。

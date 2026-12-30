@@ -8,52 +8,56 @@ import 'dart:typed_data';
 
 import 'types.dart';
 
-Future<HttpText?> httpText(String url, {Duration? timeout, String method = 'GET', Map<String, String>? headers}) {
+/// 共享连接池：旧版每次请求新建 HttpClient、用完强制关闭，localhost
+/// 也要逐卡握手，缩略图/封面/波形一屏几十次。共享后 keep-alive 复用
+/// 连接；并发上限防一屏请求把服务事件循环冲垮。
+final HttpClient _client = HttpClient()
+  ..connectionTimeout = const Duration(seconds: 3)
+  ..idleTimeout = const Duration(seconds: 30)
+  ..maxConnectionsPerHost = 8;
+
+Future<HttpText?> httpText(String url,
+    {Duration? timeout, String method = 'GET', Map<String, String>? headers}) {
   return _guard(() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-    try {
-      final request = method.toUpperCase() == 'POST'
-          ? await client.postUrl(Uri.parse(url))
-          : await client.getUrl(Uri.parse(url));
-      headers?.forEach((key, value) => request.headers.set(key, value));
-      if (method.toUpperCase() == 'POST') request.headers.contentLength = 0;
-      final response = await request.close();
-      final body = await response.transform(utf8.decoder).join();
-      return HttpText(response.statusCode, body);
-    } finally {
-      client.close(force: true);
-    }
+    final request = method.toUpperCase() == 'POST'
+        ? await _client.postUrl(Uri.parse(url))
+        : await _client.getUrl(Uri.parse(url));
+    headers?.forEach((key, value) => request.headers.set(key, value));
+    if (method.toUpperCase() == 'POST') request.headers.contentLength = 0;
+    final response = await request.close();
+    final body = await response.transform(utf8.decoder).join();
+    return HttpText(response.statusCode, body);
   }, timeout);
 }
 
-Future<HttpBytes?> httpBytes(String url, {Duration? timeout, Map<String, String>? headers}) {
+Future<HttpBytes?> httpBytes(String url,
+    {Duration? timeout, Map<String, String>? headers}) {
   return _guard(() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-    try {
-      final request = await client.getUrl(Uri.parse(url));
-      headers?.forEach((key, value) => request.headers.set(key, value));
-      final response = await request.close();
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
-        builder.add(chunk);
-      }
-      return HttpBytes(response.statusCode, builder.takeBytes());
-    } finally {
-      client.close(force: true);
+    final request = await _client.getUrl(Uri.parse(url));
+    headers?.forEach((key, value) => request.headers.set(key, value));
+    final response = await request.close();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response) {
+      builder.add(chunk);
     }
+    return HttpBytes(response.statusCode, builder.takeBytes());
   }, timeout);
 }
 
 Future<T?> _guard<T>(Future<T> Function() body, Duration? timeout) async {
   try {
     final future = body();
-    return timeout == null ? await future : await future.timeout(timeout);
+    if (timeout == null) return await future;
+    // 超时只放弃等待；共享连接池不能 force close，迟到响应由
+    // HttpClient 自己收尾，localhost 服务不会因此泄漏连接。
+    return await future.timeout(timeout);
   } catch (_) {
     return null;
   }
 }
 
 /// 保留给诊断用：把一次失败翻译成人能读的一句话。
-String describeNetFailure(Object error) => error is SocketException ? '连接失败：${error.message}' : '$error';
+String describeNetFailure(Object error) =>
+    error is SocketException ? '连接失败：${error.message}' : '$error';
 
 Uint8List emptyBytes() => Uint8List(0);

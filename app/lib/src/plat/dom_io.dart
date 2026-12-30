@@ -57,12 +57,22 @@ String? hostHtmlProbing(
 /// 播放速率来自浏览器/系统的 rate，于是出现「大于 1 的倍速」。
 /// 现在每个句柄打开时显式把 rate 钉在 1.0，这是唯一可信的口径：
 /// 播放速率由应用决定，不由宿主环境继承。
-Player? _audioPlayer;
-int _audioGeneration = 0;
+/// 一路音频内核：播放器实例 + 代次。队列播放与卡片试听各一路，
+/// 试听开新句柄不许把队列那路的代次顶掉（顶掉后队列 clip 失效、
+/// 进度归零、声音被劫持，试听完也恢复不了）。
+class _ClipPool {
+  Player? _player;
+  int generation = 0;
 
-Player get _ap => _audioPlayer ??= Player(
-      configuration: const PlayerConfiguration(title: 'Mediary'),
-    );
+  Player get player => _player ??= Player(
+        configuration: const PlayerConfiguration(title: 'Mediary'),
+      );
+}
+
+final _queuePool = _ClipPool();
+final _snippetPool = _ClipPool();
+
+Player get _ap => _queuePool.player;
 
 /// 预热音频内核：第一次建 [Player] 会同步装载 libmpv / 建音频输出，实测把
 /// UI isolate 卡住约 100ms（`hb@..100`，S12 打开音频那一段最大的一帧就是它）。
@@ -75,16 +85,20 @@ void prewarmAudioEngine() {
   } catch (_) {}
 }
 
+/// [dedicated] 为卡片试听专用路：独立 Player、强制共享音频输出
+/// （不抢队列的 WASAPI 独占），与队列播放互不顶替。
 AudioClip? openAudioClip(
   String url, {
   double volume = 1,
   List<double> equalizer = const <double>[],
+  bool dedicated = false,
 }) {
   try {
-    final player = _ap;
-    final generation = ++_audioGeneration;
+    final pool = dedicated ? _snippetPool : _queuePool;
+    final player = pool.player;
+    final generation = ++pool.generation;
     var disposed = false;
-    bool active() => !disposed && generation == _audioGeneration;
+    bool active() => !disposed && generation == pool.generation;
 
     Future<void> applyEqualizer(List<double> gains) async {
       if (!active()) return;
@@ -102,7 +116,8 @@ AudioClip? openAudioClip(
     // 试图建视频输出（这台播放器没挂 VideoController），视频文件在
     // 左下角点播就播不了/无声（2026-12-28 桌面实测）。
     var wantPlay = false;
-    var fellBack = false;
+    // 试听路一开始就共享输出：独占被队列占着时不该先失败再回退。
+    var fellBack = dedicated;
     Future<void> openOnce({required bool shared}) async {
       final platform = player.platform;
       if (platform is NativePlayer) {
@@ -124,7 +139,7 @@ AudioClip? openAudioClip(
 
     Future<void> openWithFallback() async {
       try {
-        await openOnce(shared: false);
+        await openOnce(shared: dedicated);
       } catch (_) {
         // 独占残留（影幕视频播放器还占着 WASAPI）等失败：退共享重开一次，
         // 不能把错误吞掉让引擎以为在播、实际无声。
@@ -135,6 +150,11 @@ AudioClip? openAudioClip(
     }
 
     final ready = openWithFallback();
+    // open 完成前的 seek 必须排队：直接对没打开的 mpv seek 会被吞，
+    // 试听就从 0 播到片段终点（整段感的根源）。play 时先落 seek 再出声。
+    var readyDone = false;
+    double? pendingSeek;
+    unawaited(ready.then((_) => readyDone = true, onError: (_) {}));
     // mpv 异步报错（独占被占等）同样回退共享并按播放意图续播。
     final errSub = player.stream.error.listen((_) async {
       if (!active() || fellBack) return;
@@ -159,6 +179,13 @@ AudioClip? openAudioClip(
         wantPlay = true;
         await ready;
         if (!active() || !wantPlay) return;
+        final seekTo = pendingSeek;
+        pendingSeek = null;
+        if (seekTo != null) {
+          await player.seek(
+              Duration(milliseconds: (seekTo * 1000).round()));
+          if (!active() || !wantPlay) return;
+        }
         await player.setRate(rate);
         if (active() && wantPlay) await player.play();
       },
@@ -167,11 +194,14 @@ AudioClip? openAudioClip(
         if (active()) unawaited(player.pause());
       },
       seek: (seconds) {
-        if (active()) {
-          unawaited(
-            player.seek(Duration(milliseconds: (seconds * 1000).round())),
-          );
+        if (!active()) return;
+        if (!readyDone) {
+          pendingSeek = seconds;
+          return;
         }
+        unawaited(
+          player.seek(Duration(milliseconds: (seconds * 1000).round())),
+        );
       },
       setVolume: (v) {
         if (active()) unawaited(player.setVolume((v * 100).clamp(0, 100)));
@@ -188,7 +218,7 @@ AudioClip? openAudioClip(
       paused: () => !active() || !player.state.playing,
       dispose: () {
         if (disposed) return;
-        final ownsPlayer = generation == _audioGeneration;
+        final ownsPlayer = generation == pool.generation;
         disposed = true;
         wantPlay = false;
         unawaited(errSub.cancel());

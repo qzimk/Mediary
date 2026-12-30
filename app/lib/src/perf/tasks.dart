@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 
+import '../plat/files.dart' show cpuCount;
+
 /// 应用内任务分级调度。
 ///
 /// 为什么要有它：缩略图、预览取字节、视频首帧、PPT 栅格化以前全挤在一个
@@ -42,14 +44,15 @@ class TaskScheduler {
   /// 冷图按单路解码就是十几秒。解码本身在引擎侧异步线程上跑，4 路并发不会
   /// 占住 UI 线程；真正危险的是**纹理上传密度**，那条仍由 `ThumbPace` 按
   /// 时间闸控制，跟这里的解码并发是两件事。
-  final Map<TaskTier, int> limits = <TaskTier, int>{
+  // visible 按半核封顶 8（2026-12-30 缩略图对齐 Explorer）：旧值 3 路时
+  // 一屏 40 张冷图排队 4–10 秒，是「稍大一点 10 秒出不来」的主因。
+  // 解码在引擎/isolate 侧，纹理上传密度仍由 ThumbPace 时间闸单独管；
+  // 内存压力时 visible 降回 1（见 limitOf），重型条目仍走 bulk 串行。
+  late final Map<TaskTier, int> limits = <TaskTier, int>{
     TaskTier.focus: 1,
     TaskTier.interactive: 3,
-    // 预取 2 + 在屏 3（2026-12-27 视口出图慢）：冷解码在 isolate/引擎侧，
-    // 单路时一屏 40 张要串行等十几秒。重型条目仍由 _HeavyGate 限 1 路，
-    // 内存压力时 visible 降回 1（见 limitOf）。RSS 门禁明天手测复核。
-    TaskTier.prefetch: 2,
-    TaskTier.visible: 3,
+    TaskTier.prefetch: 3,
+    TaskTier.visible: (cpuCount ~/ 2).clamp(4, 8),
     TaskTier.bulk: 1,
   };
 
@@ -399,6 +402,9 @@ class TaskScheduler {
       if (calm || _pressure > 0 || _prefetchHold || hasFocus || _suspended) {
         return 0;
       }
+      // 可见区还有排队时预取不开新活：预取不得饿死可见区。
+      // 滚动期可见请求是 deferred 不入队，这条不影响滚动预取。
+      if (_queue[TaskTier.visible]!.isNotEmpty) return 0;
       return base;
     }
     if (tier == TaskTier.visible) {
@@ -676,8 +682,10 @@ class TaskScheduler {
     if (_suspended) return;
     _drain(TaskTier.focus);
     _drain(TaskTier.interactive);
-    _drain(TaskTier.prefetch);
+    // 可见区永远先于预取：旧顺序先放预取，停稳后预取与可见区抢
+    // CPU/PixelGate，用户看着的那屏反而最后出（2026-12-30 实机反馈）。
     _drain(TaskTier.visible);
+    _drain(TaskTier.prefetch);
     _drainBulk();
   }
 

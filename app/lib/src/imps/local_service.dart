@@ -123,14 +123,13 @@ class LocalService {
       if (query != null && query.isNotEmpty) 'q=${Uri.encodeComponent(query)}',
     ];
     final suffix = params.isEmpty ? '' : '?${params.join('&')}';
-    final body = await _getText('$_base/api/index$suffix',
+    // 取字节不取文本：62MB 载荷在 UI isolate 上 utf8 解码 + join 成大串
+    // 本身就是一堵；字节搬进 isolate 再解码+解析，UI 只收结果。
+    final res = await httpBytes('$_base/api/index$suffix',
         timeout: const Duration(seconds: 40));
-    if (body == null) return null;
-    // 解析必须离开 UI isolate：`?limit=all` 的载荷是 62MB / 18 万条，同步
-    // `jsonDecode` 会把界面钉住几百毫秒到几秒——扫描刚结束、界面正好要刷新的
-    // 那一刻最容易撞上，被读成「扫完卡一下」。`Isolate.run` 的返回值是转移而不是
-    // 深拷贝（Isolate.exit），所以搬出去几乎不额外花钱。
-    return Isolate.run(() => LocalIndexPage.parse(body));
+    if (res == null || res.status != 200) return null;
+    final bytes = res.bytes;
+    return Isolate.run(() => LocalIndexPage.parse(utf8.decode(bytes)));
   }
 
   /// 相似 / 重复图片分组。服务端按 dHash 聚类，这里只做传输与解析。
@@ -187,7 +186,8 @@ class LocalService {
     if (!await probe()) return false;
     final result = await httpText(
         '$_base/api/excludes/remove?p=${Uri.encodeComponent(path)}',
-        method: 'POST', timeout: const Duration(seconds: 8));
+        method: 'POST',
+        timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
@@ -222,15 +222,15 @@ class LocalService {
   /// 取消正在跑的那一轮索引。服务端不会把已经扫完的目录丢掉。
   static Future<bool> cancelScan() async {
     if (!await probe()) return false;
-    final result = await httpText('$_base/api/scan/cancel', method: 'POST', timeout: const Duration(seconds: 8));
+    final result = await httpText('$_base/api/scan/cancel',
+        method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
 
   /// 托盘菜单「暂停索引 / 恢复」：只挡下一层目录，不中断正在解码的一批。
   static Future<bool> setPaused(bool pause) async {
     if (!await probe()) return false;
-    final result = await httpText(
-        '$_base/api/${pause ? 'pause' : 'resume'}',
+    final result = await httpText('$_base/api/${pause ? 'pause' : 'resume'}',
         method: 'POST', timeout: const Duration(seconds: 8));
     return result?.status == 200;
   }
@@ -302,9 +302,22 @@ class LocalService {
     return result.bytes;
   }
 
+  /// 服务端缩略图成品：应用直读不到文件时的兜底，只收几十 KB JPEG，
+  /// 不整文件搬运。204/失败返回 null，调用方退回整文件冷解码。
+  static Future<Uint8List?> thumbBytes(String absPath, int width) async {
+    if (!await probe()) return null;
+    final result = await httpBytes(
+      '$_base/api/thumb?p=${Uri.encodeComponent(absPath)}&w=$width',
+      timeout: const Duration(seconds: 20),
+    );
+    if (result == null || result.status != 200) return null;
+    return result.bytes.isEmpty ? null : result.bytes;
+  }
+
   static Future<String?> readText(String absPath) async {
     if (!await probe()) return null;
-    final result = await httpText(fileUrl(absPath), timeout: const Duration(seconds: 15));
+    final result =
+        await httpText(fileUrl(absPath), timeout: const Duration(seconds: 15));
     if (result == null || result.status != 200) return null;
     return result.body;
   }
@@ -323,8 +336,9 @@ class LocalService {
   static Future<({bool settled, Uint8List? bytes})> coverOf(
       String absPath) async {
     if (!await probe()) return (settled: false, bytes: null);
-    final result =
-        await httpBytes('$_base/api/cover?p=${Uri.encodeComponent(absPath)}', timeout: const Duration(seconds: 8));
+    final result = await httpBytes(
+        '$_base/api/cover?p=${Uri.encodeComponent(absPath)}',
+        timeout: const Duration(seconds: 8));
     if (result == null) return (settled: false, bytes: null);
     if (result.status == 200) return (settled: true, bytes: result.bytes);
     // 204 = 服务端确认这个文件里没有可取的图，是最终答案。
@@ -448,6 +462,11 @@ class LocalScanState {
     this.cancelled = false,
     this.kind = '',
     this.doneDrives = const [],
+    this.phase = '',
+    this.runId = 0,
+    this.found = 0,
+    this.queuedDrives = const [],
+    this.error = '',
   });
 
   final bool scanning;
@@ -462,14 +481,56 @@ class LocalScanState {
   final String kind;
   final List<String> doneDrives;
 
+  /// 状态机阶段：queued/scanning/finalizing/done/cancelled/failed。
+  /// 老服务不报时为空，按 scanning/cancelled 兜底。
+  final String phase;
+  final int runId;
+
+  /// 本轮已确认数（单调）；files 含其它盘 preserved，重扫时会回落，
+  /// 横幅只显示 found，免得数字摆上摆下。
+  final int found;
+  final List<String> queuedDrives;
+  final String error;
+
+  bool get isTerminal =>
+      phase == 'done' ||
+      phase == 'cancelled' ||
+      phase == 'failed' ||
+      (phase.isEmpty && !scanning);
+
+  LocalScanState withFound(int f) => LocalScanState(
+        scanning: scanning,
+        files: files,
+        dirs: dirs,
+        current: current,
+        drive: drive,
+        paused: paused,
+        cancelled: cancelled,
+        kind: kind,
+        doneDrives: doneDrives,
+        phase: phase,
+        runId: runId,
+        found: f,
+        queuedDrives: queuedDrives,
+        error: error,
+      );
+
   String get summary {
+    final shown = found > 0 ? found : files;
+    final queue =
+        queuedDrives.isEmpty ? '' : ' · ${queuedDrives.join('/')} 盘排队';
+    if (phase == 'failed') return '索引失败${error.isEmpty ? '' : '：$error'}';
+    if (phase == 'cancelled' || cancelled) {
+      return '已取消 · 本轮已找到 $shown 个';
+    }
+    if (phase == 'finalizing') return '正在收尾 · 本轮已找到 $shown 个$queue';
+    if (phase == 'queued') return '排队等待索引$queue';
     if (scanning) {
       final name = current.isEmpty ? '正在遍历磁盘' : current.split('/').last;
       final where = drive.isEmpty ? '' : '$drive 盘 · ';
       final hold = paused ? '已暂停 · ' : '';
-      return '${hold}正在索引 $where已找到 $files 个 · $name';
+      return '${hold}正在索引 $where本轮已找到 $shown 个 · $name$queue';
     }
-    if (cancelled) return '已取消 · 已索引 $files 个';
     return drive.isEmpty ? '已索引 $files 个文件' : '$drive 盘已索引 $files 个文件';
   }
 
@@ -486,6 +547,12 @@ class LocalScanState {
         cancelled: map['cancelled'] == true,
         kind: (map['kind'] as String?) ?? '',
         doneDrives: ((map['doneDrives'] as List?) ?? const []).cast<String>(),
+        phase: (map['phase'] as String?) ?? '',
+        runId: _asInt(map['runId']),
+        found: _asInt(map['found']),
+        queuedDrives:
+            ((map['queuedDrives'] as List?) ?? const []).cast<String>(),
+        error: (map['error'] as String?) ?? '',
       );
     } catch (_) {
       return null;
@@ -972,5 +1039,20 @@ class DupReport {
     }
     return DupReport(
         scanned: (map['scanned'] as num?)?.toInt() ?? 0, groups: groups);
+  }
+}
+
+/// 横幅计数单调守卫：同一 runId 内只增不减。服务端已保证单调，
+/// 这里防旧服务/混口径回包让数字倒退；新 runId 才允许从 0 起。
+class ScanProgressGuard {
+  int _runId = -1;
+  int _shown = 0;
+  LocalScanState apply(LocalScanState state) {
+    if (state.runId != _runId) {
+      _runId = state.runId;
+      _shown = 0;
+    }
+    if (state.found > _shown) _shown = state.found;
+    return state.withFound(_shown);
   }
 }

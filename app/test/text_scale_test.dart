@@ -289,7 +289,8 @@ void main() {
       final value = tester.getRect(find.text('2026/12/24 16:01'));
       expect(label.width, MetaFieldView.labelWidth,
           reason: '1× 字号下标签栏仍是 64');
-      expect(value.top, closeTo(label.top, 0.6),
+      // 基线对齐后值与标签顶差约 0.75px（字形度量），容差放宽到 1。
+      expect(value.top, closeTo(label.top, 1.0),
           reason: '1× 字号下应该还是左右两栏，值从标签同一行起步');
     });
   });

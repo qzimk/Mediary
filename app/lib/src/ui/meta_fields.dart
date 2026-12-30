@@ -229,7 +229,9 @@ class MetaFieldView extends StatelessWidget {
       return Padding(
         padding: EdgeInsets.symmetric(vertical: 5, horizontal: inset),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          // 与可编辑行同口径：基线对齐，标签与值的字落在同一条线上。
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
           children: [
             SizedBox(
               width: labelW,

@@ -469,17 +469,9 @@ class _AudioLine extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(
           children: [
-            Container(
-              width: 30,
-              height: 30,
-              decoration: BoxDecoration(
-                color: Pal.bg2,
-                borderRadius: BorderRadius.circular(Radii.pill),
-                border: Border.all(color: Pal.line, width: Strokes.hairline),
-              ),
-              child: Icon(Icons.play_arrow_rounded,
-                  size: 16, color: Pal.text2),
-            ),
+            // 真试听按钮，不是装饰：点它只播试听段、不入队；
+            // 点行其余部分才是打开。
+            AuditionButton(item: item, dense: true),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

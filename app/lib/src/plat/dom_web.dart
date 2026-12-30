@@ -144,7 +144,12 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
   }
 }
 
-AudioClip? openAudioClip(String url, {double volume = 1}) {
+AudioClip? openAudioClip(
+  String url, {
+  double volume = 1,
+  List<double> equalizer = const <double>[],
+  bool dedicated = false,
+}) {
   try {
     final el = web.HTMLAudioElement();
     el.setAttribute('src', url);

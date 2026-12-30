@@ -469,6 +469,13 @@ class _MiniThumbState extends State<MiniThumb>
   Timer? _iconRetry;
   int _iconTries = 0;
 
+  /// 可见卡片自检：停稳后图还没来就周期性重发，有上限退避。
+  /// 兜 deferred 信号丢失/请求被吞——不许靠用户再滚一次才出图。
+  Timer? _watchdog;
+  int _watchdogTries = 0;
+  int _deferredTries = 0;
+  bool _loading = false;
+
   /// 缩略图已定论出不来（2026-12-28 业主纠正）：能出缩略图的等
   /// 缩略图替掉骨架占位，**不许**提前并行问图标顶上；定论无图
   /// 才落应用图标（本机已装真图标优先，取不到内置真图）。
@@ -530,6 +537,7 @@ class _MiniThumbState extends State<MiniThumb>
   @override
   void dispose() {
     _iconRetry?.cancel();
+    _watchdog?.cancel();
     _endFade();
     _fade.dispose();
     _releaseHold();
@@ -575,6 +583,10 @@ class _MiniThumbState extends State<MiniThumb>
     _iconBytes = null;
     _iconRetry?.cancel();
     _iconTries = 0;
+    _watchdog?.cancel();
+    _watchdogTries = 0;
+    _deferredTries = 0;
+    _loading = false;
     _thumbConcluded = false;
     _srcW = null;
     _fade.value = 0;
@@ -587,7 +599,25 @@ class _MiniThumbState extends State<MiniThumb>
     _load();
   }
 
+  void _armWatchdog() {
+    if (!mounted) return;
+    _watchdog?.cancel();
+    if (_bytes != null || _failed || _watchdogTries >= 5) return;
+    // 4 秒一检、最多 5 次：不是忙轮询，是给丢失的唤醒信号兜底。
+    _watchdog = Timer(const Duration(seconds: 4), () {
+      if (!mounted || _bytes != null || _failed) return;
+      if (ThumbEngine.scrubbing || widget.thumbs.handBusy) {
+        _armWatchdog();
+        return;
+      }
+      _watchdogTries++;
+      _load();
+    });
+  }
+
   Future<void> _load() async {
+    if (_loading) return;
+    _loading = true;
     final item = widget.item;
     try {
       final result = await widget.thumbs.request(item, surface: widget.surface);
@@ -601,7 +631,15 @@ class _MiniThumbState extends State<MiniThumb>
         // 200ms 而不是 350ms：预取通常在 100–200ms 内就把成品放进缓存/挂上
         // pending，补取越早，滚动中看到图的时间越早；成本只是一次磁盘负查询。
         Future<void>.delayed(const Duration(milliseconds: 200), () {
-          if (mounted && _bytes == null && !_failed) _load();
+          // 上限封顶：手势状态若卡死不释放，200ms 空转不许无限跑；
+          // 之后靠看门狗 4 秒一检。
+          if (mounted &&
+              _bytes == null &&
+              !_failed &&
+              _deferredTries < 25) {
+            _deferredTries++;
+            _load();
+          }
         });
         return;
       }
@@ -642,7 +680,21 @@ class _MiniThumbState extends State<MiniThumb>
       } else {
         ThumbPace.schedule(apply);
       }
-    } catch (e, st) {}
+    } catch (e, st) {
+      // 请求抛错不许静默停在占位：退避重试，有上限，终态落失败占位。
+      if (mounted && item.id == widget.item.id && _watchdogTries < 5) {
+        _watchdogTries++;
+        _watchdog?.cancel();
+        _watchdog = Timer(Duration(seconds: 1 << _watchdogTries), () {
+          if (mounted && _bytes == null && !_failed) _load();
+        });
+      } else if (mounted && item.id == widget.item.id) {
+        setState(() => _failed = true);
+      }
+    } finally {
+      _loading = false;
+      _armWatchdog();
+    }
   }
 
   /// 第二档图标取不到不能停在占位图：旧服务 404/服务未连属未定论，
@@ -1244,9 +1296,11 @@ Widget appMenuDivider() => Padding(
       child: Divider(height: 1, color: Pal.line),
     );
 
-/// 菜单小节标题（排序方式/分组方式这类）。
+/// 菜单小节标题（排序方式/分组方式这类）。左缘与菜单项图标底块对齐
+/// （浮层内边距 6 + 这里 10 = 菜单项 6 + 10），下距大于标题自身行高
+/// 的一半，标题与首项不贴。
 Widget appMenuHeader(String label) => Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
       child: Text(label, style: Tx.faint.copyWith(letterSpacing: 1.4)),
     );
 
@@ -1268,12 +1322,16 @@ Widget appMenuItem({
   final fg = danger
       ? Pal.danger
       : (checked ? Pal.text : Pal.text2);
+  // 双行项（带 subtitle）比单行疏一档：单行 38 高是排序菜单的密度，
+  // 双行内容约 34 高还塞 38 就是贴。双行 52 高、上下各退 9，
+  // 行与行之间靠内边距分开，不另加分隔线。
+  final twoLine = subtitle != null;
   return MenuItemButton(
     style: menuItemStyle().copyWith(
-      padding: const WidgetStatePropertyAll(
-          EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(
+          horizontal: 10, vertical: twoLine ? 9 : 5)),
       minimumSize:
-          WidgetStatePropertyAll(Size(width ?? 0, 38)),
+          WidgetStatePropertyAll(Size(width ?? 0, twoLine ? 52 : 38)),
       textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 13, color: fg)),
     ),
     leadingIcon: Container(
@@ -1305,12 +1363,16 @@ Widget appMenuItem({
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-              const SizedBox(height: 2),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(height: 1.25)),
+              const SizedBox(height: 3),
               Text(subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: Pal.text4)),
+                  style:
+                      TextStyle(fontSize: 11, color: Pal.text4, height: 1.35)),
             ],
           ),
   );

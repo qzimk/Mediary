@@ -48,6 +48,35 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 60));
   });
 
+  test('可见区排队时预取不开新活，可见区先跑', () async {
+    final scheduler = TaskScheduler.instance;
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final started = <String>[];
+    // 先塞满 visible 并发，再排一个 visible，预取应被压住。
+    final blockers = <Future<int>>[
+      for (var i = 0; i < scheduler.limits[TaskTier.visible]!; i++)
+        scheduler.visible(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          return i;
+        }),
+    ];
+    final visible = scheduler.visible(() async {
+      started.add('visible');
+      return 1;
+    });
+    final prefetch = scheduler.run(TaskTier.prefetch, () async {
+      started.add('prefetch');
+      return 2;
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(started, isEmpty,
+        reason: '可见区还在排队，预取不许抢 CPU/PixelGate');
+    expect(await visible, 1);
+    expect(await prefetch, 2);
+    expect(started.first, 'visible');
+    await Future.wait(blockers);
+  });
+
   testWidgets('松手冷却：连续拖拽的间隙里不立刻挂回真卡', (tester) async {
     // 先让交互窗口过期，避免上一个用例的余温影响这里。
     await tester.pump(const Duration(milliseconds: 300));

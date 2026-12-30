@@ -3,13 +3,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
 import 'package:mediary/src/design/tokens.dart';
+import 'package:flutter/services.dart';
+import 'package:mediary/main.dart';
+import 'package:mediary/src/library.dart';
+import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
+import 'package:mediary/src/thumbs.dart';
+import 'package:mediary/src/ui/settings.dart';
 import 'package:mediary/src/ui/common.dart';
 
 void main() {
   group('DisplayScale 统一标尺', () {
-    test('界面比例步距 ±10%，密度步距对称收敛', () {
-      expect(DisplayScale.ui, [0.9, 1.0, 1.1]);
+    test('界面比例小/中/大三档，密度步距对称收敛', () {
+      expect(DisplayScale.ui, [1.0, 1.4, 1.75]);
       expect(DisplayScale.density[1], 1.0);
       // 紧凑与宽松近互倒数：一档下去再上来回到原尺寸附近。
       expect(DisplayScale.density[0] * DisplayScale.density[2],
@@ -19,11 +25,143 @@ void main() {
       expect(DisplayScale.density[2], lessThan(1.2));
     });
 
-    test('clampUi 夹回最近档', () {
-      expect(DisplayScale.clampUi(0.5), 0.9);
-      expect(DisplayScale.clampUi(0.96), 1.0);
-      expect(DisplayScale.clampUi(2.0), 1.1);
+    test('clampUi 夹回最近档，旧 90%/110% 存档回小档', () {
+      expect(DisplayScale.clampUi(0.9), 1.0);
+      expect(DisplayScale.clampUi(1.1), 1.0);
+      expect(DisplayScale.clampUi(1.25), 1.4);
+      expect(DisplayScale.clampUi(1.5), 1.75, reason: '旧大档迁新大档，不误降中档');
+      expect(DisplayScale.clampUi(2.0), 1.75);
     });
+
+    for (final (label, w) in [
+      ('中档 140% 窄窗', 1280 / 1.4 - 56),
+      ('大档 175% 1080p', 1920 / 1.75 - 56),
+      ('极窄主区', 459.0),
+    ]) {
+      testWidgets('$label：设置页窗口内重排无溢出', (tester) async {
+        tester.view.physicalSize = Size(w, 617);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        final thumbs = ThumbEngine();
+        final lib = Library(thumbs)..uiScale = 1.75;
+        await tester.pumpWidget(MaterialApp(
+          theme: mediaryTheme(),
+          home: Scaffold(body: SettingsPage(lib: lib, thumbs: thumbs)),
+        ));
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.scrollUntilVisible(find.text('大 175%'), 300,
+            scrollable: find.byType(Scrollable).first);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('中 140%'), findsOneWidget);
+        expect(tester.getRect(find.text('大 175%')).right,
+            lessThanOrEqualTo(w + 0.5));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        lib.dispose();
+        // 交互闸门按真实时钟续期，fake pump 推进不了它。
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 600)));
+        await tester.pump(const Duration(seconds: 9));
+      });
+    }
+
+    for (final (label, size) in [
+      ('中档 140% 窄窗', const Size(1280 / 1.4, 800 / 1.4)),
+      ('大档 175% 1080p', const Size(1920 / 1.75, 1080 / 1.75)),
+    ]) {
+      testWidgets('$label：Shell 自动收栏窗口内重排', (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('mediary/tray'),
+          (_) async => null,
+        );
+        final thumbs = ThumbEngine();
+        final lib = Library(thumbs);
+        lib.items = [
+          MediaItem(
+              sourceId: 't',
+              rel: 'a.jpg',
+              name: 'a.jpg',
+              dir: 'fixture',
+              kind: MediaKind.image,
+              size: 1,
+              modified: DateTime(2026)),
+        ];
+        lib.setPage('drive:C'); lib.setPage('path:C:/Users');
+        await tester.pumpWidget(
+            MaterialApp(theme: mediaryTheme(), home: Shell(lib: lib, thumbs: thumbs)));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.widget<Sidebar>(find.byType(Sidebar).first).collapsed,
+            isTrue,
+            reason: '逻辑宽 <1120 必须自动收左栏');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 600)));
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pump(const Duration(seconds: 2));
+        lib.dispose();
+      });
+    }
+  });
+
+  group('UiScale 真实缩放路径（builder 紧约束回归）', () {
+    test('PC 默认小比例 100%', () {
+      final thumbs = ThumbEngine();
+      final lib = Library(thumbs);
+      expect(lib.uiScale, 1.0);
+      lib.dispose();
+    });
+
+    // 旧测试直接按缩小后逻辑尺寸泵 Shell，绕过了 main builder 的
+    // Transform，紧约束盖掉 SizedBox 宽的 bug 测不出来（2026-12-30
+    // 用户实机：140%/175% 内容怼出窗口）。这里走 UiScale 真路径，
+    // 窗口取用户实机 2228×1254 物理像素、DPI 125%。
+    for (final scale in [1.4, 1.75]) {
+      testWidgets('比例 $scale：Shell 与设置控件都在窗口内', (tester) async {
+        tester.view.physicalSize = const Size(2228, 1254);
+        tester.view.devicePixelRatio = 1.25;
+        addTearDown(tester.view.reset);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('mediary/tray'),
+          (_) async => null,
+        );
+        final thumbs = ThumbEngine();
+        final lib = Library(thumbs)..uiScale = scale;
+        lib.setPage('settings');
+        await tester.pumpWidget(MaterialApp(
+          theme: mediaryTheme(),
+          builder: (context, child) => UiScale(scale: scale, child: child!),
+          home: Shell(lib: lib, thumbs: thumbs),
+        ));
+        await tester.pump(const Duration(milliseconds: 300));
+        const winW = 2228 / 1.25;
+        expect(tester.getRect(find.byType(Shell)).right,
+            lessThanOrEqualTo(winW + 0.5),
+            reason: 'Shell 排版宽必须先除倍率再放大，右缘贴窗口');
+        for (var i = 0;
+            i < 20 && find.text('大 175%').evaluate().isEmpty;
+            i++) {
+          await tester.drag(find.byType(ListView).last, const Offset(0, -400));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(find.text('大 175%'), findsOneWidget);
+        expect(tester.getRect(find.text('大 175%')).right,
+            lessThanOrEqualTo(winW + 0.5));
+        expect(tester.getRect(find.text('表格')).right,
+            lessThanOrEqualTo(winW + 0.5));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 600)));
+        await tester.pump(const Duration(seconds: 11));
+        lib.dispose();
+      });
+    }
   });
 
   group('appMenuItem 美化水平', () {

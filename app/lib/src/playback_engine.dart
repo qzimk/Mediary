@@ -271,6 +271,38 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
     notifyListeners();
   }
 
+  /// 试听/试放让位：卡片小播放不入队、不改队列当前项，只把正在响的
+  /// 队列播放临时暂停。返回 true 表示确实暂停了，片段结束时调用方
+  /// 须 [resumeAfterSnippet] 恢复；本来就暂停则什么都不动。
+  bool suspendForSnippet() {
+    if (!playing) return false;
+    if (stageActive && onStageToggle != null) {
+      onStageToggle!();
+      return true;
+    }
+    final c = _clip;
+    if (c == null) return false;
+    c.pause();
+    playing = false;
+    notifyListeners();
+    return true;
+  }
+
+  /// 片段结束恢复被 [suspendForSnippet] 暂停的队列播放。当前项已换
+  /// （用户中途点了别的）时不恢复，免得把用户的新意图顶掉。
+  void resumeAfterSnippet(String? itemId) {
+    if (current?.id != itemId || playing) return;
+    if (stageActive && onStageToggle != null) {
+      onStageToggle!();
+      return;
+    }
+    final c = _clip;
+    if (c == null) return;
+    c.play();
+    playing = true;
+    notifyListeners();
+  }
+
   void seek(double seconds) {
     if (dur <= 0) return;
     final target = seconds.clamp(0.0, dur);

@@ -104,6 +104,26 @@ Future<Uint8List?> readFileRange(String path, int offset, int length) async {
   }
 }
 
+/// 桌面直读本地文件字节（缩略图冷解码用）：文件就在本机，绕开索引
+/// 服务的 HTTP 整文件搬运——服务单进程不该是缩略图吞吐上限。
+/// [maxBytes] 只读前缀；失败返回 null，调用方退回索引服务。
+/// 逻辑核数：并发档位按核数定，不写死。
+int get cpuCount => Platform.numberOfProcessors;
+
+Future<Uint8List?> readLocalBytes(String path, {int? maxBytes}) async {
+  try {
+    final file = File(path);
+    if (maxBytes == null) return await file.readAsBytes();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead(0, maxBytes)) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  } catch (_) {
+    return null;
+  }
+}
+
 /// 桌面播放直读原文件路径交给 libmpv，不绕索引服务 HTTP：
 /// 服务没起/没缓存时，顺路径照样播得到原文件。
 String? directMediaSource(String absPath) => absPath;

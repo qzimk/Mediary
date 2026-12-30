@@ -56,6 +56,8 @@ class _MediaCardState extends State<MediaCard> {
 
   @override
   void dispose() {
+    // 卡片滚出/被回收：试放立即停，不留后台解码。
+    VideoTrial.instance.stopIfPlaying(widget.item);
     widget.lib.selectionRev.removeListener(_onSelectionChanged);
     super.dispose();
   }
@@ -168,19 +170,84 @@ class _MediaCardState extends State<MediaCard> {
                       }),
                     ),
 
+                    // 视频卡内试放：点小播放就在卡里放 10 秒，不入队、
+                    // 不开影幕；再点停止。双击卡片其余部分才是打开。
                     if (item.kind == MediaKind.video)
-                      Center(
-                        child: Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: Pal.mediaScrimSoft,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Pal.veilFirm),
-                          ),
-                          child: Icon(Icons.play_arrow_rounded,
-                              size: 22, color: Pal.inkHigh),
-                        ),
+                      ListenableBuilder(
+                        listenable: VideoTrial.instance,
+                        builder: (context, _) {
+                          final trial = VideoTrial.instance;
+                          final playing = trial.isPlaying(item);
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (playing)
+                                Video(
+                                  controller: VideoKernel.controller,
+                                  fit: BoxFit.cover,
+                                  fill: Colors.black,
+                                  filterQuality: FilterQuality.low,
+                                  controls: NoVideoControls,
+                                  wakelock: false,
+                                ),
+                              Center(
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () async {
+                                      final ok = await trial.toggle(item);
+                                      if (!ok && context.mounted) {
+                                        widget.lib.toast(
+                                            '这段视频不能在卡片内试放（隔离名单或无本地路径）');
+                                      }
+                                    },
+                                    child: SizedBox(
+                                      width: 44,
+                                      height: 44,
+                                      child: Center(
+                                        child: Container(
+                                          width: 38,
+                                          height: 38,
+                                          decoration: BoxDecoration(
+                                            color: playing
+                                                ? Pal.accent
+                                                : Pal.mediaScrimSoft,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                                color: Pal.veilFirm),
+                                          ),
+                                          child: Icon(
+                                            playing
+                                                ? Icons.stop_rounded
+                                                : Icons.play_arrow_rounded,
+                                            size: 22,
+                                            color: playing
+                                                ? Pal.onAccent
+                                                : Pal.inkHigh,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (playing)
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: LinearProgressIndicator(
+                                    value: trial.progress,
+                                    minHeight: 2,
+                                    backgroundColor: Pal.mediaScrimSoft,
+                                    valueColor:
+                                        AlwaysStoppedAnimation(Pal.accent),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
                       ),
 
                     // 时长胶囊只给视频/动图这类「画面里看不出来」的东西。音频卡把时长

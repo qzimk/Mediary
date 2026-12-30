@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -263,6 +264,56 @@ final bool kTracePointer = traceEnabled;
 
 String _pt(PointerEvent e) =>
     '${e.position.dx.toStringAsFixed(0)},${e.position.dy.toStringAsFixed(0)}';
+
+/// 界面比例整树缩放：逻辑尺寸除以倍率排版、再放大绘制，边界顺窗口。
+///
+/// 为什么要 Align 松一层约束：builder 处是窗口的紧约束，直接
+/// Transform+SizedBox(宽/倍率) 时 SizedBox 的宽被紧约束盖掉，内容按
+/// 未缩放宽排版再放大，右/下直接怼出窗口（140%/175% 实测）。
+/// Align 把约束松开，SizedBox 才真按缩小后的逻辑尺寸排版重排。
+class UiScale extends StatelessWidget {
+  const UiScale(
+      {super.key,
+      required this.scale,
+      this.debugTextScale,
+      required this.child});
+  final double scale;
+  final double? debugTextScale;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    var data = mq;
+    if (debugTextScale != null) {
+      data = data.copyWith(textScaler: TextScaler.linear(debugTextScale!));
+    }
+    if (scale == 1.0) return MediaQuery(data: data, child: child);
+    data = data.copyWith(
+      size: mq.size / scale,
+      devicePixelRatio: mq.devicePixelRatio * scale,
+      padding: mq.padding / scale,
+      viewPadding: mq.viewPadding / scale,
+      viewInsets: mq.viewInsets / scale,
+      systemGestureInsets: mq.systemGestureInsets / scale,
+    );
+    return MediaQuery(
+      data: data,
+      child: Transform.scale(
+        scale: scale,
+        alignment: Alignment.topLeft,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: mq.size.width / scale,
+            height: mq.size.height / scale,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class MediaryApp extends StatefulWidget {
   const MediaryApp({super.key, this.initialFile});
@@ -671,10 +722,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         lib.notify();
         break;
       }
-      lib.localScanning = state.scanning;
-      lib.localNote = state.summary;
+      lib.localScanning = !state.isTerminal || state.queuedDrives.isNotEmpty;
+      lib.localNote = lib.stableScanNote(state);
       lib.notify();
-      if (!state.scanning) break;
+      if (state.isTerminal && state.queuedDrives.isEmpty) break;
     }
     if (mounted && lib.localOnline) await lib.refreshLocal();
   }
@@ -685,6 +736,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
     return MaterialApp(
       title: 'Mediary',
       debugShowCheckedModeBanner: false,
+      // 中文界面：框架控件（日历星期/月份等）跟中文走。
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: mediaryTheme(),
       // 换主题要「立刻」：Material 默认给主题切换做 200ms 插值，而我们的
       // Pal.* 是全局直读，自定义控件会瞬间换色、Material 控件却在中间态，
@@ -716,33 +771,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
             return _scaleCacheChild!;
           }
           _scaleCacheKey = cacheKey;
-          var data = mq;
-          if (_debugTextScale != null) {
-            data =
-                data.copyWith(textScaler: TextScaler.linear(_debugTextScale!));
-          }
-          if (scale == 1.0) {
-            return _scaleCacheChild = MediaQuery(data: data, child: child!);
-          }
-          data = data.copyWith(
-            size: mq.size / scale,
-            devicePixelRatio: mq.devicePixelRatio * scale,
-            padding: mq.padding / scale,
-            viewPadding: mq.viewPadding / scale,
-            viewInsets: mq.viewInsets / scale,
-            systemGestureInsets: mq.systemGestureInsets / scale,
-          );
-          return _scaleCacheChild = MediaQuery(
-            data: data,
-            child: Transform.scale(
-              scale: scale,
-              alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: mq.size.width / scale,
-                height: mq.size.height / scale,
-                child: child,
-              ),
-            ),
+          return _scaleCacheChild = UiScale(
+            scale: scale,
+            debugTextScale: _debugTextScale,
+            child: child!,
           );
         },
       ),
@@ -773,6 +805,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         behavior: HitTestBehavior.translucent,
         onPointerDown: (_) => TaskScheduler.instance.noteInteraction(),
         onPointerSignal: (_) => TaskScheduler.instance.noteInteraction(),
-        child: Shell(lib: lib, thumbs: thumbs, initialFile: widget.initialFile),
+        child: WindowResizeFrame(
+            child: Shell(
+                lib: lib, thumbs: thumbs, initialFile: widget.initialFile)),
       );
 }

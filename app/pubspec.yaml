@@ -1,13 +1,16 @@
 name: mediary
 description: Mediary — universal digital media library (MVP)
 publish_to: none
-version: 0.3.3+10
+version: 0.3.4+11
 
 environment:
   sdk: ">=3.6.0 <4.0.0"
 
 dependencies:
   flutter:
+    sdk: flutter
+  # 框架日历（CalendarDatePicker）的星期/月份中文靠它。
+  flutter_localizations:
     sdk: flutter
   web: ^1.1.0
   markdown: ^7.3.1

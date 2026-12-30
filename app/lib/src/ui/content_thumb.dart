@@ -145,9 +145,11 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
   }
 }
 
-/// Play / stop the chosen segment right on the card.
-class _AuditionButton extends StatelessWidget {
-  const _AuditionButton({required this.item, required this.dense});
+/// 卡片小播放：只播试听段落，不入播放队列、不开影幕。再点停止。
+/// 命中区至少 40px（视觉圆不变）：26px 的圆太容易点偏到卡片上，
+/// 点偏就是打开影幕+入队整段播，语义全错。
+class AuditionButton extends StatelessWidget {
+  const AuditionButton({required this.item, required this.dense});
   final MediaItem item;
   final bool dense;
 
@@ -164,17 +166,23 @@ class _AuditionButton extends StatelessWidget {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => player.toggle(item),
-            child: Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                color: playing ? Pal.accent : Pal.mediaScrim,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                size: dense ? 16 : 20,
-                color: playing ? Pal.onAccent : Pal.inkHigh,
+            child: SizedBox(
+              width: size < 40 ? 40 : size,
+              height: size < 40 ? 40 : size,
+              child: Center(
+                child: Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    color: playing ? Pal.accent : Pal.mediaScrim,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    size: dense ? 16 : 20,
+                    color: playing ? Pal.onAccent : Pal.inkHigh,
+                  ),
+                ),
               ),
             ),
           ),
@@ -449,6 +457,8 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 上次请求被「滚动/拖动中」挡下来了。松手后要补一次，否则拖动过程中
   /// 建出来的卡片会一直停在占位状态——它们不会因为滚动结束而自动重建。
   bool _deferred = false;
+  Timer? _watchdog;
+  int _watchdogTries = 0;
   Timer? _iconRetry;
   int _iconTries = 0;
   /// 缩略图/内容图已定论出不来，才许落应用图标（2026-12-28 业主
@@ -460,10 +470,32 @@ class _ContentThumbState extends State<ContentThumb> {
     super.initState();
     ThumbEngine.scrollSignal.addListener(_onScrollIdle);
     _load();
+    _armWatchdog();
+  }
+
+  /// 可见卡片自检：deferred 唤醒信号丢失时周期性补取，有上限。
+  void _armWatchdog() {
+    if (!mounted) return;
+    _watchdog?.cancel();
+    if (_watchdogTries >= 5) return;
+    _watchdog = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      final waiting = _deferred || (!_ready && _previewBytes == null);
+      if (!waiting) return;
+      if (ThumbEngine.scrubbing || widget.thumbs.handBusy) {
+        _armWatchdog();
+        return;
+      }
+      _watchdogTries++;
+      _deferred = false;
+      _load();
+      _armWatchdog();
+    });
   }
 
   @override
   void dispose() {
+    _watchdog?.cancel();
     _iconRetry?.cancel();
     ThumbEngine.scrollSignal.removeListener(_onScrollIdle);
     super.dispose();
@@ -486,8 +518,10 @@ class _ContentThumbState extends State<ContentThumb> {
     _iconBytes = null;
     _iconRetry?.cancel();
     _iconTries = 0;
+    _watchdogTries = 0;
     _thumbConcluded = false;
     _load();
+    _armWatchdog();
   }
 
   Future<void> _load() async {
@@ -1170,7 +1204,7 @@ class _ContentThumbState extends State<ContentThumb> {
                   )
                 : _disc(side),
           ),
-          _AuditionButton(item: item, dense: side < 96),
+          AuditionButton(item: item, dense: side < 96),
         ],
       ),
     );
@@ -1284,7 +1318,7 @@ class _ContentThumbState extends State<ContentThumb> {
               ),
             ),
           ),
-        if (!compact) Center(child: _AuditionButton(item: item, dense: !big)),
+        if (!compact) Center(child: AuditionButton(item: item, dense: !big)),
       ],
     );
   }
@@ -1333,7 +1367,7 @@ class _ContentThumbState extends State<ContentThumb> {
             ),
           ),
           Center(
-            child: _AuditionButton(item: item, dense: widget.dense),
+            child: AuditionButton(item: item, dense: widget.dense),
           ),
           if (showTitle && item.duration != null && item.duration! > 0)
             Positioned(

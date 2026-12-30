@@ -164,6 +164,7 @@ class ScrollMemory extends StatefulWidget {
     this.bottomInset = 0,
     this.progressive = true,
     this.bar = true,
+    this.timeTicks = false,
   });
 
   final Library lib;
@@ -188,6 +189,10 @@ class ScrollMemory extends StatefulWidget {
   /// 内容量本来就小且自成一体，接上这套会变成滚到底莫名其妙多出一批，
   /// 还会弹出「正在载入下一批」的回执，所以那两个页面显式传 false。
   final bool progressive;
+
+  /// 是否在滚动条上画时间轴年份刻度与日期气泡。只属于文件视图：
+  /// PDF、文稿、设置、首页的滚动条滚的不是时间，画上去是串台。
+  final bool timeTicks;
 
   @override
   State<ScrollMemory> createState() => _ScrollMemoryState();
@@ -707,6 +712,7 @@ class _ScrollMemoryState extends State<ScrollMemory> {
                         controller: _controller,
                         hot: _sbHot,
                         drag: _sbDrag,
+                        timeTicks: widget.timeTicks,
                       ),
                     ),
                   ],
@@ -1036,6 +1042,7 @@ class SlimScrollbar extends StatefulWidget {
     this.axis = Axis.vertical,
     this.hot,
     this.drag,
+    this.timeTicks = false,
   });
   final ScrollController controller;
 
@@ -1050,6 +1057,10 @@ class SlimScrollbar extends StatefulWidget {
   /// 单独广播「正在拖」：那条线的粗细要分 3 / 4 / 6 三档，只靠 [hot] 分不开
   /// 「指着」和「拖着」。
   final ValueNotifier<bool>? drag;
+
+  /// 时间轴年份刻度与日期气泡（读全局 galleryTimeTicks）。
+  /// 默认关：只有文件视图显式打开，PDF 等其它滚动条不许串台。
+  final bool timeTicks;
 
   @override
   State<SlimScrollbar> createState() => _SlimScrollbarState();
@@ -1633,9 +1644,10 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                 // 不裁剪：滑块的圆角抗锯齿在轨道边缘那 1px 上会被硬裁成直边。
                 clipBehavior: Clip.none,
                 children: [
-                  // 时间轴刻度和年份气泡只属于图库那一条竖向滚动条：
-                  // 横向（表格列）滚的是列，不是时间，画上去只会是噪声。
-                  if (vertical)
+                  // 时间轴刻度和年份气泡只属于文件视图那一条竖向滚动条，
+                  // 由调用方显式打开（timeTicks）；横向滚的是列、PDF 滚的
+                  // 是页，都不是时间，画上去只会是噪声。
+                  if (vertical && widget.timeTicks)
                     Positioned.fill(
                       child: IgnorePointer(
                         child: ValueListenableBuilder<List<ScrollTimeTick>>(

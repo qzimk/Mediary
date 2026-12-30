@@ -20,6 +20,12 @@ Future<bool> localFileExists(String path) async => false;
 /// 浏览器读不到任意磁盘路径，探针按「探不出」处理。
 Future<Uint8List?> readFileRange(String path, int offset, int length) async =>
     null;
+/// 浏览器读不到任意磁盘路径，缩略图字节退回索引服务。
+/// Web 拿不到核数，给保守值。
+int get cpuCount => 4;
+
+Future<Uint8List?> readLocalBytes(String path, {int? maxBytes}) async => null;
+
 String? directMediaSource(String absPath) => null;
 
 String? objectUrlFor(Uint8List bytes, String mime) {

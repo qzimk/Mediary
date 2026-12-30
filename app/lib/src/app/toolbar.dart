@@ -264,7 +264,7 @@ class Toolbar extends StatelessWidget {
                   label: g.label,
                   subtitle: g.hint,
                   checked: lib.groupId == g.id,
-                  width: 256,
+                  width: 272,
                   onPressed: () => lib.setGroupMode(g.id),
                 ),
             ],

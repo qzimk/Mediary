@@ -24,7 +24,10 @@ import '../ui/common.dart';
 /// 标题文字在标题栏横向里往回挪（[titleBarTitleX]），保证无论窗口被
 /// 拖到哪都能点到。多显示器不同缩放（DPI）时统一换算到物理像素再算
 /// 探出量（[titleBarTitleXForScale]），跨屏拖动比例变化动态适应。
-/// 只在 Windows 启用；macOS/Linux 保持系统标题栏。菜单是原生弹出窗口
+/// 三平台都启用（2026-12-30 业主定补 macOS/Linux）：Windows/Linux
+/// 去系统栏，macOS 只藏标题文字、标题栏透明、内容全尺寸，红绿灯
+/// 交通灯保留（window_manager hidden 样式不藏按钮，顽固的是它，
+/// 顺着它留）。原生跨窗菜单只 Windows 有，macOS/Linux 走窗口内菜单。
 /// （2026-12-29 业主定：要能跨出整个窗口不被遮挡）——Flutter 浮层只能
 /// 画在窗口表面内，钳制落点只是把裁剪换成错位；原生菜单跨出窗口、
 /// 由系统钳进显示器工作区。旧 runner 没有原生通道时回退 MenuAnchor
@@ -32,7 +35,11 @@ import '../ui/common.dart';
 class TitleBar extends StatefulWidget {
   const TitleBar({super.key});
 
-  static bool get supported => !kIsWeb && Platform.isWindows;
+  static bool get supported =>
+      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  /// macOS 交通灯占左上角约 70px，标题挪位左界须让开它。
+  static double get titleLeftMargin => Platform.isMacOS ? 84 : 12;
 
   static const double height = 36;
 
@@ -86,6 +93,7 @@ double titleBarTitleXForScale({
   required double visibleRightPhysical,
   required double windowScale,
   double titleWidth = TitleBar.titleWidth,
+  double margin = 12,
 }) {
   final scale = windowScale > 0 ? windowScale : 1.0;
   final xPhysical = titleBarTitleX(
@@ -94,7 +102,7 @@ double titleBarTitleXForScale({
     visibleLeft: visibleLeftPhysical,
     visibleRight: visibleRightPhysical,
     titleWidth: titleWidth * scale,
-    margin: 12 * scale,
+    margin: margin * scale,
   );
   return xPhysical / scale;
 }
@@ -136,7 +144,8 @@ class _TitleBarState extends State<TitleBar>
   Future<void> _init() async {
     try {
       await windowManager.ensureInitialized();
-      await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
+      await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
+          windowButtonVisibility: true);
     } catch (_) {
       // 旧 runner / 无窗口环境：标题栏照画，拖动与菜单动作安静失败。
     }
@@ -270,6 +279,7 @@ class _TitleBarState extends State<TitleBar>
           visibleLeftPhysical: bestLeftP,
           visibleRightPhysical: bestRightP,
           windowScale: dpr,
+          margin: TitleBar.titleLeftMargin,
         );
       }
       // 挪位取整且小于 1px 的变化不重建：亚像素抖动只会让标题在
@@ -328,9 +338,9 @@ class _TitleBarState extends State<TitleBar>
   Future<void> _showTitleMenu(
       MenuController controller, Offset anchor) async {
     if (_nativeMenuOpen || controller.isOpen) return;
-    // 原生菜单只 Windows 有；非 Windows（测试/其它平台泵标题栏）
-    // 直接走窗口内菜单，不许调通道拿假成功把菜单吞掉。
-    if (!TitleBar.supported) {
+    // 原生菜单只 Windows 有；macOS/Linux 直接走窗口内菜单，
+    // 不许调通道拿假成功把菜单吞掉。
+    if (!Platform.isWindows) {
       controller.open(
           position: Offset(_clampedMenuX(context, anchor.dx), anchor.dy));
       return;
@@ -413,7 +423,23 @@ class _TitleBarState extends State<TitleBar>
 
   @override
   Widget build(BuildContext context) {
-    return MenuAnchor(
+    // 顶边缩放：隐藏系统标题栏后，窗口顶边那条系统缩放边框被
+    // Flutter 客户区盖住，鼠标在标题栏顶上拖不动大小（2026-12-30
+    // 业主报）。window_manager 的官方解法就是 DragToResizeArea
+    // 只开上三边（VirtualWindowFrame 在 Windows 也这么做），
+    // 左右/下边系统边框还在，不重复开。最大化时关掉。
+    // DragToResizeArea 内部 Column 带 Expanded，高度必须有界，
+    // 否则布局直接抛 unbounded（菜单测试实测）。
+    return SizedBox(
+      height: TitleBar.height,
+      child: DragToResizeArea(
+      resizeEdgeSize: 8,
+      // Linux 无边框全边缩放由 WindowResizeFrame 包整窗；macOS
+      // 系统边框还在。只有 Windows 顶边被客户区盖住需补上三边。
+      enableResizeEdges: _maximized || !Platform.isWindows
+          ? const []
+          : const [ResizeEdge.topLeft, ResizeEdge.top, ResizeEdge.topRight],
+      child: MenuAnchor(
       style: appMenuStyle(minWidth: menuWidth),
       menuChildren: _menuChildren(),
       builder: (context, controller, child) {
@@ -488,6 +514,8 @@ class _TitleBarState extends State<TitleBar>
           ),
         );
       },
+      ),
+      ),
     );
   }
 
@@ -517,7 +545,9 @@ class _TitleBarState extends State<TitleBar>
         onPressed: () => TrayBridge.hide(),
       ),
       appMenuItem(
-        icon: Icons.power_settings_new,
+        // 退出用 logout（门+箭头）不用电源：电源读起来像关机，
+        // 这里是退出应用（2026-12-30 业主定改）。
+        icon: Icons.logout,
         label: '退出应用',
         hint: '关服务与托盘',
         danger: true,
@@ -583,5 +613,19 @@ class _TitleBarState extends State<TitleBar>
         ),
       ),
     );
+  }
+}
+
+
+/// Linux 去系统栏（gtk_window_set_decorated(false)）后四边系统
+/// 缩放边框全没，须自绘全边缩放框包整窗；Windows/macOS 系统
+/// 边框还在（Windows 顶边由 TitleBar 补），原样返回。
+class WindowResizeFrame extends StatelessWidget {
+  const WindowResizeFrame({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    if (kIsWeb || !Platform.isLinux) return child;
+    return DragToResizeArea(resizeEdgeSize: 8, child: child);
   }
 }

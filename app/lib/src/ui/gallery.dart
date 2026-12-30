@@ -35,6 +35,12 @@ import 'selection_bar.dart';
 import 'settings.dart';
 import 'thumb_pace.dart';
 
+import 'package:media_kit_video/media_kit_video.dart'
+    show NoVideoControls, Video;
+
+import '../imps/video_trial.dart';
+import '../video_kernel.dart';
+
 part 'gallery/gallery_view.dart';
 part 'gallery/view_spec.dart';
 part 'gallery/virtual_grid.dart';

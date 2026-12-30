@@ -127,6 +127,9 @@ class _ShellState extends State<Shell> {
   /// 折叠宽度 60 → 56（2026-12-07，照 Figma 的 `--rail-width`）：56 = 32 的
   /// 图标钮 + 左右各 12 的留边，四边等距；60 是「32 的钮 + 随便留点」。
   bool _sidebarCollapsed = false;
+
+  /// 窄逻辑宽自动收栏时，手动展开只作窗口内抽屉，不挤主区。
+  bool _sidebarOverlayOpen = false;
   double _sidebarWidth = kSidebarDefaultW;
   static const double kSidebarDefaultW = 272;
   static const double kSidebarMinW = 260;
@@ -955,8 +958,13 @@ class _ShellState extends State<Shell> {
       _lastSize = size;
       lib.noteResize();
     }
-    final isWide = MediaQuery.sizeOf(context).width >= 1120;
-    // 窄窗口放不下三栏：面板宁可不开，也不去压掉图库的可读宽度。
+    final isWide = size.width >= 1120;
+    // 界面比例放大后逻辑宽变小（140%/175% 同理）：窄于三栏宽就自动
+    // 收左栏成图标条、收右栏，内容在窗口内重排，不许怼到窗外。
+    // 用户偏好不改，手动展开走抽屉（见下方 overlay）。
+    final autoCollapseSidebar = !isWide;
+    final sidebarCollapsed = _sidebarCollapsed || autoCollapseSidebar;
+    final sidebarW = sidebarCollapsed ? 56.0 : _sidebarWidth;
     final showInspector = _showInspector && isWide;
     // 只有真的创建 TableView 时才使用外部固定 Dock。空结果与专属页面仍走原选择条。
     final tableMode = items.isNotEmpty &&
@@ -994,24 +1002,27 @@ class _ShellState extends State<Shell> {
                                     ? Duration.zero
                                     : Motion.layout,
                                 curve: Motion.standard,
-                                width: _sidebarCollapsed ? 56 : _sidebarWidth,
+                                width: sidebarW,
                                 // 宽度动画期间内容按目标宽排版再裁剪，
                                 // 不把展开内容挤进窄宽（溢出警示条根源）。
                                 child: ClipRect(
                                   child: OverflowBox(
                                     alignment: Alignment.centerLeft,
-                                    minWidth:
-                                        _sidebarCollapsed ? 56 : _sidebarWidth,
-                                    maxWidth:
-                                        _sidebarCollapsed ? 56 : _sidebarWidth,
+                                    minWidth: sidebarW,
+                                    maxWidth: sidebarW,
                                     child: Sidebar(
                                       lib: lib,
-                                      collapsed: _sidebarCollapsed,
+                                      collapsed: sidebarCollapsed,
                                       onToggleCollapsed: () => setState(() {
+                                        if (autoCollapseSidebar) {
+                                          _sidebarOverlayOpen =
+                                              !_sidebarOverlayOpen;
+                                          return;
+                                        }
                                         _sidebarInstant = false;
                                         _sidebarCollapsed = !_sidebarCollapsed;
                                         lsSet(
-                                            'mediary.ui.v1',
+                                            'mediary.ui.v2',
                                             _sidebarCollapsed
                                                 ? 'collapsed'
                                                 : 'expanded');
@@ -1023,7 +1034,7 @@ class _ShellState extends State<Shell> {
                                   ),
                                 ),
                               ),
-                              if (!_sidebarCollapsed)
+                              if (!sidebarCollapsed)
                                 // 与右栏同一把手：拖动只报候选宽画高亮线，
                                 // 文件板块不动；松手才落位，双击复位。
                                 PaneDragHandle(
@@ -1146,6 +1157,37 @@ class _ShellState extends State<Shell> {
                             ],
                           ),
                         ),
+                        if (autoCollapseSidebar && _sidebarOverlayOpen) ...[
+                          Positioned.fill(
+                            child: GestureDetector(
+                              onTap: () =>
+                                  setState(() => _sidebarOverlayOpen = false),
+                              child: ColoredBox(color: Pal.shadow),
+                            ),
+                          ),
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: _sidebarWidth.clamp(260.0,
+                                size.width > 320 ? size.width - 56 : size.width),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Pal.bg,
+                                border: Border(
+                                    right: BorderSide(color: Pal.line)),
+                              ),
+                              child: Sidebar(
+                                lib: lib,
+                                collapsed: false,
+                                onToggleCollapsed: () => setState(
+                                    () => _sidebarOverlayOpen = false),
+                                onAddStorageSource: _addStorageSourceDialog,
+                                onOpenItem: _openPreview,
+                              ),
+                            ),
+                          ),
+                        ],
                         // 拖面板时的虚拟边：只画线，不改宽度、不重排任何东西。
                         // 落点算在把手那条线的中心上，松手后面板左缘正好接上这根条。
                         Positioned.fill(

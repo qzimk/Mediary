@@ -135,4 +135,13 @@ void main() {
       expect(clampMenuX(desiredX: 0, menuWidth: 216, visibleLeft: 100, visibleRight: 250), 108);
     });
   });
+  group('macOS 交通灯让位', () {
+    test('左探出时标题左缘不进交通灯区', () {
+      final x = titleBarTitleXForScale(
+        windowLeftPhysical: -900, windowWidthPhysical: 2000,
+        visibleLeftPhysical: 0, visibleRightPhysical: 1920,
+        windowScale: 1, margin: 84);
+      expect(x, 984); // 屏幕坐标 84，居中 960 会压交通灯
+    });
+  });
 }

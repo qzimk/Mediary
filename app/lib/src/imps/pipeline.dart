@@ -70,6 +70,35 @@ FileChangeSet planChanges({
   return FileChangeSet(added: added, changed: changed, unchanged: unchanged, removed: removed);
 }
 
+/// 分片版 plan：18 万条双向查表同步跑会堵住反馈帧，每片让出。
+Future<FileChangeSet> planChangesChunked({
+  required Map<String, FileFingerprint> previous,
+  required Map<String, FileFingerprint> incoming,
+  required Future<void> Function() breath,
+}) async {
+  final added = <String>{}, changed = <String>{}, unchanged = <String>{};
+  var tick = 0;
+  final slice = Stopwatch()..start();
+  for (final e in incoming.entries) {
+    final old = previous[e.key];
+    if (old == null) { added.add(e.key); }
+    else if (old.matches(e.value)) { unchanged.add(e.key); }
+    else { changed.add(e.key); }
+    if ((++tick & 4095) == 4095 && slice.elapsedMilliseconds >= 6) {
+      await breath(); slice.reset();
+    }
+  }
+  final removed = <String>{};
+  for (final rel in previous.keys) {
+    if (!incoming.containsKey(rel)) removed.add(rel);
+    if ((++tick & 4095) == 4095 && slice.elapsedMilliseconds >= 6) {
+      await breath(); slice.reset();
+    }
+  }
+  return FileChangeSet(
+      added: added, changed: changed, unchanged: unchanged, removed: removed);
+}
+
 /// PRD 2.1 §6.2: every background stage has an explicit, inspectable state.
 enum PipelineStage { discovery, identification, metadata, thumbnail, classification, relationship, presentation }
 
@@ -129,8 +158,21 @@ class ImpsEngine {
     return changes;
   }
 
+  Future<FileChangeSet> planChunked(
+    String sourceId,
+    Map<String, FileFingerprint> incoming, {
+    Map<String, FileFingerprint>? previousOverride,
+    required Future<void> Function() breath,
+  }) async {
+    final previous = previousOverride ?? _fingerprints[sourceId] ?? const <String, FileFingerprint>{};
+    final changes = await planChangesChunked(
+        previous: previous, incoming: incoming, breath: breath);
+    lastRun = ImpsRun(sourceId: sourceId, changes: changes);
+    return changes;
+  }
+
   void commit(String sourceId, Map<String, FileFingerprint> incoming, {required Duration duration}) {
-    _fingerprints[sourceId] = Map<String, FileFingerprint>.unmodifiable(incoming);
+    _fingerprints[sourceId] = incoming; // 调用方不再改此表，免 20 万条拷贝
     lastDuration = duration;
     lastRun?.indexed();
   }
