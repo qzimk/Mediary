@@ -795,8 +795,7 @@ class _ShellState extends State<Shell> {
                         children: [
                           Text('其它载体', style: Tx.body2),
                           const SizedBox(width: Insets.inline),
-                          Text('当前版本未接入',
-                              style: Tx.faint.copyWith(fontSize: 10)),
+                          const PreviewBadge(),
                         ],
                       ),
                     ),
@@ -901,22 +900,27 @@ class _ShellState extends State<Shell> {
     );
   }
 
-  Widget _remoteCarrierRow(StorageSourceKind kind) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        child: Row(
-          children: [
-            Icon(_sourceIcon(kind), size: 15, color: Pal.text4),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(kind.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: Pal.text4)),
-            ),
-            const SizedBox(width: 8),
-            Text('未接入',
-                style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
-          ],
+  // 前瞻入口不是死行：可点开详情（收益/进度/0.4/本地优先），见设计系统「版本前瞻」。
+  Widget _remoteCarrierRow(StorageSourceKind kind) => InkWell(
+        onTap: () => showCloudPreviewDialog(context, kindLabel: kind.label),
+        borderRadius: BorderRadius.circular(Radii.control),
+        hoverColor: Pal.veilHover,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          child: Row(
+            children: [
+              Icon(_sourceIcon(kind), size: 15, color: Pal.text3),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(kind.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: Pal.text2)),
+              ),
+              const SizedBox(width: 8),
+              const PreviewBadge(),
+            ],
+          ),
         ),
       );
 

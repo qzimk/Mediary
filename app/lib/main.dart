@@ -33,6 +33,7 @@ import 'src/plat/shot.dart';
 import 'src/plat/trace.dart';
 import 'src/plat/tray.dart';
 import 'src/ui/common.dart';
+import 'src/ui/feature_preview.dart';
 import 'src/ui/context_menu.dart';
 import 'src/ui/file_panel.dart';
 import 'src/ui/gallery.dart';

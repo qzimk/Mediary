@@ -352,9 +352,9 @@ class Sidebar extends StatelessWidget {
                 else
                   _NavIcon(
                     icon: Icons.cloud_off_outlined,
-                    label: '${source.name} · 未接入',
+                    label: '${source.name} · 0.4 即将接入',
                     active: false,
-                    onTap: () => lib.toast('「${source.kind.label}」当前版本未接入'),
+                    onTap: () => showCloudPreviewDialog(context, kindLabel: source.kind.label),
                   ),
             ],
           ),
@@ -1339,7 +1339,7 @@ class _RemoteSourceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () => lib.toast('「${source.kind.label}」当前版本未接入，接入后会出现在这里'),
+      onTap: () => showCloudPreviewDialog(context, kindLabel: source.kind.label),
       child: SizedBox(
         height: 31,
         child: Padding(
@@ -1357,14 +1357,7 @@ class _RemoteSourceRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 72),
-                child: Text('未接入',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                    style: Tx.faint.copyWith(fontSize: 10, color: Pal.text4)),
-              ),
+              const PreviewBadge(),
             ],
           ),
         ),

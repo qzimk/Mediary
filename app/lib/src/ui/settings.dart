@@ -15,6 +15,7 @@ import '../plat/perms.dart';
 import '../theme.dart';
 import '../thumbs.dart';
 import 'common.dart';
+import 'feature_preview.dart';
 import 'scroll_memory.dart';
 
 /// 存储源按载体类型取图标。
@@ -124,6 +125,7 @@ class SettingsPage extends StatelessWidget {
                 trailing:
                     Text('${lib.thumbnailReadyCount} 个缩略图已就绪', style: Tx.faint),
               ),
+              const CloudPreviewRow(),
               const _Subhead('自动排除的目录'),
               const _AutoExcludeSection(),
             ],
