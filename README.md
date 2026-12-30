@@ -180,6 +180,13 @@ Mediary 采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（非商业协议
 协议全文见 [LICENSE](LICENSE)，官方文本见
 https://polyformproject.org/licenses/noncommercial/1.0.0 。
 
+随包第三方库（播放引擎 libmpv/FFmpeg 为 LGPL 构建、ExifTool、PDFium、
+ANGLE、字体与 Dart/Flutter 依赖）各自按其协议授权，不受上述非商业
+限制覆盖；声明、协议文本与对应源码获取方式见
+[licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md)，
+安装包内亦随附 `licenses/` 目录。`libmpv-2.dll` 为独立动态库，
+可自行替换为 ABI 兼容的自编版本。
+
 ---
 
 <div align="center">

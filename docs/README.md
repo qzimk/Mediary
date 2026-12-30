@@ -30,6 +30,7 @@ superseded_by: null
 | UI 的数值与形态条款 | [`docs/UI-全量规则与违规清单.md`](UI-全量规则与违规清单.md) §2（规则）+ §10（业主授权变更） | 生效中 |
 | 设计意图与 token 语义（**不是数值**） | [`docs/设计系统.md`](设计系统.md) | 生效中（2026-12-08 快照） |
 | 提交信息怎么写 | [`docs/COMMITS.md`](COMMITS.md) | 生效中（钩子强制） |
+| 协议与第三方合规（PolyForm/libmpv LGPL） | [`docs/spec/开源协议与合规.md`](spec/开源协议与合规.md) | 生效中 |
 | 版本号怎么编 | [`docs/VERSIONING.md`](VERSIONING.md) + [ADR-0002](adr/0002-four-part-version.md) | 生效中（工具链读） |
 | 有几个工作区、哪条分支在哪、哪些能删 | [`docs/工作区与分支.md`](工作区与分支.md) | 生效中（快照，以 `git worktree list` 为准） |
 | 某个决定当初为什么这么定 | [`docs/adr/`](adr/) | 生效中（永久，不复用编号） |

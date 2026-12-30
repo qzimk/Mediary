@@ -40,6 +40,14 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "flutter build failed (exit $LASTEXITCODE). Quit Mediary first if it is running." }
 } finally { Pop-Location }
 
+# LGPL compliance: third-party notices + license texts ship beside the exe
+# (libmpv-2.dll is an LGPL build; see docs/spec compliance doc).
+$Licenses = Join-Path $Root "licenses"
+if (-not (Test-Path (Join-Path $Licenses "THIRD_PARTY_NOTICES.md"))) {
+  throw "licenses\THIRD_PARTY_NOTICES.md missing, refusing to package"
+}
+Copy-Item $Licenses (Join-Path $Release "licenses") -Recurse -Force
+
 Write-Host "[3/4] compile index service into Release (app looks for mediary_service.exe beside itself)"
 Push-Location $Service
 try {
