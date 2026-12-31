@@ -344,10 +344,12 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 内容一往上滚就直接顶到三颗动作按钮的底边，看起来像按钮被切了
               // 一半。固定区自己收一段尾巴，滚动内容永远和按钮隔开。
               Padding(
-                // 右边距加滚动条占位：右侧塞入小滚动条，涉及的右列
-                // （头部动作与滚动内容）整体左推热区宽，右缘保持对齐。
-                padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.xl,
-                    Insets.xl + InfoScrollbar.hotWidth, Insets.md),
+                // 头部固定区不参与滚动，不受小滚动条占位影响：
+                // 右边距保持原值。左推只作用于下方滚动内容区
+                // （2026-12-31 业主纠正：推的是受滚动影响的区域，
+                // 上面两个固定元素推了难看）。
+                padding: const EdgeInsets.fromLTRB(
+                    Insets.xl, Insets.xl, Insets.xl, Insets.md),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
