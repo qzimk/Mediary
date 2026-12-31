@@ -1,6 +1,10 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
+import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/ui/common.dart';
+
+import 'test_fonts.dart';
 
 void main() {
   group('titleBarTitleX 标题文字始终在屏幕内', () {
@@ -142,6 +146,74 @@ void main() {
         visibleLeftPhysical: 0, visibleRightPhysical: 1920,
         windowScale: 1, margin: 84);
       expect(x, 984); // 屏幕坐标 84，居中 960 会压交通灯
+    });
+  });
+
+  group('标题两侧圆形窗口按钮（2027-01-01 中改）', () {
+    setUpAll(loadTestFonts);
+
+    Future<Map<String, int>> pumpBar(WidgetTester tester) async {
+      final hits = <String, int>{'min': 0, 'max': 0, 'close': 0};
+      tester.view.physicalSize = const Size(900, 200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: mediaryTheme(),
+        home: Scaffold(
+          backgroundColor: Pal.bg,
+          body: TitleBar(
+            onMinimize: () => hits['min'] = hits['min']! + 1,
+            onToggleMaximize: () => hits['max'] = hits['max']! + 1,
+            onClose: () => hits['close'] = hits['close']! + 1,
+          ),
+        ),
+      ));
+      await tester.pump();
+      return hits;
+    }
+
+    testWidgets('最小化+最大化在标题左、关闭在右，圆形暗灰', (tester) async {
+      await pumpBar(tester);
+      final title = tester.getCenter(find.text('Mediary'));
+      final min = tester.getCenter(find.byIcon(Icons.horizontal_rule));
+      final max = tester.getCenter(find.byIcon(Icons.crop_square));
+      final close = tester.getCenter(find.byIcon(Icons.close));
+      expect(min.dx, lessThan(max.dx));
+      expect(max.dx, lessThan(title.dx));
+      expect(close.dx, greaterThan(title.dx));
+      // 同高同轴、组居中：左右外缘关于窗口中心对称。
+      expect(min.dy, title.dy);
+      expect(close.dy, title.dy);
+      expect((min.dx - TitleBar.buttonSize / 2) +
+          (900 - (close.dx + TitleBar.buttonSize / 2)),
+          closeTo(900 - TitleBar.groupWidth, 1));
+      // 圆形 + 主题暗灰底（bg3）。
+      final faces = tester
+          .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+          .where((c) =>
+              (c.decoration as BoxDecoration?)?.shape == BoxShape.circle)
+          .toList();
+      expect(faces.length, 3);
+      for (final f in faces) {
+        expect((f.decoration as BoxDecoration).color, Pal.bg3);
+      }
+      await expectLater(find.byType(TitleBar),
+          matchesGoldenFile('goldens/title-bar-circles.png'));
+    });
+
+    testWidgets('三钮可点，菜单里四项仍保留不消失', (tester) async {
+      final hits = await pumpBar(tester);
+      await tester.tap(find.byIcon(Icons.horizontal_rule));
+      await tester.tap(find.byIcon(Icons.crop_square));
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pump();
+      expect(hits, {'min': 1, 'max': 1, 'close': 1});
+      await tester.tap(find.text('Mediary'));
+      await tester.pumpAndSettle();
+      expect(find.text('最大化'), findsOneWidget);
+      expect(find.text('最小化'), findsOneWidget);
+      expect(find.text('关闭窗口'), findsOneWidget);
+      expect(find.text('退出应用'), findsOneWidget);
     });
   });
 }

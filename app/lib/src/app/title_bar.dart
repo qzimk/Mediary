@@ -33,13 +33,42 @@ import '../ui/common.dart';
 /// 由系统钳进显示器工作区。旧 runner 没有原生通道时回退 MenuAnchor
 /// 并钳制落点。
 class TitleBar extends StatefulWidget {
-  const TitleBar({super.key});
+  const TitleBar({
+    super.key,
+    this.onMinimize,
+    this.onToggleMaximize,
+    this.onClose,
+  });
 
+  /// 窗口动作注入点（测试用；为空走 window_manager / 托盘真动作）。
+  final VoidCallback? onMinimize;
+  final VoidCallback? onToggleMaximize;
+  final VoidCallback? onClose;
+
+  // 2027-01-01 业主定中改：macOS 取消整个自制标题栏，用系统自己的
+  // （红绿灯+标题由系统画）；自制栏只留 Windows/Linux。不再调
+  // setTitleBarStyle(hidden) 后 macOS 启动即系统栏原样。
   static bool get supported =>
-      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+      !kIsWeb && (Platform.isWindows || Platform.isLinux);
 
   /// macOS 交通灯占左上角约 70px，标题挪位左界须让开它。
-  static double get titleLeftMargin => Platform.isMacOS ? 84 : 12;
+  // （2027-01-01 起 macOS 无自制栏，此值只剩 Windows/Linux 的 12。）
+  static double get titleLeftMargin => 12;
+
+  /// 标题两侧圆形窗口按钮（2027-01-01 业主定中改）：最小化+最大化
+  /// 摆标题左边、关闭摆右边，圆形、主题暗灰底、形似红绿灯；
+  /// 摆出来不等于从菜单撤下，菜单四项原样保留。
+  static const double buttonSize = 24;
+  static const double buttonGap = 8;
+  static const double groupGap = 12;
+
+  /// 左按钮组占宽（最小化+间距+最大化）。
+  static const double leftButtonsWidth = buttonSize * 2 + buttonGap;
+
+  /// 整个标题组占宽：左两钮 + 标题 + 右一钮，挪位/居中按组算，
+  /// 保证探出屏幕时按钮与标题一起留在屏内可点。
+  static const double groupWidth =
+      leftButtonsWidth + groupGap + titleWidth + groupGap + buttonSize;
 
   static const double height = 36;
 
@@ -279,6 +308,7 @@ class _TitleBarState extends State<TitleBar>
           visibleLeftPhysical: bestLeftP,
           visibleRightPhysical: bestRightP,
           windowScale: dpr,
+          titleWidth: TitleBar.groupWidth,
           margin: TitleBar.titleLeftMargin,
         );
       }
@@ -455,7 +485,7 @@ class _TitleBarState extends State<TitleBar>
             if (event.buttons != 1) return; // 只认左键
             final x = event.localPosition.dx;
             final onTitle =
-                x >= _titleLeft && x <= _titleLeft + TitleBar.titleWidth;
+                x >= _titleLeft && x <= _titleLeft + TitleBar.groupWidth;
             if (!onTitle) {
               // 延到帧后关：指针按下派发途中同步拆浮层，命中测试/
               // 悬浮更新正在进行，异常一次就毒化 MouseTracker。
@@ -487,23 +517,52 @@ class _TitleBarState extends State<TitleBar>
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final centered =
-                      (constraints.maxWidth - TitleBar.titleWidth) / 2;
+                      (constraints.maxWidth - TitleBar.groupWidth) / 2;
                   // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
                   // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
                   // dpr / View dpr，main builder 统一缩放留下的比值）。
                   final uiScale = MediaQuery.devicePixelRatioOf(context) /
                       View.of(context).devicePixelRatio;
-                  final titleX =
+                  final groupX =
                       _titleX == null ? centered : _titleX! / uiScale;
-                  _titleLeft = titleX;
+                  final titleX = groupX +
+                      TitleBar.leftButtonsWidth +
+                      TitleBar.groupGap;
+                  _titleLeft = groupX;
                   return Stack(
                     children: [
                       Positioned(
-                        left: titleX,
+                        left: groupX,
                         top: 0,
                         bottom: 0,
-                        child: Center(
-                          child: _titleButton(controller, titleX),
+                        width: TitleBar.groupWidth,
+                        child: Row(
+                          children: [
+                            _circleButton(
+                              icon: Icons.horizontal_rule,
+                              label: '最小化',
+                              onPressed: widget.onMinimize ??
+                                  () => windowManager.minimize(),
+                            ),
+                            const SizedBox(width: TitleBar.buttonGap),
+                            _circleButton(
+                              icon: _maximized
+                                  ? Icons.filter_none
+                                  : Icons.crop_square,
+                              label: _maximized ? '还原' : '最大化',
+                              onPressed: widget.onToggleMaximize ??
+                                  () => unawaited(_toggleMaximize()),
+                            ),
+                            const SizedBox(width: TitleBar.groupGap),
+                            _titleButton(controller, titleX),
+                            const SizedBox(width: TitleBar.groupGap),
+                            _circleButton(
+                              icon: Icons.close,
+                              label: '关闭窗口',
+                              onPressed:
+                                  widget.onClose ?? () => TrayBridge.hide(),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -555,6 +614,24 @@ class _TitleBarState extends State<TitleBar>
         onPressed: _quitApp,
       ),
     ];
+  }
+
+  /// 圆形窗口按钮：主题暗灰底（Pal.bg3）、图标居中、悬浮底色浮起
+  /// 一档（Pal.bg4）图标变亮。用 Listener 认按下即触发，与标题按钮
+  /// 同理避开父级双击识别器延迟；不建浮层，无 MouseTracker 风险。
+  Widget _circleButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onPressed,
+  }) {
+    return Tooltip(
+      message: label,
+      child: Semantics(
+        button: true,
+        label: label,
+        child: _CircleButtonFace(icon: icon, onPressed: onPressed),
+      ),
+    );
   }
 
   /// 标题文字本身就是操作按钮（无箭头）：悬浮时底色浮起、文字变亮，
@@ -616,6 +693,53 @@ class _TitleBarState extends State<TitleBar>
   }
 }
 
+
+/// 圆形按钮面：悬浮态自持，setState 只重建这一颗圆，不连带标题栏。
+class _CircleButtonFace extends StatefulWidget {
+  const _CircleButtonFace({required this.icon, required this.onPressed});
+  final IconData icon;
+  final VoidCallback onPressed;
+  @override
+  State<_CircleButtonFace> createState() => _CircleButtonFaceState();
+}
+
+class _CircleButtonFaceState extends State<_CircleButtonFace> {
+  bool _hover = false;
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        if (mounted && !_hover) setState(() => _hover = true);
+      },
+      onExit: (_) {
+        if (mounted && _hover) setState(() => _hover = false);
+      },
+      child: Listener(
+        onPointerDown: (event) {
+          if (event.buttons != 1) return;
+          widget.onPressed();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: TitleBar.buttonSize,
+          height: TitleBar.buttonSize,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            // 主题暗灰：bg3 常态、bg4 悬浮，圆形似红绿灯但不借其色。
+            color: _hover ? Pal.bg4 : Pal.bg3,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            widget.icon,
+            size: 13,
+            color: _hover ? Pal.text : Pal.text3,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Linux 去系统栏（gtk_window_set_decorated(false)）后四边系统
 /// 缩放边框全没，须自绘全边缩放框包整窗；Windows/macOS 系统
