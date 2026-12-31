@@ -106,6 +106,10 @@ class PreviewOverlay extends StatefulWidget {
   /// 返回 true 表示已处理；无文档放映时为 null，方向键照常切文件。
   static bool Function(LogicalKeyboardKey key)? onPageKey;
 
+  /// Alt+← 回退影幕内同目录/相似跳转：有来路栈返回 true 并退一层，
+  /// 无栈返回 false，shell 照常切上一文件。影幕关着时为 null。
+  static bool Function()? onBackKey;
+
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
 }
@@ -156,6 +160,35 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   MediaItem get _item => widget.list[widget.index];
 
+  /// 影幕内同目录/相似跳转的来路栈（与图库信息栏 inspectorBack 同口径）：
+  /// 跳转压栈、跳回栈内文件截断防环、上限 40、已删文件跳过。
+  final List<MediaItem> _relatedBack = [];
+
+  void _relatedTap(MediaItem target) {
+    final cur = _item;
+    if (cur.id == target.id) return;
+    final at = _relatedBack.indexWhere((e) => e.id == target.id);
+    if (at >= 0) {
+      _relatedBack.removeRange(at, _relatedBack.length);
+    } else {
+      _relatedBack.add(cur);
+      if (_relatedBack.length > 40) _relatedBack.removeAt(0);
+    }
+    setState(() {});
+    widget.onSwitchItem(target);
+  }
+
+  bool _relatedBackPop() {
+    while (_relatedBack.isNotEmpty) {
+      final prev = _relatedBack.removeLast();
+      if (!widget.lib.items.any((e) => e.id == prev.id)) continue;
+      setState(() {});
+      widget.onSwitchItem(prev);
+      return true;
+    }
+    return false;
+  }
+
   static bool _isMd(MediaItem item) =>
       item.kind == MediaKind.markdown ||
       item.ext == 'md' ||
@@ -174,6 +207,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   void initState() {
     super.initState();
     PreviewOverlay.debugTab = _debugTab;
+    PreviewOverlay.onBackKey = _relatedBackPop;
     PreviewOverlay.onEscapeKey = () {
       if (!_fullscreen) return false;
       setState(() => _fullscreen = false);
@@ -275,6 +309,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     PreviewOverlay.debugTab = null;
     PreviewOverlay.debugSetRailWidth = null;
     PreviewOverlay.onEscapeKey = null;
+    PreviewOverlay.onBackKey = null;
     _strip.dispose();
     _railGhost.dispose();
     super.dispose();
@@ -306,6 +341,13 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_relatedBack.isNotEmpty) ...[
+          _RailIconButton(
+              icon: Icons.arrow_back,
+              tooltip: '返回 ${_relatedBack.last.name}（Alt+←）',
+              onTap: _relatedBackPop),
+          const SizedBox(width: 4),
+        ],
         _RailIconButton(
             icon: Icons.vertical_split, tooltip: '收起信息栏', onTap: _toggleRail),
         const SizedBox(width: 4),
@@ -362,7 +404,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                       item: item,
                       perfTag: 'rail',
                       topActions: _railTopActions(),
-                      onRelatedTap: widget.onSwitchItem,
+                      onRelatedTap: _relatedTap,
                     ),
                   )
                 : ColoredBox(color: Pal.bg1),

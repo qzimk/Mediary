@@ -651,6 +651,13 @@ class _ShellState extends State<Shell> {
       // 文档放映中翻页键先翻页（方向键/空格/PageUp/PageDown/
       // Home/End），没在放映才切文件。
       if (PreviewOverlay.onPageKey?.call(key) ?? false) return true;
+      // Alt+← 先退影幕内同目录/相似跳转来路，无栈才切上一文件。
+      if (key == LogicalKeyboardKey.arrowLeft &&
+          (HardwareKeyboard.instance.isAltPressed ||
+              HardwareKeyboard.instance.isMetaPressed) &&
+          (PreviewOverlay.onBackKey?.call() ?? false)) {
+        return true;
+      }
       if (key == LogicalKeyboardKey.arrowLeft) {
         _stepPreview(-1);
         return true;

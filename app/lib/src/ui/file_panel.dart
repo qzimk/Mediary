@@ -24,6 +24,7 @@ import 'common.dart';
 import 'content_thumb.dart';
 import 'meta_editor.dart';
 import 'meta_fields.dart';
+import 'info_scrollbar.dart';
 
 /// 文件详情面板：信息面板和灯箱右栏是**同一个组件**。
 ///
@@ -264,6 +265,17 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   /// 元数据这一组的位置：滚动落点按它算，而不是按当前滚动偏移猜。
   final GlobalKey _metaAnchor = GlobalKey();
 
+  /// 各分区锚点：信息栏小滚动条的章节刻点按它量位置（见 InfoScrollbar）。
+  final Map<String, GlobalKey> _sectionAnchors = {
+    for (final id in const [
+      'place', 'tags', 'collections', 'samedir', 'similar', 'caps', 'attention',
+    ])
+      id: GlobalKey(),
+  };
+
+  /// 鼠标在信息栏内：小滚动条展开滑轨，离开收回细位置线。
+  bool _panelHover = false;
+
   /// 「信息」动作：滚到元数据区并聚焦第一个可写字段。
   ///
   /// 顺序是「先滚、滚到位再给焦点」，不是反过来：
@@ -353,9 +365,14 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 这里不再额外垫一层。
               // 分组区滚动：字段、元数据与其余分区都在这块里滚。
               Expanded(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScroll,
-                  child: SingleChildScrollView(
+                child: MouseRegion(
+                  onEnter: (_) => setState(() => _panelHover = true),
+                  onExit: (_) => setState(() => _panelHover = false),
+                  child: Stack(
+                    children: [
+                      NotificationListener<ScrollNotification>(
+                        onNotification: _onScroll,
+                        child: SingleChildScrollView(
                     key: _viewportKey,
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x3l),
@@ -366,6 +383,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _FoldGroup(
+                          key: _sectionAnchors['place'],
                           title: '本机位置',
                           open: _open('place'),
                           onToggle: () => _toggleFold('place'),
@@ -404,6 +422,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                             ),
                           ),
                         _FoldGroup(
+                          key: _sectionAnchors['tags'],
                           title: '标签',
                           open: _open('tags'),
                           onToggle: () => _toggleFold('tags'),
@@ -420,6 +439,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           ),
                         ),
                         _FoldGroup(
+                          key: _sectionAnchors['collections'],
                           title: '所在集合',
                           open: _open('collections'),
                           onToggle: () => _toggleFold('collections'),
@@ -427,6 +447,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                         ),
                         if (sameDirAll.isNotEmpty)
                           _FoldGroup(
+                            key: _sectionAnchors['samedir'],
                             title: '同目录文件',
                             open: _open('samedir'),
                             onToggle: () => _toggleFold('samedir'),
@@ -442,6 +463,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                             ),
                           ),
                         _FoldGroup(
+                          key: _sectionAnchors['similar'],
                           title: '相似文件',
                           open: _open('similar'),
                           onToggle: () => _toggleFold('similar'),
@@ -464,6 +486,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                                 ),
                         ),
                         _FoldGroup(
+                          key: _sectionAnchors['caps'],
                           title: '文件能力',
                           open: _open('caps'),
                           onToggle: () => _toggleFold('caps'),
@@ -472,6 +495,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           child: _CapsBlock(item: item),
                         ),
                         _FoldGroup(
+                          key: _sectionAnchors['attention'],
                           title: '关注度',
                           open: _open('attention'),
                           onToggle: () => _toggleFold('attention'),
@@ -479,7 +503,31 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           child: _AttentionBlock(lib: lib, item: item),
                         ),
                       ],
-                    ),
+                        ),
+                      ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 18,
+                        child: InfoScrollbar(
+                          controller: _scroll,
+                          viewportKey: _viewportKey,
+                          expanded: _panelHover,
+                          sections: [
+                            InfoSectionMark('本机位置', _sectionAnchors['place']!),
+                            InfoSectionMark('信息', _metaAnchor),
+                            InfoSectionMark('标签', _sectionAnchors['tags']!),
+                            InfoSectionMark('所在集合', _sectionAnchors['collections']!),
+                            InfoSectionMark('同目录文件', _sectionAnchors['samedir']!),
+                            InfoSectionMark('相似文件', _sectionAnchors['similar']!),
+                            InfoSectionMark('文件能力', _sectionAnchors['caps']!),
+                            InfoSectionMark('关注度', _sectionAnchors['attention']!),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
