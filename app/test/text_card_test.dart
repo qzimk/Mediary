@@ -4,6 +4,9 @@ import 'package:mediary/src/models.dart';
 import 'package:mediary/src/thumbs.dart';
 import 'package:mediary/src/ui/content_thumb.dart';
 import 'package:mediary/src/design/placeholder.dart';
+import 'package:mediary/src/theme.dart';
+
+import 'test_fonts.dart';
 import 'dart:typed_data';
 
 MediaItem _item(String name, MediaKind kind,
@@ -25,10 +28,13 @@ MediaItem _item(String name, MediaKind kind,
 }
 
 void main() {
+  // 合成渲染用应用自带字体+主题，截图不再豆腐块（2026-12-31）。
+  setUpAll(loadTestFonts);
   testWidgets('文本卡：内部框显示文本且四边对齐不偏下', (tester) async {
     final item = _item('记录.txt', MediaKind.text,
         peek: List.generate(30, (i) => '第 $i 行内容').join('\n'));
     await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
       home: Scaffold(
         body: SizedBox(
           width: 200,
@@ -59,6 +65,7 @@ void main() {
   testWidgets('非文本其它文件不进文本框', (tester) async {
     final item = _item('工程.prproj', MediaKind.project);
     await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
       home: Scaffold(
         body: SizedBox(
           width: 200,
@@ -73,6 +80,7 @@ void main() {
 
   testWidgets('log 无 peek 停文本占位，不落回退图标', (tester) async {
     await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
       home: Scaffold(
         body: SizedBox(
           width: 200,
@@ -90,6 +98,7 @@ void main() {
 
   testWidgets('HTML 骨架扩展名只出现一次，不左上中心冗余', (tester) async {
     await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
       home: Scaffold(
         body: SizedBox(
           width: 200,
@@ -120,6 +129,7 @@ void main() {
         (200.0, 240.0)
       ]) {
         await tester.pumpWidget(MaterialApp(
+          theme: mediaryTheme(),
           home: Scaffold(
             body: Align(
               alignment: Alignment.topLeft,
@@ -159,6 +169,7 @@ void main() {
               item: _item(name, MediaKind.text), thumbs: ThumbEngine()),
         );
     await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
       home: Scaffold(
         body: Padding(
           padding: const EdgeInsets.all(16),
@@ -186,6 +197,7 @@ void main() {
     // 未知行数：骨架与透视都不出现「文本」冗余标签。
     for (final peek in [null, '第一行\n第二行']) {
       await tester.pumpWidget(MaterialApp(
+        theme: mediaryTheme(),
         home: Scaffold(
           body: SizedBox(
             width: 90,
@@ -215,6 +227,7 @@ void main() {
           List.generate(40, (i) => 'line $i').join('\n')
         ]) {
           await tester.pumpWidget(MaterialApp(
+            theme: mediaryTheme(),
             home: MediaQuery(
               data: MediaQueryData(textScaler: TextScaler.linear(s)),
               child: Scaffold(

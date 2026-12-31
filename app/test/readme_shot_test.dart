@@ -1,8 +1,6 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/library.dart';
 import 'package:mediary/src/models.dart';
@@ -12,25 +10,10 @@ import 'package:mediary/src/thumbs.dart';
 import 'package:mediary/src/ui/preview.dart';
 import 'package:mediary/src/ui/settings.dart';
 
-// README 新版界面截图：云端合成渲染（示例数据），字体用应用自带
-// NotoSansSC 手动装载，避免测试环境豆腐块。
-Future<void> _loadFont() async {
-  final loader = FontLoader('NotoSansSC');
-  for (final p in [
-    'assets/fonts/NotoSansSC-Regular.otf',
-    'assets/fonts/NotoSansSC-Bold.otf',
-  ]) {
-    final bytes = await File(p).readAsBytes();
-    loader.addFont(Future.value(ByteData.view(bytes.buffer)));
-  }
-  await loader.load();
-  final icons = FontLoader('MaterialIcons');
-  final ib = await File(
-          '/home/hatch/workspace/tools/flutter-sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf')
-      .readAsBytes();
-  icons.addFont(Future.value(ByteData.view(ib.buffer)));
-  await icons.load();
-}
+import 'test_fonts.dart';
+
+// README 新版界面截图：云端合成渲染（示例数据），字体装载
+// 见 test_fonts.dart（应用自带 NotoSansSC，避免豆腐块）。
 
 class _FakeDoc implements PdfDoc {
   @override
@@ -62,7 +45,7 @@ Widget _app(Widget child) => MaterialApp(
     );
 
 void main() {
-  setUpAll(_loadFont);
+  setUpAll(loadTestFonts);
 
   testWidgets('README 影幕', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
