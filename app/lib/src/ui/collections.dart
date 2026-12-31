@@ -80,16 +80,15 @@ class _CollectionsPageState extends State<CollectionsPage> {
         // sliver 必须拿到确定高度才能跳过未进视口的卡；不给，网格会退回
         // 「逐个子项问尺寸」，惰性就白做了。
         final tileH = tile + 44;
-        return CustomScrollView(
-          controller: controller,
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(pad, Insets.lg, padR, 0),
-              sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        // 内层标题栏固定不随内容滚（2026-12-31 业主定）：页签/新建
+        // 是这一页的操作面，滚封面墙时不许跟着跑掉。间距：上净距
+        // 工具栏底 8 + 本行顶 4 = 12，下贴内容边界退让 12。
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  pad, Insets.barGap / 2, padR, Insets.boundaryRetreat),
+              child: Row(
                       children: [
                         _Tab(label: '智能集合 ${smart.length}', active: _tab == 'smart', onTap: () => widget.lib.setCollectionsTab('smart')),
                         const SizedBox(width: 6),
@@ -133,12 +132,12 @@ class _CollectionsPageState extends State<CollectionsPage> {
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: Insets.lg),
-                  ],
-                ),
               ),
             ),
+            Expanded(
+              child: CustomScrollView(
+                controller: controller,
+                slivers: [
             if (computing && all.isEmpty)
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(pad, 26, padR, 26),
@@ -248,6 +247,9 @@ class _CollectionsPageState extends State<CollectionsPage> {
                 ),
               ),
             const SliverToBoxAdapter(child: SizedBox(height: Insets.x6l)),
+                ],
+              ),
+            ),
           ],
         );
       }),
