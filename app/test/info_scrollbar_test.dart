@@ -48,7 +48,7 @@ void main() {
                       right: 0,
                       top: 0,
                       bottom: 0,
-                      width: 18,
+                      width: 14,
                       child: InfoScrollbar(
                         controller: controller,
                         viewportKey: viewportKey,
@@ -80,34 +80,56 @@ void main() {
     await gesture.moveTo(const Offset(120, 300));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 150));
-    expect(tester.getSize(find.byKey(const ValueKey('info-thumb'))).width, 4);
+    expect(tester.getSize(find.byKey(const ValueKey('info-thumb'))).width, 3,
+        reason: '悬停位置线窄矩形 3 宽');
+    final tickSize =
+        tester.getSize(find.byKey(const ValueKey('info-tick-相似文件')));
+    expect(tickSize, const Size(8, 2),
+        reason: '刻度是向左伸出的 8×2 矩形提示刻度，不是大圆点');
     for (final t in titles) {
       expect(find.byKey(ValueKey('info-tick-$t')), findsOneWidget, reason: t);
     }
     expect(find.byKey(const ValueKey('info-section-label')), findsOneWidget);
 
     // 拖滑轨到下段：内容跟着走，浮名换到靠后的分区。
-    await gesture.moveTo(const Offset(290, 60));
+    // 抓在位置线上拖：指针走多少，位置线走多少（1:1 跟手）。
+    final thumbRect0 =
+        tester.getRect(find.byKey(const ValueKey('info-thumb')));
+    final grabY = thumbRect0.top + 10;
+    await gesture.moveTo(Offset(295, grabY));
     await tester.pump();
-    await gesture.down(const Offset(290, 60));
-    await gesture.moveTo(const Offset(290, 480));
+        final drag = await tester.startGesture(Offset(295, grabY));
+        await drag.moveTo(Offset(295, grabY + 200));
+        await tester.pump();
+    final thumbRect1 =
+        tester.getRect(find.byKey(const ValueKey('info-thumb')));
+    expect(thumbRect1.top - thumbRect0.top, closeTo(200, 1),
+        reason: '拖动 1:1：指针下移 200，位置线顶同步下移 200');
+    await drag.moveTo(const Offset(295, 480));
     await tester.pump();
     expect(controller.offset, greaterThan(600),
         reason: '拖滑轨应 seek 内容');
+    await drag.up();
+    await tester.pump();
     final label = tester.widget<Text>(
         find.byKey(const ValueKey('info-section-label')));
     expect(['相似文件', '关注度', '同目录文件'], contains(label.data),
         reason: '拖到下段浮名应是靠后分区，实际 ${label.data}');
-    await gesture.up();
-    await tester.pump();
 
-    // 点「标签」刻点：跳到该分区起始附近。
+    // 刻度是提示不是按钮：点刻度处走轨道 seek（位置线中心到指针），
+    // 不做刻点吸附跳转、无动画等待。
     controller.jumpTo(0);
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('info-tick-标签')), warnIfMissed: false);
-    await tester.pumpAndSettle();
-    expect(controller.offset, closeTo(600, 2),
-        reason: '点刻点应跳到标签分区（第 3 段 × 300）');
+    final tickRect =
+        tester.getRect(find.byKey(const ValueKey('info-tick-标签')));
+    // tickRect 仅证明刻度在；点其下方轨道空白处验立即 seek。
+    expect(tickRect.height, 2);
+    final tap = await tester.startGesture(const Offset(295, 500));
+    await tester.pump();
+    await tap.up();
+    await tester.pump();
+    expect(controller.offset, greaterThan(0),
+        reason: '点轨道应立即 seek，不等动画');
 
     await expectLater(find.byType(Scaffold),
         matchesGoldenFile('goldens/info_scrollbar.png'));
