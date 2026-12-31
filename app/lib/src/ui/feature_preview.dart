@@ -213,9 +213,10 @@ const aiLinkPreview = FeaturePreviewSpec(
   benefit: '在「关联」里一句话让 AI 帮你整理这个文件：生成标签、'
       '找相似、写备注，快捷输入不用跳出影幕。',
   progress: '进度：关联分析（相似依据/推荐标签）已就位，AI 联动'
-      '计划在 0.4→0.5 接入，用哪家模型还没定。',
+      '计划在 0.4→0.5 接入。Mediary 不搞自有服务器、不做中转：'
+      'AI 由你自己接（自备 key，本地保存），请求从你的机器直达模型服务。',
   dataNote: '本地优先不变：接入时先讲清哪些内容会发给模型、哪些只留本机，'
-      '不确认不发送；索引仍只存在本机。',
+      '不确认不发送；索引仍只存在本机，key 不嵌安装包、不经我们服务器。',
   remindVersion: '0.5',
 );
 
@@ -227,8 +228,9 @@ const recommendPreview = FeaturePreviewSpec(
       '顺手发现同题材的好图、好音乐、好书，不刷信息流。',
   progress: '进度：公开资源库协议已逐源查清。首版源组合：图片 '
       'Wikimedia Commons + Openverse（免 key）、音乐 ccMixter、'
-      '书 Project Gutenberg + Open Library；需要 key 的源不能把 '
-      'key 嵌进安装包，后置到自带 key 或代理就绪再上。',
+      '书 Project Gutenberg + Open Library，首版只用免 key 源。'
+      'Mediary 不搞自有服务器、不做中转：需要 key 的源由你自己接'
+      '（自备 key，本地保存），key 不嵌安装包。',
   dataNote: '每张推荐卡带作者署名与许可链接回链原站；只收自由许可'
       '（CC0/BY/BY-SA 与公有领域）。点赞/点踩只记在本机，'
       '用来学你的喜好、筛掉低质资源，不上报。',
@@ -242,9 +244,10 @@ const aiSearchPreview = FeaturePreviewSpec(
   benefit: '用一句话搜你的库：「去年海边拍的竖图」「慢节奏的钢琴曲」，'
       '不用记文件名和筛选语法。',
   progress: '进度：现有搜索（名字/尺寸/时长/艺人等语法）照常可用，'
-      'AI 搜索计划随 AI 接入在 0.4→0.5 上线。',
+      'AI 搜索计划随 AI 接入在 0.4→0.5 上线。Mediary 不搞自有'
+      '服务器、不做中转：AI 由你自己接（自备 key，本地保存）。',
   dataNote: '本地优先不变：接入时先讲清查询与索引摘要的去向，'
-      '不确认不联网；普通搜索永远离线可用。',
+      '不确认不联网；key 不嵌安装包、不经我们服务器，普通搜索永远离线可用。',
   remindVersion: '0.5',
 );
 

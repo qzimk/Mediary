@@ -92,7 +92,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Wikimedia Commons'), findsOneWidget);
     expect(find.textContaining('署名'), findsWidgets);
-    expect(find.textContaining('key'), findsWidgets);
+    expect(find.textContaining('不搞自有服务器'), findsOneWidget);
+    expect(find.textContaining('自备 key'), findsOneWidget);
     expect(find.text('上线时提醒我'), findsOneWidget);
     expect(recommendPreview.clicks, greaterThan(0));
     await tester.tap(find.text('知道了'));
