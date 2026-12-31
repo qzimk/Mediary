@@ -495,9 +495,12 @@ class FilterChips extends StatelessWidget {
 
     if (chips.isEmpty) return const SizedBox.shrink();
     return Container(
-      // 下边只担相邻行间隔的一半（边界退让，设计系统 §3）：与下面类型
-      // 胶囊行的上边距合起来 = Insets.barGap，不各自带满叠成双倍。
-      padding: const EdgeInsets.fromLTRB(22, 0, 22, Insets.barGap / 2),
+      // 上下净距一致（2026-12-31 业主定）：上边工具栏底边距 sm(8)
+      // + 本行顶 4 = 12；下边贴内容边界退让 boundaryRetreat(12)，
+      // 不许只有隐藏类型胶囊时离视图边界比卡片间距（8）还近。
+      // 左右与工具栏/网格同 gutter xl，胶囊左缘与卡片左缘对齐。
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, Insets.barGap / 2, Insets.xl, Insets.boundaryRetreat),
       alignment: Alignment.centerLeft,
       child: Wrap(
         spacing: 6,
