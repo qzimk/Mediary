@@ -1,14 +1,3 @@
----
-doc: guide
-status: active
-drafted: 2026-12-06
-reviewed: 2026-12-31
-review_scope: 全文重写（第二门面：带图精美 README）
-verified_commit: 04d1ac6
-supersedes: []
-superseded_by: null
----
-
 <div align="center">
 
 <img src="docs/assets/readme/logo.png" width="96" alt="Mediary 图标" />

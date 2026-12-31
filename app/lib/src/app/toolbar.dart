@@ -81,7 +81,7 @@ class Toolbar extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                 ],
-                // Pixtale 的顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
+                // 顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
                 // 标题一变大，整块顶栏就被读成「应用外壳」，照片墙退成内容区。
                 // 这里压到 14/600、灰色，只做定位用。
                 Flexible(

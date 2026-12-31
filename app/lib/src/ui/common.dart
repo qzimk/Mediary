@@ -302,7 +302,7 @@ class _ToolButtonState extends State<ToolButton> {
   @override
   Widget build(BuildContext context) {
     // 无边框按钮要靠「状态填充」立住：静止透明，悬停才浮出一层浅面，选中是琥珀浅面。
-    // 这是 Immich / Material 的做法——不动时界面是干净的，动起来才出现容器。
+    // 这是成熟界面的做法——不动时界面是干净的，动起来才出现容器。
     // 之前去掉描边后只剩一层 4% 白，静止态太糊，反而更廉价。
     final Color fill = widget.active
         ? Pal.accentSoft
@@ -324,7 +324,7 @@ class _ToolButtonState extends State<ToolButton> {
         onTapUp: (_) => setState(() => _down = false),
         onTap: widget.onTap,
         // 按下 0.97 的缩放是「手感」而不是动效：约 1px 的收缩，回弹 90ms。
-        // Linear / Vercel 的工具栏按钮都是这个量级；再大就成了弹性球。
+        // 成熟工具栏按钮都是这个量级；再大就成了弹性球。
         child: AnimatedScale(
           scale: _down ? Motion.pressScale : 1,
           duration: Motion.tap,

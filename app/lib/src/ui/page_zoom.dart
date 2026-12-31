@@ -3,7 +3,7 @@ import 'dart:ui' show Offset, Size;
 
 /// 页内缩放的纯数学（放映/阅读/图片影幕共用，回归测试钉住）。
 ///
-/// 借鉴成熟做法，不自创公式：
+/// 采用成熟公式，不自创：
 /// * 锚点缩放与 Flutter `InteractiveViewer` / pdfrx
 ///   `zoomOnLocalPosition` 同一口径：光标下的内容点缩放前后钉在
 ///   同一视口坐标，`o' = anchor - (anchor - o) * k`

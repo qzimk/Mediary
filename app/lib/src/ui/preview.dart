@@ -114,7 +114,7 @@ class PreviewOverlay extends StatefulWidget {
   State<PreviewOverlay> createState() => _PreviewOverlayState();
 }
 
-/// 灯箱版式（照 Pixtale）：
+/// 灯箱版式（贴面式版式）：
 ///
 ///   ┌───────────────────────────┬──────────┐
 ///   │                           │ 文件名   │
@@ -2379,7 +2379,7 @@ class _VideoStageState extends State<_VideoStage> {
   bool _exclusiveFellBack = false;
   double _speed = 1.0;
 
-  /// 视频音量独立于音频引擎（对标迅雷/百度网盘播放器）：0–150，
+  /// 视频音量独立于音频引擎（按主流播放器口径）：0–150，
   /// 100 以上是增益。持久化，下次打开视频沿用。
   double _volume = 85;
 

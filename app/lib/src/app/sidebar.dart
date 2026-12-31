@@ -40,7 +40,7 @@ class Sidebar extends StatelessWidget {
 
     return Container(
       clipBehavior: Clip.hardEdge,
-      // 窄条形态就是 Pixtale 的那条：一整块与画布同色的底，右侧一条几乎看不见的
+      // 窄条形态：一整块与画布同色的底，右侧一条几乎看不见的
       // 分界，不画渐变、不画投影。展开时右边界线就是拖宽把手本身（见
       // PaneDragHandle，线贴面板边缘），这里不再另画一条并排。
       decoration: BoxDecoration(
@@ -638,7 +638,7 @@ class _NavIconState extends State<_NavIcon> {
                     width: 32,
                     height: 32,
                     decoration: BoxDecoration(
-                      // 抄 Pixtale：选中不画框也不描边，只给一块比底亮一档的圆角面，
+                      // 采用贴面式排版：选中不画框也不描边，只给一块比底亮一档的圆角面，
                       // 图标从灰转白。颜色只有明度，没有色相。
                       color: active
                           ? Pal.bg3

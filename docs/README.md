@@ -134,7 +134,7 @@ superseded_by: null           # 谁取代了我（路径）
 | 类型 | 命名 | 例子 |
 | --- | --- | --- |
 | 活文档（规则、现状、ADR、发版说明、规范） | 稳定名，**不带时间戳** | `docs/STATUS.md`、`docs/adr/0004-web-legacy-retired.md` |
-| 一次性 / 快照 / 被取代 | 原名 + `-YYYYMMDD-HHMM` 后缀 | `docs/research/竞品分析-20261219-1339.md` |
+| 一次性 / 快照 / 被取代 | 原名 + `-YYYYMMDD-HHMM` 后缀 | `docs/research/市场定位分析-20261219-1339.md` |
 | 发版说明 | 跟版本号，不跟时间 | `docs/release/release-notes-0.1.2.1.md` |
 | ADR | 四位编号，永不复用 | `docs/adr/0005-*.md` |
 

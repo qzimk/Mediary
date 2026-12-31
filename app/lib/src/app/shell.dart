@@ -385,7 +385,7 @@ class _ShellState extends State<Shell> {
       unawaited(openPath(path));
     }));
     // 侧栏形态是个跨会话的偏好：折叠过一次的人通常想一直折叠。
-    // v2：默认改成窄条（Pixtale 那种只剩图标的一条）。默认值变了就得换键，
+    // v2：默认改成窄条（只剩图标的一条）。默认值变了就得换键，
     // 否则老存档里的 'expanded' 会把它顶回去，用户以为没改。
     final saved = lsGet('mediary.ui.v2');
     _sidebarCollapsed = saved == null || saved == 'collapsed';

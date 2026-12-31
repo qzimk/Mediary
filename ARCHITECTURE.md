@@ -613,7 +613,7 @@ part 文件里禁止写 import，依赖一律加到宿主。写错的表现是�
 * 描边只表达状态。卡片常态不描边（旧版悬停还加 `lineStrong` 1px 环），工具按钮、筛选 chip、
   侧栏条目、`Surface` 面板一律改为纯填充分层；搜索框常态无框、聚焦才点亮。新增 `Strokes.hairline/state`。
 * 占位与 `KindArtwork` 去色：不再按文件名取 hue，统一中性深灰，消除加载期的「调色板」。
-* 参照对象：Immich Web（`@immich/ui`，Material 取向）与 Pixtale（Next.js + shadcn/ui）。
+* 设计依据：成熟媒体库的 token 分层与短动效原则。
 * 2026-12-05 补 `Radii.chip(4)` / `Radii.dot(2)`：小徽章与像素级细节此前只有数字硬编码，
   现全站 `BorderRadius.circular(数字)` 归零。
 

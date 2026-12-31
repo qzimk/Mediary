@@ -19,7 +19,7 @@ superseded_by: null
 
 - 现状：3D 只有网格缩略图，`preview.dart` 对 `MediaKind.model` 走 `_MessageStage`，原文是「MVP 不做网格预览，避免用一个空转的查看器假装支持」。
 - `mesh.dart` 只解析 `stl/obj/glb` 的 POSITION+indices，上限 24000 三角形，忽略材质/纹理/动画，相机写死为四分之三视角；`kinds.dart` 登记了 38 个模型扩展名，绝大多数只入库不出图。
-- 用户要的是「3D 预览」，竞品里只有 Eagle 有；Windows 3D 查看器已从系统移除。
+- 用户要的是「3D 预览」，同类产品里只有少数同类产品有；Windows 3D 查看器已从系统移除。
 - 路线图已写首选：复用软件光栅化，拖动约 320px/简化面，松手高质量帧，不引入原生 GL 子窗口；Flutter Windows 无官方 platform view，原生窗口嵌入会与合成器争 Z 序/DPI/输入。兜底：若 20 万面拖动低于 30fps，才评估原生 GL。
 
 ## 备选方案

@@ -455,7 +455,7 @@ const List<MetaFieldSpec> metaSpecs = [
     type: MetaFieldType.integer,
     formats: _images,
     tags: _ratingTags,
-    hint: '0–5 星，与 Eagle / 资源管理器同一口径（XMP Rating）。',
+    hint: '0–5 星，与资源管理器同一口径（XMP Rating）。',
     writable: false,
   ),
   MetaFieldSpec(
