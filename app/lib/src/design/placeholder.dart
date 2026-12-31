@@ -107,7 +107,6 @@ Color placeholderTone(MediaItem? item) {
   return _toneMid;
 }
 
-
 /// 应用图标面：顶部扩展名条带 + 分界线 + 下方居中图标。小卡统一走
 /// 这里（内置图标与本机抽取图标同版式），改一次处处跟随。
 ///
@@ -125,8 +124,13 @@ class AppIconFace extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
       child: LayoutBuilder(builder: (context, c) {
-        final small = c.maxWidth < 96 || c.maxHeight < 96;
-        final headerH = small ? 16.0 : 20.0;
+        // 三档（2026-12-31 业主回调）：旧 16/20 条带+7.5/8.5 字压得
+        // 太小，低于设计系统最小字号 faint=10 还多。大卡条带 28、
+        // 字 11.5；宽矮槽 20/10；58 小卡 18/9（再大图标区没了）。
+        final large = c.maxWidth >= 96 && c.maxHeight >= 96;
+        final small = c.maxWidth < 72;
+        final headerH = large ? 28.0 : (small ? 18.0 : 20.0);
+        final fontSize = large ? 11.5 : (small ? 9.0 : 10.0);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -134,14 +138,14 @@ class AppIconFace extends StatelessWidget {
               SizedBox(
                 height: headerH,
                 child: Padding(
-                  padding: EdgeInsets.only(left: small ? 6 : 8, right: 4),
+                  padding: EdgeInsets.only(left: large ? 10 : 6, right: 4),
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(ext.toUpperCase(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: small ? 7.5 : 8.5,
+                            fontSize: fontSize,
                             height: 1,
                             color: Pal.text4,
                             letterSpacing: 1)),
@@ -152,10 +156,9 @@ class AppIconFace extends StatelessWidget {
             ],
             Expanded(
               child: LayoutBuilder(builder: (context, ic) {
-                final side = (ic.maxWidth < ic.maxHeight
-                        ? ic.maxWidth
-                        : ic.maxHeight) *
-                    (small ? 0.58 : 0.52);
+                final side =
+                    (ic.maxWidth < ic.maxHeight ? ic.maxWidth : ic.maxHeight) *
+                        (large ? 0.52 : 0.58);
                 return Center(
                   child: SizedBox.square(
                     dimension: side < 0 ? 0 : side,

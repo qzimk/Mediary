@@ -97,7 +97,8 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
           child: SizedBox(
             width: 14,
             height: 14,
-            child: CircularProgressIndicator(strokeWidth: 1.3, color: Pal.outline),
+            child:
+                CircularProgressIndicator(strokeWidth: 1.3, color: Pal.outline),
           ),
         ),
       );
@@ -127,14 +128,16 @@ class _HtmlRenderThumbState extends State<HtmlRenderThumb> {
                 left: 8,
                 top: 8,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                   decoration: BoxDecoration(
                     color: Pal.mediaWellSoft,
                     borderRadius: BorderRadius.circular(Radii.chip),
                   ),
                   child: Text(
                     '网页 渲染结果',
-                    style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2),
+                    style: TextStyle(
+                        fontSize: 8, color: Pal.inkStrong, height: 1.2),
                   ),
                 ),
               ),
@@ -247,8 +250,7 @@ class DescriptionCard extends StatelessWidget {
               '${describeItem(item)} · ${humanSize(item.size)} · ${fmtDate(item.when)}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
+              style: TextStyle(fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
             ),
             SizedBox(height: dense ? 8 : 10),
             Expanded(
@@ -462,6 +464,7 @@ class _ContentThumbState extends State<ContentThumb> {
   int _watchdogTries = 0;
   Timer? _iconRetry;
   int _iconTries = 0;
+
   /// 缩略图/内容图已定论出不来，才许落应用图标（2026-12-28 业主
   /// 纠正：能出的等缩略图替骨架，不能出的才图标，不许并行顶上）。
   bool _thumbConcluded = false;
@@ -478,7 +481,17 @@ class _ContentThumbState extends State<ContentThumb> {
   void _armWatchdog() {
     if (!mounted) return;
     _watchdog?.cancel();
-    if (_watchdogTries >= 5) return;
+    if (_watchdogTries >= 5) {
+      // 重试耗尽必落终态（骨架/内置图标），不无限加载无反馈。
+      if (!_ready && _previewBytes == null && !_thumbConcluded) {
+        setState(() {
+          _ready = true;
+          _thumbConcluded = true;
+        });
+        _fetchIcon();
+      }
+      return;
+    }
     _watchdog = Timer(const Duration(seconds: 4), () {
       if (!mounted) return;
       final waiting = _deferred || (!_ready && _previewBytes == null);
@@ -550,8 +563,8 @@ class _ContentThumbState extends State<ContentThumb> {
       if (mounted) setState(() => _ready = true);
       return;
     }
-    final isWeb = const {'html', 'htm', 'url', 'webloc'}
-        .contains(widget.item.ext);
+    final isWeb =
+        const {'html', 'htm', 'url', 'webloc'}.contains(widget.item.ext);
     if (isWeb || !widget.item.isTextLike) {
       // 手在滚/拖时不发起图标与截图请求：滚动中建出的几十张卡会同时
       // 涌向服务（截图更是起浏览器进程），2026-12-28 卡死整机。停手后
@@ -654,13 +667,15 @@ class _ContentThumbState extends State<ContentThumb> {
   Widget build(BuildContext context) {
     final item = widget.item;
     if (item.hasFrameThumb) {
-      return MiniThumb(item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0);
+      return MiniThumb(
+          item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0);
     }
     if (item.kind == MediaKind.pdf) {
       return Stack(
         fit: StackFit.expand,
         children: [
-          MiniThumb(item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0),
+          MiniThumb(
+              item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0),
           Positioned(
             left: 8,
             top: 8,
@@ -693,7 +708,8 @@ class _ContentThumbState extends State<ContentThumb> {
           children: [
             Positioned.fill(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 12),
+                padding:
+                    EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 12),
                 child: _body(item),
               ),
             ),
@@ -701,14 +717,15 @@ class _ContentThumbState extends State<ContentThumb> {
               left: 10,
               top: 8,
               child: Text(item.ext.toUpperCase(),
-                  style: Tx.faint
-                      .copyWith(fontSize: 8.5, letterSpacing: 1)),
+                  style: Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
             ),
           ],
         ),
       );
     }
-    if (item.kind == MediaKind.html && item.htmlDisplayable == true && widget.htmlRender) {
+    if (item.kind == MediaKind.html &&
+        item.htmlDisplayable == true &&
+        widget.htmlRender) {
       return HtmlRenderThumb(item: item, thumbs: widget.thumbs);
     }
     if (!item.isTextLike) {
@@ -754,10 +771,13 @@ class _ContentThumbState extends State<ContentThumb> {
             top: 8,
             child: Row(
               children: [
-                Text(item.ext.toUpperCase(), style: Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
+                Text(item.ext.toUpperCase(),
+                    style: Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
                 const SizedBox(width: 5),
                 if (item.language != null)
-                  Text(item.language!, style: Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
+                  Text(item.language!,
+                      style:
+                          Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
               ],
             ),
           ),
@@ -765,7 +785,9 @@ class _ContentThumbState extends State<ContentThumb> {
             right: 8,
             top: 8,
             child: _pill(
-              item.lineCount != null ? '${item.lineCount} 行' : (item.kind == MediaKind.html ? '可运行' : '文本'),
+              item.lineCount != null
+                  ? '${item.lineCount} 行'
+                  : (item.kind == MediaKind.html ? '可运行' : '文本'),
               Pal.mediaWellFaint,
             ),
           ),
@@ -852,7 +874,11 @@ class _ContentThumbState extends State<ContentThumb> {
   }
 
   Widget _csv(String peek) {
-    final rows = const LineSplitter().convert(peek).take(6).map((l) => l.split(',').take(4).toList()).toList();
+    final rows = const LineSplitter()
+        .convert(peek)
+        .take(6)
+        .map((l) => l.split(',').take(4).toList())
+        .toList();
     if (rows.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -861,7 +887,9 @@ class _ContentThumbState extends State<ContentThumb> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 2),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: r == 0 ? Pal.lineStrong : Pal.line)),
+              border: Border(
+                  bottom:
+                      BorderSide(color: r == 0 ? Pal.lineStrong : Pal.line)),
             ),
             child: Row(
               children: [
@@ -890,7 +918,8 @@ class _ContentThumbState extends State<ContentThumb> {
   Widget _json(String peek) {
     var pretty = peek;
     try {
-      final parsed = jsonDecode(peek.length > 20000 ? peek.substring(0, 20000) : peek);
+      final parsed =
+          jsonDecode(peek.length > 20000 ? peek.substring(0, 20000) : peek);
       pretty = const JsonEncoder.withIndent('  ').convert(parsed);
     } catch (_) {}
     final lines = pretty.split('\n');
@@ -898,7 +927,9 @@ class _ContentThumbState extends State<ContentThumb> {
     for (final line in lines.take(widget.dense ? 7 : 10)) {
       final trimmed = line.trimLeft();
       final indent = line.length - trimmed.length;
-      final isKey = trimmed.contains(':') && !trimmed.startsWith('{') && !trimmed.startsWith('[');
+      final isKey = trimmed.contains(':') &&
+          !trimmed.startsWith('{') &&
+          !trimmed.startsWith('[');
       view.add(Padding(
         padding: EdgeInsets.only(left: indent * 2.0, bottom: 1),
         child: Text(
@@ -918,8 +949,10 @@ class _ContentThumbState extends State<ContentThumb> {
 
   Widget _pill(String text, Color bg) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.chip)),
-        child: Text(text, style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2)),
+        decoration: BoxDecoration(
+            color: bg, borderRadius: BorderRadius.circular(Radii.chip)),
+        child: Text(text,
+            style: TextStyle(fontSize: 8, color: Pal.inkStrong, height: 1.2)),
       );
 
   /// Resample the decoded envelope down to the number of bars we draw.
@@ -1009,7 +1042,8 @@ class _ContentThumbState extends State<ContentThumb> {
     final duration = item.duration ?? 0;
     final aStart = item.auditionStart;
     final aEnd = item.auditionEnd;
-    final hasAudition = duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
+    final hasAudition =
+        duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
     final base = dim ? 0.18 : 0.3;
@@ -1042,7 +1076,9 @@ class _ContentThumbState extends State<ContentThumb> {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     // 试听窗口高亮：这就是你点一下会听到的那一段。
-                    color: hasAudition && (i / bars.length) >= from && (i / bars.length) <= to
+                    color: hasAudition &&
+                            (i / bars.length) >= from &&
+                            (i / bars.length) <= to
                         ? Pal.accent.withValues(alpha: dim ? 0.7 : 0.9)
                         : Pal.accent.withValues(alpha: base),
                     borderRadius: BorderRadius.circular(Radii.dot),
@@ -1072,7 +1108,9 @@ class _ContentThumbState extends State<ContentThumb> {
     final subSize = big ? 11.0 : 9.5;
     final waveH = big ? 26.0 : 16.0;
     final edge = big ? 52.0 : 44.0;
-    final dur = item.duration != null && item.duration! > 0 ? fmtDur(item.duration!) : '';
+    final dur = item.duration != null && item.duration! > 0
+        ? fmtDur(item.duration!)
+        : '';
     // 波形段数跟着可用宽度走，每段恒定约 2px 宽 + 2px 缝。固定段数在行式瀑布流里
     // 会翻车：20 秒的卡 253 宽、10 分钟的卡 650 宽，同一个 count 前者是细纹、
     // 后者变成了麻将牌。宽度在这里本来就是时长刻度，纹理也得是同一把尺子。
@@ -1106,7 +1144,11 @@ class _ContentThumbState extends State<ContentThumb> {
                           _audioTitle(item),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: titleSize, height: 1.2, fontWeight: FontWeight.w600, color: Pal.text),
+                          style: TextStyle(
+                              fontSize: titleSize,
+                              height: 1.2,
+                              fontWeight: FontWeight.w600,
+                              color: Pal.text),
                         ),
                         // 次位：带后缀的文件名。只在主位换成了标签名时出现。
                         if (file != null) ...[
@@ -1115,7 +1157,8 @@ class _ContentThumbState extends State<ContentThumb> {
                             file,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: subSize, color: Pal.text3),
+                            style:
+                                TextStyle(fontSize: subSize, color: Pal.text3),
                           ),
                         ],
                         // 三级：作者 / 专辑。两者都缺就留空——宁可不写，
@@ -1126,7 +1169,8 @@ class _ContentThumbState extends State<ContentThumb> {
                             by,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: subSize, color: Pal.text4),
+                            style:
+                                TextStyle(fontSize: subSize, color: Pal.text4),
                           ),
                         ],
                         SizedBox(height: big ? Insets.md : Insets.sm),
@@ -1296,7 +1340,9 @@ class _ContentThumbState extends State<ContentThumb> {
             right: big ? 14 : 9,
             bottom: big ? 13 : 8,
             child: Text(
-              item.duration != null && item.duration! > 0 ? fmtDur(item.duration!) : '',
+              item.duration != null && item.duration! > 0
+                  ? fmtDur(item.duration!)
+                  : '',
               style: TextStyle(
                 fontSize: big ? 12 : 10,
                 height: 1.2,
@@ -1319,7 +1365,8 @@ class _ContentThumbState extends State<ContentThumb> {
     final duration = item.duration ?? 0;
     final aStart = item.auditionStart;
     final aEnd = item.auditionEnd;
-    final hasAudition = duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
+    final hasAudition =
+        duration > 0 && aStart != null && aEnd != null && aEnd > aStart;
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
     // 试听窗口的文案从左上角挪到标题下：左上角是勾选圆和收藏星标的地盘，
@@ -1349,7 +1396,8 @@ class _ContentThumbState extends State<ContentThumb> {
           Positioned.fill(
             child: Padding(
               // 底部让出标题带：波形压在字上比压在留白上难看得多。
-              padding: EdgeInsets.fromLTRB(Insets.md, widget.dense ? 20 : 26, Insets.md, showTitle ? 56 : 24),
+              padding: EdgeInsets.fromLTRB(Insets.md, widget.dense ? 20 : 26,
+                  Insets.md, showTitle ? 56 : 24),
               child: _wave(item, count: widget.dense ? 20 : 34),
             ),
           ),
@@ -1393,14 +1441,19 @@ class _ContentThumbState extends State<ContentThumb> {
                         _audioTitle(item),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, height: 1.25, fontWeight: FontWeight.w600, color: Pal.inkMax),
+                        style: TextStyle(
+                            fontSize: 11,
+                            height: 1.25,
+                            fontWeight: FontWeight.w600,
+                            color: Pal.inkMax),
                       ),
                       if (_audioFile(item) != null)
                         Text(
                           _audioFile(item)!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9, height: 1.35, color: Pal.ink),
+                          style: TextStyle(
+                              fontSize: 9, height: 1.35, color: Pal.ink),
                         ),
                       if (third.isNotEmpty)
                         Padding(

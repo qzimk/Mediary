@@ -485,7 +485,6 @@ class _MiniThumbState extends State<MiniThumb>
   /// 引擎会把它们放大成 400px 的纹理——纯浪费显存和上传带宽。
   int? _srcW;
 
-
   /// 淡入是否正在跑（只用于计数器，避免重复加减）。
   bool _fading = false;
 
@@ -532,6 +531,9 @@ class _MiniThumbState extends State<MiniThumb>
     }
     ThumbEngine.scrollSignal.addListener(_onScrollIdle);
     _load();
+    // 看门狗 init 即武装：只在 _load finally 里武装的话，请求
+    // 挂住时永远不触发，骨架无限（2026-12-31 根源之一）。
+    _armWatchdog();
   }
 
   @override
@@ -602,7 +604,19 @@ class _MiniThumbState extends State<MiniThumb>
   void _armWatchdog() {
     if (!mounted) return;
     _watchdog?.cancel();
-    if (_bytes != null || _failed || _watchdogTries >= 5) return;
+    if (_bytes != null || _failed) return;
+    if (_watchdogTries >= 5) {
+      // 重试耗尽必落终态：定论无图落内置图标（音视频停骨架终态，
+      // 业主定失败回退骨架也可以），不无限加载无反馈。
+      if (!_thumbConcluded) {
+        setState(() {
+          _failed = true;
+          _thumbConcluded = true;
+        });
+        _fetchIcon(widget.item);
+      }
+      return;
+    }
     // 4 秒一检、最多 5 次：不是忙轮询，是给丢失的唤醒信号兜底。
     _watchdog = Timer(const Duration(seconds: 4), () {
       if (!mounted || _bytes != null || _failed) return;
@@ -633,10 +647,7 @@ class _MiniThumbState extends State<MiniThumb>
         Future<void>.delayed(const Duration(milliseconds: 200), () {
           // 上限封顶：手势状态若卡死不释放，200ms 空转不许无限跑；
           // 之后靠看门狗 4 秒一检。
-          if (mounted &&
-              _bytes == null &&
-              !_failed &&
-              _deferredTries < 25) {
+          if (mounted && _bytes == null && !_failed && _deferredTries < 25) {
             _deferredTries++;
             _load();
           }
@@ -1313,40 +1324,33 @@ Widget appMenuItem({
   Widget? trailing,
   VoidCallback? onPressed,
 }) {
-  final fg = danger
-      ? Pal.danger
-      : (checked ? Pal.text : Pal.text2);
+  final fg = danger ? Pal.danger : (checked ? Pal.text : Pal.text2);
   // 双行项（带 subtitle）比单行疏一档：单行 38 高是排序菜单的密度，
   // 双行内容约 34 高还塞 38 就是贴。双行 52 高、上下各退 9，
   // 行与行之间靠内边距分开，不另加分隔线。
   final twoLine = subtitle != null;
   return MenuItemButton(
     style: menuItemStyle().copyWith(
-      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(
-          horizontal: 10, vertical: twoLine ? 9 : 5)),
-      minimumSize:
-          WidgetStatePropertyAll(Size(width ?? 0, twoLine ? 52 : 38)),
+      padding: WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 10, vertical: twoLine ? 9 : 5)),
+      minimumSize: WidgetStatePropertyAll(Size(width ?? 0, twoLine ? 52 : 38)),
       textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 13, color: fg)),
     ),
     leadingIcon: Container(
       width: 26,
       height: 26,
       decoration: BoxDecoration(
-        color: danger
-            ? Pal.dangerSurface
-            : (checked ? Pal.accentSoft : Pal.bg2),
+        color:
+            danger ? Pal.dangerSurface : (checked ? Pal.accentSoft : Pal.bg2),
         borderRadius: BorderRadius.circular(7),
       ),
       child: Icon(icon,
           size: 15,
-          color: danger
-              ? Pal.danger
-              : (checked ? Pal.accent : Pal.text3)),
+          color: danger ? Pal.danger : (checked ? Pal.accent : Pal.text3)),
     ),
     trailingIcon: trailing ??
         (hint != null
-            ? Text(hint,
-                style: TextStyle(fontSize: 11, color: Pal.text4))
+            ? Text(hint, style: TextStyle(fontSize: 11, color: Pal.text4))
             : (checked
                 ? Icon(Icons.check, size: 14, color: Pal.accent)
                 : null)),

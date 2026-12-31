@@ -482,7 +482,10 @@ class ThumbEngine {
     // 焦点期（用户在预览里）：卡片没人看。连队都不排——排进去再被取消，
     // 白占一次队列和一次状态回调。焦点结束由关闭预览那边发一次 scrollSignal
     // 叫在屏卡片重新请求。必须放在滚动分支前面：预览里手也可能在动。
-    if (TaskScheduler.instance.hasFocus) {
+    // 胶片栏就在影幕里、用户正看着：焦点延后会让它重试耗尽后
+    // 骨架无限（2026-12-31 实测根源），strip 面豁免焦点闸，
+    // 只查缓存/冷解码照常排 urgent 队。
+    if (TaskScheduler.instance.hasFocus && surface != thumbSurfaceStrip) {
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind),
         color: _hueColor(item),

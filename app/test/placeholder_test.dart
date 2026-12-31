@@ -3,32 +3,51 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/design/app_icon_assets.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/models.dart';
+import 'package:mediary/src/theme.dart';
 
 MediaItem _item(String name, MediaKind kind) => MediaItem(
-      sourceId: 's', rel: name, name: name, dir: 'd', kind: kind,
-      size: 2048, modified: DateTime(2026), createdAt: DateTime(2026));
+    sourceId: 's',
+    rel: name,
+    name: name,
+    dir: 'd',
+    kind: kind,
+    size: 2048,
+    modified: DateTime(2026),
+    createdAt: DateTime(2026));
 
 void main() {
   testWidgets('占位图：图标+扩展名居中偏上，不压底部信息层', (tester) async {
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
-      width: 200, height: 240,
-      child: MediaPlaceholder(item: _item('片段.mp4', MediaKind.video))))));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SizedBox(
+                width: 200,
+                height: 240,
+                child: MediaPlaceholder(
+                    item: _item('片段.mp4', MediaKind.video))))));
     expect(find.text('MP4'), findsOneWidget);
     expect(find.byIcon(MediaKind.video.icon), findsOneWidget);
     // 标签中心在上 2/3，底部 48px 让给卡片信息层
     expect(tester.getCenter(find.text('MP4')).dy, lessThan(240 - 48));
   });
   testWidgets('小槽占位只画图标不挤文字', (tester) async {
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
-      width: 40, height: 40,
-      child: MediaPlaceholder(item: _item('a.png', MediaKind.image))))));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SizedBox(
+                width: 40,
+                height: 40,
+                child:
+                    MediaPlaceholder(item: _item('a.png', MediaKind.image))))));
     expect(find.text('PNG'), findsNothing);
     expect(find.byIcon(MediaKind.image.icon), findsOneWidget);
   });
 
   testWidgets('应用图标面分界：多尺寸长扩展名文字与图标零重合', (tester) async {
     for (final (w, h) in [
-      (58.0, 58.0), (58.0, 44.0), (90.0, 90.0), (160.0, 64.0), (200.0, 240.0)
+      (58.0, 58.0),
+      (58.0, 44.0),
+      (90.0, 90.0),
+      (160.0, 64.0),
+      (200.0, 240.0)
     ]) {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -48,8 +67,7 @@ void main() {
       final text = tester.getRect(find.text('AFDESIGN'));
       final icon = tester.getRect(find.byKey(const Key('icon')));
       expect(text.overlaps(icon), isFalse, reason: '${w}x$h 文字压图标');
-      expect(icon.top, greaterThan(text.bottom + 4),
-          reason: '${w}x$h 分界净距不足');
+      expect(icon.top, greaterThan(text.bottom + 4), reason: '${w}x$h 分界净距不足');
       expect(text.right, lessThanOrEqualTo(w), reason: '${w}x$h 长扩展名溢出');
     }
   });
@@ -63,17 +81,69 @@ void main() {
     expect(kExtStandardApp.values.contains('vlc'), isFalse);
     expect(kExtStandardApp['jpg'], 'photos');
     // 文本直接透视不用回退图标（2026-12-29）：log/txt/md 等不映射。
-    for (final e in ['log', 'txt', 'md', 'markdown', 'ass', 'srt', 'json', 'csv']) {
+    for (final e in [
+      'log',
+      'txt',
+      'md',
+      'markdown',
+      'ass',
+      'srt',
+      'json',
+      'csv'
+    ]) {
       expect(kExtStandardApp.containsKey(e), isFalse, reason: e);
     }
     expect(kExtStandardApp['tar'], '7zip');
     expect(kExtStandardApp['svg'], 'inkscape');
     final fontview = kExtStandardApp.entries
-        .where((e) => e.value == 'fontview').map((e) => e.key).toSet();
+        .where((e) => e.value == 'fontview')
+        .map((e) => e.key)
+        .toSet();
     expect(fontview, {'ttf', 'otf', 'woff', 'woff2'});
     final affinity = kExtStandardApp.entries
         .where((e) => e.value.startsWith('affinity'))
-        .map((e) => e.key).toSet();
+        .map((e) => e.key)
+        .toSet();
     expect(affinity, {'afdesign', 'afphoto', 'afpub'});
+  });
+
+  testWidgets('应用图标面条带回调：多尺寸截图验文字可读', (tester) async {
+    Widget cell(double w, double h, String name) => SizedBox(
+          width: w,
+          height: h,
+          child: BundledAppIcon(item: _item(name, MediaKind.office)),
+        );
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              cell(58, 58, 'a.docx'),
+              const SizedBox(width: 12),
+              cell(90, 90, 'b.pptx'),
+              const SizedBox(width: 12),
+              cell(160, 64, 'c.psd'),
+              const SizedBox(width: 12),
+              cell(200, 240, 'd.docx'),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    // 大卡格式文字字号 >=11（旧 8.5 压太小），小卡 >=9。
+    final styles = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.style?.fontSize ?? 0)
+        .toList();
+    expect(styles.any((f) => f >= 11), isTrue, reason: '大卡文字仍太小 $styles');
+    expect(styles.every((f) => f >= 9), isTrue, reason: '小卡文字仍太小 $styles');
+    await expectLater(find.byType(Row).first,
+        matchesGoldenFile('goldens/smallcard-divider2.png'));
   });
 }
