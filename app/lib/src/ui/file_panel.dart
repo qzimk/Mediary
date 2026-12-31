@@ -1365,6 +1365,10 @@ class _InfoBlock extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Column(
+                // 必须左对齐：默认 center 时窄宽上下堆叠的行会收缩
+                // 居中，标签/值各居中一截读成乱排（2026-12-31 最小
+                // 宽度实机）。宽时行内 Expanded 撑满，看不出这条。
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const _SubLabel(
                     icon: Icons.lock_outline,

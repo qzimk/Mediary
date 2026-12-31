@@ -112,7 +112,14 @@ class _ShellState extends State<Shell> {
   /// 可用宽度的一半——把图库挤到只剩两列的三栏布局不算「宽」，算坏。
   double _inspectorW = kInspectorDefaultW;
   static const double kInspectorDefaultW = 312;
-  static const double kInspectorMinW = 264; // 264 = 内容区 240 + 两侧留边 12
+  /// 最小宽按内容需求算账（2026-12-31 只读区乱排后重定）：
+  /// 左边距 20 + 右边距 34（原边距 20 + 小滚动条热区 14，内容左推占位）
+  /// + 只读卡左右内距 24 + 标签栏 64 + 标签值间距 10 + 值栏 128
+  /// （值栏下限 120 再留 8 呼吸）= 280。旧值 264 是滚动条占位左推
+  /// 之前的账：左推 14 后卡内只剩 186 < 64+10+120，两列塌成上下
+  /// 堆叠。字号放大时标签栏跟着涨、值栏不够会退上下堆叠——堆叠
+  /// 左对齐不乱（见 file_panel 只读卡），不靠继续放大下限硬撑。
+  static const double kInspectorMinW = 280;
   static const double kInspectorMaxW = 560;
 
   /// 拖动中的「虚拟边」：null = 没在拖。

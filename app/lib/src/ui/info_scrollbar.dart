@@ -143,19 +143,39 @@ class _InfoScrollbarState extends State<InfoScrollbar> {
         final thumbH = (trackH * viewportH / totalH).clamp(24.0, trackH);
         final thumbTop = (trackH - thumbH) * (c.offset / max).clamp(0.0, 1.0);
 
-        // 当前分区：最后一个起始偏移已越过视口上三分之一的分区；
-        // 悬停/拖动时按指针落点对应的内容位置定。
+        // 当前分区：最后一个起始偏移已越过探针的分区。
+        // 悬停/拖动时探针 = 指针落点对应的内容位置（比例 × 内容总高），
+        // 不再加视口三分之一——旧探针在顶部就越过第二个分区，
+        // 「本机位置」永远显示不出来；无指针时探针 = 偏移 + 视口三分之一。
+        // 首尾钉死：滚到顶/指针到顶必是首分区，滚到底/指针到底必是
+        // 末分区（末分区起始偏移可能大于 maxScrollExtent，探针够不着，
+        // 「关注度」同样显示不出来）。
         String? currentTitle;
-        final probe = _pointerY != null && (_dragging || _trackHover)
-            ? (_pointerY! / trackH).clamp(0.0, 1.0) * max + viewportH / 3
+        final pointerFrac = _pointerY != null && (_dragging || _trackHover)
+            ? (_pointerY! / trackH).clamp(0.0, 1.0)
+            : null;
+        final probe = pointerFrac != null
+            ? pointerFrac * totalH
             : c.offset + viewportH / 3;
         for (final (title, off) in sections) {
           if (off <= probe) currentTitle = title;
         }
+        if (sections.isNotEmpty &&
+            (c.offset <= 0.5 && pointerFrac == null ||
+                pointerFrac != null && pointerFrac <= 0.001)) {
+          currentTitle = sections.first.$1;
+        }
+        if (sections.isNotEmpty &&
+            (pointerFrac == null && c.offset >= max - 0.5 ||
+                pointerFrac != null && pointerFrac >= 0.999)) {
+          currentTitle = sections.last.$1;
+        }
         currentTitle ??= sections.isEmpty ? null : sections.first.$1;
         final showLabel = active && currentTitle != null;
+        // 浮名高 18（10 号字行高 1.4 + 上下内距 4），中心钳在
+        // [9, trackH-9]，首尾不溢出可视区、不贴边裁切。
         final labelY =
-            (_pointerY ?? (thumbTop + thumbH / 2)).clamp(10.0, trackH - 10.0);
+            (_pointerY ?? (thumbTop + thumbH / 2)).clamp(9.0, trackH - 9.0);
 
         return Stack(
           clipBehavior: Clip.none,
@@ -273,11 +293,13 @@ class _InfoScrollbarState extends State<InfoScrollbar> {
                 ),
               ),
             ),
-            // 当前分区浮名：拖动/悬停时在滑轨左侧浮出。
+            // 当前分区浮名：拖动/悬停时在滑轨左侧浮出。右距 20 =
+            // 热区 14 + 与刻度左缘（距右界 10）净距 10，不贴右缘、
+            // 不压刻度（2026-12-31 最小宽度实机浮名贴边）。
             if (showLabel)
               Positioned(
-                right: 16,
-                top: labelY - 10,
+                right: 20,
+                top: labelY - 9,
                 child: IgnorePointer(
                   child: Container(
                     padding: const EdgeInsets.symmetric(

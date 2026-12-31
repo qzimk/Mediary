@@ -145,6 +145,30 @@ void main() {
     expect(controller.offset, greaterThan(0),
         reason: '点轨道应立即 seek，不等动画');
 
+    // 浮名首尾合理显示：指针到顶必是首分区「本机位置」、到底必是
+    // 末分区「关注度」，浮名矩形钳在可视区内、右缘不贴边。
+    await gesture.moveTo(const Offset(333, 2));
+    await tester.pump();
+    var labelText = tester
+        .widget<Text>(find.byKey(const ValueKey('info-section-label')))
+        .data;
+    expect(labelText, '本机位置', reason: '指针到顶浮名应是首分区');
+    var labelRect =
+        tester.getRect(find.byKey(const ValueKey('info-section-label')));
+    expect(labelRect.top, greaterThanOrEqualTo(0), reason: '浮名顶不溢出');
+    expect(labelRect.right, lessThanOrEqualTo(340 - 20),
+        reason: '浮名右缘距面板右界至少 20，不贴边');
+    await gesture.moveTo(const Offset(333, 638));
+    await tester.pump();
+    labelText = tester
+        .widget<Text>(find.byKey(const ValueKey('info-section-label')))
+        .data;
+    expect(labelText, '关注度', reason: '指针到底浮名应是末分区');
+    labelRect =
+        tester.getRect(find.byKey(const ValueKey('info-section-label')));
+    expect(labelRect.bottom, lessThanOrEqualTo(640),
+        reason: '浮名底不溢出可视区');
+
     await expectLater(find.byType(Scaffold),
         matchesGoldenFile('goldens/info_scrollbar.png'));
   });
