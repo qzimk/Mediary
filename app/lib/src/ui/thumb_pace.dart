@@ -139,6 +139,12 @@ class ThumbPace {
 
   static bool get _slow => DateTime.now().isBefore(_slowUntil);
 
+  /// 慢出图窗口是否还在（整屏唤醒的纹理积压还没排完）。
+  /// 滚动条在这期间被再抓住时要立刻回到降级态，不能等拖过 24px
+  /// 才降级——那几帧真卡重建正撞在光栅积压上，就是「第二下等
+  /// 1–2 秒」。
+  static bool get slowActive => _slow;
+
   /// 进入「慢出图」窗口。
   static void slow([Duration d = const Duration(milliseconds: 700)]) {
     final until = DateTime.now().add(d);

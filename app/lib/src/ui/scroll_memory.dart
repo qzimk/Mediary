@@ -1336,6 +1336,9 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       if (!mounted || !_dragging || !_scrubArmed) return;
       _scrubArmed = false;
       _revealY = _lastPointerY;
+      // 滞留揭示 = 整屏真卡同时要图，与深位置恢复同一场景：
+      // 先进慢出图窗口再唤醒，纹理上传按 96ms/张排，别挤成尖峰。
+      ThumbPace.slow(const Duration(milliseconds: 1400));
       ThumbEngine.endScrub(force: true);
     });
   }
@@ -1358,6 +1361,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
     });
     if (_scrubArmed) {
       _scrubArmed = false;
+      // 松手唤醒 = 整屏真卡同时要图，与深位置恢复/滚到底同一场景，
+      // 此前唯独这条路径漏了慢出图窗口：唤醒按正常密度（20ms/张）
+      // 把几十张纹理涌进光栅队列，积压 1–2 秒；用户这时再抓滚动条，
+      // 第二下就等在积压后面。先开慢窗口再冷却唤醒。
+      ThumbPace.slow(const Duration(milliseconds: 1400));
       // 松手后不立刻挂回真卡：连续拖拽的间隙里，下一次拖动优先。
       ThumbEngine.endScrubSoon();
     }
@@ -1488,6 +1496,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
             // 抓在滑块上：原地起拖，第一帧不动、不跳。
             _grab = p - rTop;
             _dragStartPixels = pos.pixels;
+            // 上一次松手的整屏唤醒还在慢出图窗口里排纹理积压时再抓：
+            // 立刻回降级态，不等拖过 24px——等待那几帧里每次 jumpTo
+            // 都在积压后面重建真卡，正是「第二下等 1–2 秒」。
+            if (vertical && ThumbPace.slowActive) {
+              _scrubArmed = true;
+              ThumbEngine.beginScrub();
+              _armHold();
+            }
           } else {
             // 抓在轨道上：先把滑块中心对到指针（浏览器同款行为），
             // 再以这个新位置为基准继续拖。
