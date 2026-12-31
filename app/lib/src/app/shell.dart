@@ -448,7 +448,15 @@ class _ShellState extends State<Shell> {
     }
     final session = _preview.value;
     if (session != null && session.list.isNotEmpty) {
-      final stillValid = widget.lib.items.any((i) => i.id == session.item.id);
+      // 有效性只在条目增删时才可能变：长度没变就别每轮通知全表扫
+      // （大索引 24 万条 × 扫描突发通知 = 主线程固定税，影幕开着滚
+      // 胶片栏时最明显）。同长替换的极端情形下次增删会补检。
+      final cacheKey = (widget.lib.items.length, session.item.id);
+      final stillValid = _previewValidKey == cacheKey
+          ? _previewValid
+          : (_previewValid =
+              widget.lib.items.any((i) => i.id == session.item.id));
+      _previewValidKey = cacheKey;
       if (!stillValid) {
         // 从系统「打开方式」进来的条目可能比索引先到：索引一落定就换成正常
         // 会话，在那之前保持开着——不能因为「库里暂时还没有」就把用户刚
@@ -467,6 +475,8 @@ class _ShellState extends State<Shell> {
   /// every notification was a second major jank source, so repaints are
   /// coalesced to at most one per frame.
   bool _repaintQueued = false;
+  (int, String)? _previewValidKey;
+  bool _previewValid = true;
   void _scheduleRepaint() {
     if (_repaintQueued || !mounted) return;
     _repaintQueued = true;
