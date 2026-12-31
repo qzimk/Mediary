@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/library.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/plat/pdf.dart';
+import 'package:mediary/src/plat/dom.dart';
 import 'package:mediary/src/plat/pdf_types.dart';
 import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/thumbs.dart';
@@ -215,6 +216,52 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     // 单击翻页与双击缩放的竞态由手势竞技场裁决，这里只断言不崩。
     expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 9));
+  });
+
+  testWidgets('双模式 Tab：阅读连续滚动、切换保页保缩放、模式记住（截图）', (tester) async {
+    lsSet('mediary.doc.mode.v1', 'slideshow');
+    PreviewStage.debugPdfDoc = _FakeDoc();
+    addTearDown(() => PreviewStage.debugPdfDoc = null);
+    await _pump(tester, _pdfItem(r'C:\\nope\\deck.pdf'));
+    await tester.pump();
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+
+    // 顶部双 Tab 与外层页签分层：放映/阅读都在文档区。
+    expect(find.byKey(const ValueKey('docMode-放映')), findsOneWidget);
+    expect(find.byKey(const ValueKey('docMode-阅读')), findsOneWidget);
+    expect(find.byType(ListView), findsNothing);
+
+    // 翻到第 2 页后切阅读：连续滚动叠页、页码保留、模式落盘。
+    await tester.tap(find.byIcon(Icons.chevron_right));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('docMode-阅读')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(ListView), findsOneWidget);
+    expect(find.text('/ 3'), findsOneWidget);
+    expect(lsGet('mediary.doc.mode.v1'), 'reading');
+
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    await expectLater(
+        find.byType(PreviewStage), matchesGoldenFile('goldens/doc-tabs.png'));
+
+    // 阅读方向键滚动不翻页（钩子消费、页码不跳变到末页）。
+    expect(PreviewOverlay.onPageKey?.call(LogicalKeyboardKey.arrowDown),
+        isTrue);
+    await tester.pump();
+
+    // 切回放映：一页呈现、模式落盘。
+    await tester.tap(find.byKey(const ValueKey('docMode-放映')));
+    await tester.pump();
+    expect(find.byType(ListView), findsNothing);
+    expect(lsGet('mediary.doc.mode.v1'), 'slideshow');
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 9));

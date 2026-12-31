@@ -3180,9 +3180,11 @@ class _PdfStageState extends State<_PdfStage> {
 
   double _zoom = 1;
 
-  /// 放映模式（2026-12-31 业主定）：PDF/PPT/DOC 系列统一一页一页
-  /// 呈现、整页适配窗口、翻页按钮+键盘翻页；关掉回连续滚动阅读。
-  bool _slideshow = true;
+  /// 文档双模式 Tab（2026-12-31 业主定）：「放映」一页一页翻页，
+  /// 「阅读」竖向连续滚动叠页。模式全局记住（lsGet/lsSet），
+  /// 切换保留当前页与缩放。外层影幕 Tab（呈现/关联/推荐）不动，
+  /// 这组只在文档呈现区顶部，与之分层不打架。
+  bool _slideshow = lsGet('mediary.doc.mode.v1') != 'reading';
 
   /// 放映页内缩放（相对整页适配，1 = 适配）与页左上角视口坐标。
   double _slideZoom = 1;
@@ -3224,9 +3226,101 @@ class _PdfStageState extends State<_PdfStage> {
     _init();
   }
 
-  /// 放映翻页键。页码输入聚焦时不抢键（方向键要改数字）。
+  /// 模式 Tab 切换：保当前页与缩放，模式全局记住。
+  void _setMode(bool slideshow, PdfDoc doc) {
+    if (_slideshow == slideshow) return;
+    lsSet('mediary.doc.mode.v1', slideshow ? 'slideshow' : 'reading');
+    setState(() {
+      _slideshow = slideshow;
+      if (slideshow) {
+        _slideZoom = _zoom.clamp(0.5, 4.0);
+        _zoom = _slideZoom;
+        _slideOffset = Offset.zero;
+      } else {
+        _zoom = _slideZoom.clamp(0.6, 3.0);
+      }
+    });
+    if (!slideshow) {
+      // 阅读布局落地后滚到当前页顶（_pageW 已按新缩放重算）。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final v = _scroll;
+        if (!mounted || v == null || !v.hasClients) return;
+        v.jumpTo(pdfPageOffset(ratios: [
+          for (var i = 0; i < doc.info.pageCount; i++) doc.info.sizeOf(i).ratio
+        ], pageW: _pageW, index: _current, gap: _gap)
+            .clamp(0.0, v.position.maxScrollExtent));
+      });
+    }
+    _requestPage(_current);
+    _pump();
+  }
+
+  /// 文档区顶部双模式 Tab：字 + 2px 指示条，与外层影幕页签同口径。
+  Widget _modeTabs(PdfDoc doc) {
+    Widget tab(String label, bool active, VoidCallback onTap) {
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: ValueKey('docMode-$label'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 12,
+                      height: 1.2,
+                      fontWeight:
+                          active ? FontWeight.w600 : FontWeight.w400,
+                      color: active ? Pal.text : Pal.text3)),
+              const SizedBox(height: 6),
+              AnimatedContainer(
+                duration: Motion.tap,
+                curve: Motion.standard,
+                width: 18,
+                height: 2,
+                decoration: BoxDecoration(
+                  color: active ? Pal.accent : Colors.transparent,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 2, 22, 0),
+      child: Row(children: [
+        tab('放映', _slideshow, () => _setMode(true, doc)),
+        const SizedBox(width: 2),
+        tab('阅读', !_slideshow, () => _setMode(false, doc)),
+      ]),
+    );
+  }
+
+  /// 键盘：放映翻页、阅读滚动（不抢翻页）。页码聚焦时不抢键。
   bool _onPageKey(LogicalKeyboardKey key) {
-    if (!_slideshow || _doc == null || _pageFocus.hasFocus) return false;
+    if (_doc == null || _pageFocus.hasFocus) return false;
+    if (!_slideshow) {
+      final v = _scroll;
+      if (v == null || !v.hasClients) return false;
+      final page = _boxSize.height > 0 ? _boxSize.height * 0.9 : 600.0;
+      final delta = switch (key) {
+        LogicalKeyboardKey.arrowDown => 120.0,
+        LogicalKeyboardKey.arrowUp => -120.0,
+        LogicalKeyboardKey.pageDown || LogicalKeyboardKey.space => page,
+        LogicalKeyboardKey.pageUp => -page,
+        LogicalKeyboardKey.home => -double.infinity,
+        LogicalKeyboardKey.end => double.infinity,
+        _ => null,
+      };
+      if (delta == null) return false;
+      v.jumpTo((v.offset + delta).clamp(0.0, v.position.maxScrollExtent));
+      return true;
+    }
     final count = _doc!.info.pageCount;
     switch (key) {
       case LogicalKeyboardKey.arrowRight:
@@ -3754,6 +3848,7 @@ class _PdfStageState extends State<_PdfStage> {
         }
         return Column(
           children: [
+            _modeTabs(doc),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3850,7 +3945,9 @@ class _PdfStageState extends State<_PdfStage> {
   Widget _slideshowLayout(
       BuildContext context, PdfDoc doc, BoxConstraints box) {
     const barH = 64.0;
-    final viewport = Size(box.maxWidth, math.max(160.0, box.maxHeight - barH));
+    const tabsH = 38.0;
+    final viewport =
+        Size(box.maxWidth, math.max(160.0, box.maxHeight - barH - tabsH));
     final ratio = doc.info.sizeOf(_current).ratio;
     final fit = fitPageSize(viewport: viewport, ratio: ratio);
     _fitW = fit.width;
@@ -3902,6 +3999,7 @@ class _PdfStageState extends State<_PdfStage> {
           );
     return Column(
       children: [
+        _modeTabs(doc),
         SizedBox(
           height: viewport.height,
           child: ClipRect(
@@ -4072,30 +4170,9 @@ class _PdfStageState extends State<_PdfStage> {
           Text('${(_zoom * 100).round()}%',
               style: TextStyle(fontSize: 10, color: Pal.text4)),
           const SizedBox(width: 10),
-          Text(_slideshow ? '单击/方向键下一页 · 滚轮缩放 · 双击适配' : '滚轮缩放 · Shift+滚轮翻页',
+          Text(_slideshow ? '单击/方向键下一页 · 滚轮缩放 · 双击适配' : '滚轮缩放 · Shift+滚轮滚动 · 方向键滚动',
               style: TextStyle(fontSize: 10, color: Pal.text4)),
           const Spacer(),
-          _modeChip('放映', _slideshow, () {
-            setState(() {
-              _slideshow = true;
-              _slideZoom = 1;
-              _zoom = 1;
-            });
-          }),
-          const SizedBox(width: 4),
-          _modeChip('阅读', !_slideshow, () {
-            setState(() => _slideshow = false);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              final v = _scroll;
-              if (v != null && v.hasClients) {
-                v.jumpTo(pdfPageOffset(ratios: [
-                  for (var i = 0; i < doc.info.pageCount; i++)
-                    doc.info.sizeOf(i).ratio
-                ], pageW: _pageW, index: _current, gap: _gap)
-                    .clamp(0.0, v.position.maxScrollExtent));
-              }
-            });
-          }),
           const SizedBox(width: 10),
           _iconBtn(
               Icons.remove,
@@ -4140,24 +4217,6 @@ class _PdfStageState extends State<_PdfStage> {
     );
   }
 
-  Widget _modeChip(String label, bool active, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        height: 26,
-        padding: const EdgeInsets.symmetric(horizontal: 9),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: active ? Pal.outline : Pal.veilStrong,
-          borderRadius: BorderRadius.circular(Radii.control),
-          border: Border.all(color: active ? Pal.accentLine : Pal.veilPress),
-        ),
-        child: Text(label,
-            style: TextStyle(
-                fontSize: 11, color: active ? Pal.accent2 : Pal.text2)),
-      ),
-    );
-  }
 }
 
 /// 一页的「还没来」：形状按真实页面比例给死，文案写第几页、等了多久。
