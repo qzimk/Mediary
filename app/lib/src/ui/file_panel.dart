@@ -107,6 +107,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   void dispose() {
     if (FileInfoPanel.debugInfo == _goToMetadata) FileInfoPanel.debugInfo = null;
     _scroll.dispose();
+    _panelHover.dispose();
     _scrollTick.dispose();
     _metaFocus.dispose();
     super.dispose();
@@ -274,7 +275,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   };
 
   /// 鼠标在信息栏内：小滚动条展开滑轨，离开收回细位置线。
-  bool _panelHover = false;
+  final ValueNotifier<bool> _panelHover = ValueNotifier(false);
 
   /// 「信息」动作：滚到元数据区并聚焦第一个可写字段。
   ///
@@ -368,8 +369,8 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 分组区滚动：字段、元数据与其余分区都在这块里滚。
               Expanded(
                 child: MouseRegion(
-                  onEnter: (_) => setState(() => _panelHover = true),
-                  onExit: (_) => setState(() => _panelHover = false),
+                  onEnter: (_) => _panelHover.value = true,
+                  onExit: (_) => _panelHover.value = false,
                   child: Stack(
                     children: [
                       NotificationListener<ScrollNotification>(
@@ -514,10 +515,12 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                         top: 0,
                         bottom: 0,
                         width: InfoScrollbar.hotWidth,
-                        child: InfoScrollbar(
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _panelHover,
+                          builder: (_, hover, child) => InfoScrollbar(
                           controller: _scroll,
                           viewportKey: _viewportKey,
-                          expanded: _panelHover,
+                          expanded: hover,
                           sections: [
                             InfoSectionMark('本机位置', _sectionAnchors['place']!),
                             InfoSectionMark('信息', _metaAnchor),
@@ -528,6 +531,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                             InfoSectionMark('文件能力', _sectionAnchors['caps']!),
                             InfoSectionMark('关注度', _sectionAnchors['attention']!),
                           ],
+                          ),
                         ),
                       ),
                     ],
