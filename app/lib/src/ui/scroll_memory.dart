@@ -1338,7 +1338,10 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       _revealY = _lastPointerY;
       // 滞留揭示 = 整屏真卡同时要图，与深位置恢复同一场景：
       // 先进慢出图窗口再唤醒，纹理上传按 96ms/张排，别挤成尖峰。
-      ThumbPace.slow(const Duration(milliseconds: 1400));
+      // 窗口只盖光栅 EMA 的反应期（500ms 约放 5 张）：EMA 一旦测到
+      // 光栅吃紧会自己升到 48/96ms 档，固定长窗只会把整屏完成时间
+      // 从约 0.8s 拖到约 1.9s（合成模型，见 pace_variant_test）。
+      ThumbPace.slow(const Duration(milliseconds: 500));
       ThumbEngine.endScrub(force: true);
     });
   }
@@ -1365,7 +1368,8 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       // 此前唯独这条路径漏了慢出图窗口：唤醒按正常密度（20ms/张）
       // 把几十张纹理涌进光栅队列，积压 1–2 秒；用户这时再抓滚动条，
       // 第二下就等在积压后面。先开慢窗口再冷却唤醒。
-      ThumbPace.slow(const Duration(milliseconds: 1400));
+      // 窗口 500ms 只盖 EMA 反应期，理由同滞留揭示处；96ms 节奏不动。
+      ThumbPace.slow(const Duration(milliseconds: 500));
       // 松手后不立刻挂回真卡：连续拖拽的间隙里，下一次拖动优先。
       ThumbEngine.endScrubSoon();
     }
