@@ -433,6 +433,14 @@ late final String ext = extOf(name);
       kind == MediaKind.video ||
       kind == MediaKind.model ||
       (kind == MediaKind.office && kShowcaseExts.contains(ext));
+
+  /// 必出缩略图格式（2026-12-31 业主定）：图片/矢量图/视频帧/
+  /// 三维模型/展示文档首页/PDF 首页——这些格式的画面就是内容本身，
+  /// 可见期间取图失败必须退避重复发起，直到用户不再看（滑出
+  /// 视口组件销毁、退出呈现），不许终态落应用图标收场；真损坏
+  /// 多次失败后标注「无法解码」但仍慢速重试。音频波形/封面与
+  /// 文本透视同地位但走 ContentThumb 自有链，不在此列。
+  bool get mustThumb => hasFrameThumb || kind == MediaKind.pdf;
   bool get hasLocalBytes => file != null || demoBytes != null || absPath != null;
 
   /// True when the bytes live behind the local index service instead of a

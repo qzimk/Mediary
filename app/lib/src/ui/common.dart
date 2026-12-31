@@ -476,6 +476,12 @@ class _MiniThumbState extends State<MiniThumb>
   int _deferredTries = 0;
   bool _loading = false;
 
+  /// 必出格式（mustThumb）失败退避重试：可见期间不终态，
+  /// 组件销毁（滑出视口/退出呈现）即停。间隔 0.8s 起翻倍封顶 30s，
+  /// 并发仍走引擎 urgent 队列与像素闸，不卡主线程。
+  Timer? _mustRetry;
+  int _failTries = 0;
+
   /// 缩略图已定论出不来（2026-12-28 业主纠正）：能出缩略图的等
   /// 缩略图替掉骨架占位，**不许**提前并行问图标顶上；定论无图
   /// 才落应用图标（本机已装真图标优先，取不到内置真图）。
@@ -540,6 +546,7 @@ class _MiniThumbState extends State<MiniThumb>
   void dispose() {
     _iconRetry?.cancel();
     _watchdog?.cancel();
+    _mustRetry?.cancel();
     _endFade();
     _fade.dispose();
     _releaseHold();
@@ -586,7 +593,9 @@ class _MiniThumbState extends State<MiniThumb>
     _iconRetry?.cancel();
     _iconTries = 0;
     _watchdog?.cancel();
+    _mustRetry?.cancel();
     _watchdogTries = 0;
+    _failTries = 0;
     _deferredTries = 0;
     _loading = false;
     _thumbConcluded = false;
@@ -606,6 +615,12 @@ class _MiniThumbState extends State<MiniThumb>
     _watchdog?.cancel();
     if (_bytes != null || _failed) return;
     if (_watchdogTries >= 5) {
+      if (widget.item.mustThumb) {
+        // 必出格式不终态（2026-12-31 业主定）：看门狗耗尽转
+        // 退避重试，可见期间一直取，直到滑出/退出组件销毁。
+        _scheduleMustRetry();
+        return;
+      }
       // 重试耗尽必落终态：定论无图落内置图标（音视频停骨架终态，
       // 业主定失败回退骨架也可以），不无限加载无反馈。
       if (!_thumbConcluded) {
@@ -625,6 +640,19 @@ class _MiniThumbState extends State<MiniThumb>
         return;
       }
       _watchdogTries++;
+      _load();
+    });
+  }
+
+  /// 必出格式退避重试调度。已在排/已有图/已销毁都不重复排。
+  void _scheduleMustRetry() {
+    if (!mounted || _bytes != null || _mustRetry?.isActive == true) return;
+    final secs = _failTries <= 0
+        ? 0.8
+        : (0.8 * (1 << (_failTries - 1))).clamp(0.8, 30.0);
+    _mustRetry = Timer(Duration(milliseconds: (secs * 1000).round()), () {
+      if (!mounted || _bytes != null) return;
+      _watchdogTries = 0;
       _load();
     });
   }
@@ -673,20 +701,29 @@ class _MiniThumbState extends State<MiniThumb>
         });
         widget.onLoaded?.call(result);
         _startFade();
-        // 无图定论 → 第二档软件图标。能出的等缩略图替骨架，不能出的
-        // 才用应用图标（2026-12-28 业主纠正）。
-        // 例外（2026-12-29 业主定）：音频与视频不许落应用图标——
-        // 音频的波形与视觉缩略图同地位（走 ContentThumb），视频只认
-        // 帧缩略图；帧取不到就停占位图等重试，不拿 VLC 顶上。
-        if (result.bytes == null &&
+        if (result.bytes == null && item.mustThumb) {
+          // 必出格式（2026-12-31 业主定）：失败不是定论，退避
+          // 重复发起取图直到出图或用户不再看；不落应用图标。
+          // _failed 不置终态，占位继续；多次失败后标注无法解码。
+          _failTries++;
+          if (mounted) setState(() => _failed = false);
+          _scheduleMustRetry();
+        } else if (result.bytes == null &&
             item.kind != MediaKind.audio &&
             item.kind != MediaKind.video) {
+          // 无图定论 → 第二档软件图标。能出的等缩略图替骨架，
+          // 不能出的才用应用图标（2026-12-28 业主纠正）。
           _thumbConcluded = true;
           _fetchIcon(item);
         }
       }
 
-      if (result.cached && widget.thumbs.scrollPaused) {
+      if (widget.surface == ThumbEngine.thumbSurfaceStrip ||
+          widget.surface == ThumbEngine.thumbSurfaceInspector) {
+        // 优先面格数少且用户正看着：直接贴图，不进网格入场队列
+        // （快车道在焦点期会清队列，相似区图会被清掉永不贴）。
+        apply();
+      } else if (result.cached && widget.thumbs.scrollPaused) {
         ThumbPace.scheduleFast(apply);
       } else {
         ThumbPace.schedule(apply);
@@ -712,8 +749,13 @@ class _MiniThumbState extends State<MiniThumb>
   /// 负缓存 60 秒后必须重试（.sesx 一直占位不回退 AU 图标的根源，
   /// 2026-12-28）。有界重试 3 次，间隔盖过负缓存。
   void _fetchIcon(MediaItem item) {
-    // 音频/视频不落应用图标（2026-12-29 业主定），见 _load 同处注释。
-    if (item.kind == MediaKind.audio || item.kind == MediaKind.video) return;
+    // 必出格式不落应用图标（2026-12-31 业主定，含音频/视频旧规）：
+    // 可见期间退避重试取图，见 _scheduleMustRetry。
+    if (item.mustThumb ||
+        item.kind == MediaKind.audio ||
+        item.kind == MediaKind.video) {
+      return;
+    }
     unawaited(() async {
       final icon = await widget.thumbs.appIconFor(item.ext);
       if (!mounted || item.id != widget.item.id) return;
@@ -885,9 +927,32 @@ class _MiniThumbState extends State<MiniThumb>
           )
         else if (_waiting)
           // 能出缩略图：骨架占位等它来替；定论出不来：内置真应用图标。
-          _thumbConcluded
-              ? BundledAppIcon(item: widget.item)
-              : MediaPlaceholder(item: widget.item),
+          // 必出格式多次失败仍重试，标注无法解码不冒充应用图标收场。
+          if (_thumbConcluded)
+            BundledAppIcon(item: widget.item)
+          else ...[
+            MediaPlaceholder(item: widget.item),
+            if (widget.item.mustThumb && _failTries >= 6)
+              Positioned(
+                left: 6,
+                right: 6,
+                bottom: 6,
+                child: Center(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Pal.mediaWellSoft,
+                      borderRadius: BorderRadius.circular(Radii.pill),
+                    ),
+                    child: Text('缩略图无法生成 · 重试中',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Tx.faint.copyWith(color: Pal.text2)),
+                  ),
+                ),
+              ),
+          ],
       ],
     );
   }

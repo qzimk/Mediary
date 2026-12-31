@@ -482,10 +482,14 @@ class ThumbEngine {
     // 焦点期（用户在预览里）：卡片没人看。连队都不排——排进去再被取消，
     // 白占一次队列和一次状态回调。焦点结束由关闭预览那边发一次 scrollSignal
     // 叫在屏卡片重新请求。必须放在滚动分支前面：预览里手也可能在动。
-    // 胶片栏就在影幕里、用户正看着：焦点延后会让它重试耗尽后
-    // 骨架无限（2026-12-31 实测根源），strip 面豁免焦点闸，
-    // 只查缓存/冷解码照常排 urgent 队。
-    if (TaskScheduler.instance.hasFocus && surface != thumbSurfaceStrip) {
+    // 优先面豁免：胶片栏（strip）就在影幕里、检视面板相似/同目录
+    // （inspector）就在右栏，用户正看着——焦点延后会让它们重试
+    // 耗尽后骨架无限/落应用图标（2026-12-31 实测根源：相似区
+    // PNG 迟迟不出又回退图标）。优先面只查缓存/冷解码照常排
+    // urgent 队，手在滚/拖滚动条也不延后（格数少、正在看）。
+    final prioritySurface =
+        surface == thumbSurfaceStrip || surface == thumbSurfaceInspector;
+    if (TaskScheduler.instance.hasFocus && !prioritySurface) {
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind),
         color: _hueColor(item),
@@ -495,7 +499,7 @@ class ThumbEngine {
       ));
     }
     // 拖滚动条：中间那些屏用户根本不停，只查磁盘成品，不做冷解码。
-    if (_scrubbing) {
+    if (_scrubbing && !prioritySurface) {
       _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
       return _pausedResult(item, surface);
     }
@@ -505,7 +509,7 @@ class ThumbEngine {
     // 不是滚动中临场解码。
     final handBusy = scrollPaused || TaskScheduler.instance.interacting;
     _missCount++;
-    if (handBusy) return _pausedResult(item, surface);
+    if (handBusy && !prioritySurface) return _pausedResult(item, surface);
 
     // 磁盘成品不排冷解码队（2026-12-27 视口出图慢）：此前停手后缓存命中
     // 也要排在 visible 单路队列里等前面冷图解完。先查盘，命中直接出。
@@ -598,6 +602,14 @@ class ThumbEngine {
 
   /// 把一份成品放进内存缓存并刷新条目上的派生字段。请求与预取共用。
   void _remember(String key, MediaItem item, ThumbResult result) {
+    // 失败不进内存缓存：记住了重试就永远命中同一份失败，必出
+    // 格式的退避重试等于空转（2026-12-31 相似区 PNG 根源之一）。
+    // 计数与条目标记照常，成品缓存只收真图。
+    if (result.failed) {
+      item.thumbFailed = true;
+      _failCount++;
+      return;
+    }
     final old = _cache.remove(key);
     if (old != null) _bytesUsed -= old.bytes?.length ?? 0;
     _cache[key] = result.cached ? result : result.cachedCopy();
@@ -888,9 +900,18 @@ class ThumbEngine {
     // PPT/模型/PDF/视频首帧这类重活一律挪到 bulk（串行 + 40ms 间隔），
     // 免得几张大图同时解码把内存顶到天花板——闪退多半就出在这里。
     // 预取走自己的档：交互期也允许跑，且不跟用户点下去的那一下抢名额。
+    // 优先面（胶片栏/检视面板相似区）走 interactive 档：用户正
+    // 盯着等这几格，visible/bulk 档在焦点期 limit=0 会把冷解码
+    // 按到退出影幕才跑——请求层豁免延后了、调度层又按住，
+    // 相似区 PNG 迟迟不出的真根源（2026-12-31）。格数少，
+    // interactive 并发上限与重型闸照常限流，不卡主线程。
+    final prioritySurface =
+        surface == thumbSurfaceStrip || surface == thumbSurfaceInspector;
     final tier = prefetch
         ? TaskTier.prefetch
-        : (_isHeavy(item) ? TaskTier.bulk : TaskTier.visible);
+        : prioritySurface
+            ? TaskTier.interactive
+            : (_isHeavy(item) ? TaskTier.bulk : TaskTier.visible);
     return TaskScheduler.instance.run(tier, () async {
       // 磁盘缓存：命中就直接出图——不读原图、不解码、不重编码、不起 ffmpeg。
       // 键是内容寻址的（路径+大小+mtime+格式版本+目标参数），所以文件被替换

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -862,6 +863,8 @@ class _VisibleThumb extends StatefulWidget {
 class _VisibleThumbState extends State<_VisibleThumb> {
   _PanelScope? _scope;
   bool _visible = false;
+  Timer? _recheck;
+  int _recheckTries = 0;
 
   @override
   void didChangeDependencies() {
@@ -874,23 +877,45 @@ class _VisibleThumbState extends State<_VisibleThumb> {
     }
     if (!_visible) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+      // 首帧布局未定/面板刚展开时一次判定可能误判不可见，之后
+      // 没滚动就永远空白（相似区迟迟不出根源之一）：有界周期
+      // 复检到可见为止，滑入视口靠 scrollTick 立即判定。
+      _recheck ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (!mounted || _visible || ++_recheckTries > 40) {
+          _recheck?.cancel();
+          _recheck = null;
+          return;
+        }
+        _check();
+      });
     }
   }
 
   @override
   void dispose() {
+    _recheck?.cancel();
     _scope?.scrollTick.removeListener(_check);
     super.dispose();
   }
 
   void _check() {
     if (!mounted || _visible) return;
+    // 没有面板作用域（被复用到别处）就没有视口可判：直接可见，
+    // 不许因为缺 scope 永远空白。
+    if (_scope == null) {
+      setState(() => _visible = true);
+      return;
+    }
     final viewport = _scope?.viewportKey.currentContext?.findRenderObject() as RenderBox?;
     final self = context.findRenderObject() as RenderBox?;
     if (viewport == null || self == null || !viewport.attached || !self.attached) return;
     final view = viewport.localToGlobal(Offset.zero) & viewport.size;
     final mine = self.localToGlobal(Offset.zero) & self.size;
-    if (mine.overlaps(view)) setState(() => _visible = true);
+    if (mine.overlaps(view)) {
+      _recheck?.cancel();
+      _recheck = null;
+      setState(() => _visible = true);
+    }
   }
 
   @override
@@ -1872,7 +1897,11 @@ class _FileRow extends StatelessWidget {
                   width: 36,
                   height: 36,
                   child: MediaSmallCard(
-                      item: item, thumbs: thumbs, radius: 5, tiny: true),
+                      item: item,
+                      thumbs: thumbs,
+                      radius: 5,
+                      tiny: true,
+                      surface: ThumbEngine.thumbSurfaceInspector),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1973,8 +2002,13 @@ class _SimilarTile extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(Radii.card),
             child: _VisibleThumb(
+              // inspector 优先面：右栏正看着，焦点/滚动不延后，
+              // 与胶片栏同待遇（2026-12-31 相似区 PNG 迟迟不出根源）。
               child: MediaSmallCard(
-                  item: item, thumbs: thumbs, radius: Radii.card),
+                  item: item,
+                  thumbs: thumbs,
+                  radius: Radii.card,
+                  surface: ThumbEngine.thumbSurfaceInspector),
             ),
           ),
         ),
