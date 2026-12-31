@@ -127,30 +127,43 @@ void main() {
     tester.view.physicalSize = const Size(1000, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    final thumbs = ThumbEngine();
-    final views = [
-      for (var c = 0; c < 20; c++)
-        CollectionView(
-          Collection(id: 'b$c', name: '集合$c', smart: false, ruleLabel: ''),
-          [for (var i = 0; i < 4; i++) _item('b${c}_$i.png')],
+    // 预热 1 次（JIT/字体/主题）后冷引擎冷条目重复 5 次取中位：
+    // 单跑首帧含框架预热（实测 757ms），不可比。UniqueKey 强制整树
+    // 重挂，避免 State 复用把冷构建测成热更新。
+    final firsts = <int>[];
+    final settles = <int>[];
+    for (var rep = 0; rep < 6; rep++) {
+      final thumbs = ThumbEngine();
+      final views = [
+        for (var c = 0; c < 20; c++)
+          CollectionView(
+            Collection(
+                id: 'b${rep}_$c', name: '集合$c', smart: false, ruleLabel: ''),
+            [for (var i = 0; i < 4; i++) _item('b${rep}_${c}_$i.png')],
+          ),
+      ];
+      final sw = Stopwatch()..start();
+      await tester.pumpWidget(MaterialApp(
+        key: UniqueKey(),
+        theme: mediaryTheme(),
+        home: Scaffold(
+          backgroundColor: Pal.bg,
+          body: GridView.count(crossAxisCount: 5, children: [
+            for (final v in views)
+              Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: CoverMosaic(view: v, thumbs: thumbs)),
+          ]),
         ),
-    ];
-    final sw = Stopwatch()..start();
-    await tester.pumpWidget(MaterialApp(
-      theme: mediaryTheme(),
-      home: Scaffold(
-        backgroundColor: Pal.bg,
-        body: GridView.count(crossAxisCount: 5, children: [
-          for (final v in views)
-            Padding(
-                padding: const EdgeInsets.all(4),
-                child: CoverMosaic(view: v, thumbs: thumbs)),
-        ]),
-      ),
-    ));
-    _report('cover_wall_first_frame_ms', sw.elapsedMilliseconds);
-    await tester.pumpAndSettle();
-    _report('cover_wall_settle_ms', sw.elapsedMilliseconds);
+      ));
+      if (rep > 0) firsts.add(sw.elapsedMilliseconds);
+      await tester.pumpAndSettle();
+      if (rep > 0) settles.add(sw.elapsedMilliseconds);
+    }
+    firsts.sort();
+    settles.sort();
+    _report('cover_wall_first_frame_ms', firsts[firsts.length ~/ 2]);
+    _report('cover_wall_settle_ms', settles[settles.length ~/ 2]);
   });
 
   test('基线：进程内存 RSS（探针进程）', () {

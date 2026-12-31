@@ -222,16 +222,21 @@ class ThumbEngine {
   /// 把一批常用/固定条目标记常驻（集合封面成员、相似/同目录、
   /// 胶片栏）。已在缓存的顺手 touch 到队尾；还没解的等成品入缓存
   /// 时自动进 pin 区。重复 pin 幂等，成本 O(批大小)。
+  /// 条目 → 其全部宽档缓存键。pinItems 在 build 路径上（集合封面
+  /// 每卡调用），旧版每钉一张全扫 _cache（≤500）做 startsWith，
+  /// 一墙 80 格冷进就是 80×500 次前缀比较，注释写的 O(批大小)
+  /// 并不成立。索引随 _remember/_evict/invalidate/clear 同步维护。
+  final Map<String, Set<String>> _keysByItem = {};
+
   void pinItems(Iterable<MediaItem> items) {
     for (final item in items) {
       if (!_pinned.add(item.cacheKey)) continue;
-      // 该条目已有成品（任意宽档）转入 pin 区记账。
-      final prefix = '${item.cacheKey}|';
-      for (final e in _cache.entries) {
-        if (e.key.startsWith(prefix)) {
-          _pinnedEntries++;
-          _pinnedBytes += e.value.bytes?.length ?? 0;
-        }
+      // 该条目已有成品（任意宽档）转入 pin 区记账，只查自己的键。
+      for (final key in _keysByItem[item.cacheKey] ?? const <String>{}) {
+        final hit = _cache[key];
+        if (hit == null) continue;
+        _pinnedEntries++;
+        _pinnedBytes += hit.bytes?.length ?? 0;
       }
     }
     _trimPinned();
@@ -457,6 +462,7 @@ class ThumbEngine {
 
   void clear() {
     _cache.clear();
+    _keysByItem.clear();
     _pending.clear();
     _pinned.clear();
     _pinnedEntries = 0;
@@ -486,6 +492,7 @@ class ThumbEngine {
       }
     }
     _pinned.remove(item.cacheKey);
+    _keysByItem.remove(item.cacheKey);
     _pending.removeWhere((k, _) => k.startsWith(prefix));
     _prefetchQueued.removeWhere((k) => k.startsWith(prefix));
     _prefetchQueue.removeWhere((job) => job.item.id == item.id);
@@ -679,6 +686,7 @@ class ThumbEngine {
       _pinnedEntries++;
     }
     _cache[key] = result.cached ? result : result.cachedCopy();
+    (_keysByItem[item.cacheKey] ??= <String>{}).add(key);
     _bytesUsed += result.bytes?.length ?? 0;
     if (_isPinnedKey(key)) _pinnedBytes += result.bytes?.length ?? 0;
     item.thumbFailed = result.failed;
@@ -735,6 +743,12 @@ class ThumbEngine {
   void _evict(String key) {
     final result = _cache.remove(key);
     if (result == null) return;
+    final owner = key.substring(0, key.lastIndexOf('|'));
+    final keys = _keysByItem[owner];
+    if (keys != null) {
+      keys.remove(key);
+      if (keys.isEmpty) _keysByItem.remove(owner);
+    }
     _bytesUsed -= result.bytes?.length ?? 0;
     if (_isPinnedKey(key)) {
       _pinnedEntries--;

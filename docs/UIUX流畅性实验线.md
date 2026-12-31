@@ -29,3 +29,18 @@
   任务管理器或服务 /api 诊断口径。
 - 真实照片冷解码：合成小 PNG 偏乐观；既有 perf_budget 合成
   JPEG 40 张冷 <4s/热 <300ms 门槛仍是硬线。
+
+## 节点1：集合墙首帧（2026-12-31）
+
+- 探针口径修正：集合墙预热 1 次 + 冷引擎重复 5 次取中位
+  （单跑含 JIT 预热 757ms 不可比）；优化前中位 237ms。
+- 改动：MediaSmallCard radius=0/无 overlay 去 DecoratedBox+
+  ClipRRect(0)+Stack 三层（一墙 80 格少 240 元素）；
+  ThumbEngine.pinItems 建条目→宽档键索引，消每钉一张全扫
+  缓存表（80×500 前缀比较），真 O(批大小)。
+- 复测：集合墙首帧 229ms / settle 232ms（优化前 237/241，
+  噪声内小幅）；全基线同跑受机器负载噪声大（左栏 84ms），
+  不作结论。首帧大头仍是 80 个 MiniThumb 初始化+骨架文本
+  布局，后续节点攻。
+- 验证：analyze 改动文件 0 error（既有 info）；baseline+
+  cover_speed+thumb_memory+media_visual_thumb 16 项全过。
