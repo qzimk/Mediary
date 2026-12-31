@@ -43,28 +43,28 @@ class _SectionBlockState extends State<SectionBlock> {
     const gap = 12.0;
     final rows = <_JustifiedRow>[];
     var row = <MediaItem>[];
-    var sumInv = 0.0;
+    var sumAspect = 0.0;
 
     void flush(double h) {
       if (row.isEmpty) return;
       rows.add(_JustifiedRow(row, h, [
         for (final it in row)
-          h / (it.aspect ?? defaultAspect(it.kind)).clamp(0.42, 2.1),
+          h * (it.aspect ?? defaultAspect(it.kind)).clamp(0.42, 2.1),
       ]));
       row = <MediaItem>[];
-      sumInv = 0;
+      sumAspect = 0;
     }
 
     for (final item in widget.section.items) {
       final aspect = (item.aspect ?? defaultAspect(item.kind)).clamp(0.42, 2.1);
       final n = row.length + 1;
-      final h = (width - gap * (n - 1)) / (sumInv + 1 / aspect);
+      final h = (width - gap * (n - 1)) / (sumAspect + aspect);
       row.add(item);
-      sumInv += 1 / aspect;
+      sumAspect += aspect;
       if (h <= maxRowHeight) flush(h < minRowHeight ? minRowHeight : h);
     }
     if (row.isNotEmpty) {
-      var h = (width - gap * (row.length - 1)) / sumInv;
+      var h = (width - gap * (row.length - 1)) / sumAspect;
       if (h > maxRowHeight) h = maxRowHeight;
       flush(h);
     }
@@ -212,18 +212,19 @@ double audioWidthOf(MediaItem item) {
 /// 混排时时长不是主轴，把音频一律画成细横条就够了，让照片唱主角。
 double audioAspectOf(MediaItem item) => 1.9;
 
+/// aspect = 宽/高（w/h），与索引/ThumbResult/几何统一（2026-12-31）。
 double defaultAspect(MediaKind kind) => switch (kind) {
-      MediaKind.image => 0.72,
-      MediaKind.svg => 0.8,
-      MediaKind.video => 0.5625,
+      MediaKind.image => 1.39,
+      MediaKind.svg => 1.25,
+      MediaKind.video => 1.78,
       MediaKind.audio => 1.0,
-      MediaKind.pdf => 1.32,
+      MediaKind.pdf => 0.76,
       MediaKind.markdown ||
       MediaKind.text ||
       MediaKind.code ||
       MediaKind.html =>
-        0.74,
-      _ => 0.7,
+        1.35,
+      _ => 1.43,
     };
 
 class _JustifiedRow {

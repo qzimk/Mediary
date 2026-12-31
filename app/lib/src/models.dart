@@ -188,6 +188,7 @@ class MediaItem {
   // metadata discovered during thumbnails / sniffing
   int? width;
   int? height;
+  /// 宽高比 = 宽/高（w/h），全系统统一口径（2026-12-31）。
   double? aspect;
   double? duration;
   int? pages;

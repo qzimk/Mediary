@@ -1123,9 +1123,8 @@ class ThumbEngine {
       mtimeMs: item.modified.millisecondsSinceEpoch,
       targetWidth: target,
       crop: 0,
-      // a2：deck/embedded 旧成品 aspect 写反（w/h），换键自然失效。
-      params: '${item.kind.name}/${item.ext}'
-          '${item.kind == MediaKind.office || kEmbeddedPreviewExts.contains(item.ext) ? '/a2' : ''}',
+      // a3：aspect 口径统一 w/h，旧成品存的 h/w 换键自然失效。
+      params: '${item.kind.name}/${item.ext}/a3',
     );
   }
 
@@ -1353,7 +1352,7 @@ class ThumbEngine {
           }
           return ThumbResult(
             bytes: served,
-            aspect: probe.height / probe.width,
+            aspect: probe.width / probe.height,
             color: dominant,
             width: item.width ?? probe.width,
             height: item.height ?? probe.height,
@@ -1405,7 +1404,7 @@ class ThumbEngine {
         thresholdMs: 5);
     final image = frame.image;
     final tDecode = sw?.elapsedMilliseconds ?? 0;
-    final aspect = image.height / image.width;
+    final aspect = image.width / image.height;
     final thumbWidth = image.width;
     final thumbHeight = image.height;
 
@@ -1522,7 +1521,7 @@ class ThumbEngine {
       }
       return ThumbResult(
         bytes: hit.bytes,
-        aspect: hit.height / hit.width,
+        aspect: hit.width / hit.height,
         color: dominant,
         // 图片的原始宽高优先索引；其余类型位图就是成品尺寸，
         // 不能冒充原文件宽高写回 item（_diskHit 会回填）。
@@ -1565,7 +1564,7 @@ class ThumbEngine {
       }
       return ThumbResult(
         bytes: Uint8List.fromList(thumb),
-        aspect: probe.height / probe.width,
+        aspect: probe.width / probe.height,
         color: dominant,
         width: item.width ?? probe.width,
         height: item.height ?? probe.height,
@@ -1621,7 +1620,7 @@ class ThumbEngine {
     // 这里保留真实比例，卡片自己决定裁切。
     return ThumbResult(
       bytes: r.png,
-      aspect: r.height / r.width,
+      aspect: r.width / r.height,
       color: dominant ?? _hueColor(item),
       width: r.width,
       height: r.height,
@@ -1742,7 +1741,7 @@ class ThumbEngine {
     }
     return ThumbResult(
       bytes: bytes,
-      aspect: h / w,
+      aspect: w / h,
       color: dominant,
       width: w,
       height: h,
@@ -1774,7 +1773,7 @@ class ThumbEngine {
       final w = sampler.width;
       final h = sampler.height;
       if (w == 0 || h == 0) throw StateError('no video size');
-      final aspect = h / w;
+      final aspect = w / h;
       final duration = sampler.duration;
       item.duration = duration;
       item.width = w;
@@ -1820,7 +1819,7 @@ class ThumbEngine {
       // 被 `cacheWidth` 缩到 176 才上传，多出来的解码与 JPEG 编码全是白做，
       // 而且它和「480 上限」这条口径直接冲突——成品宽必须 ≤ 目标面宽。
       final thumbW = targetWidthOf(surface);
-      final thumbH = (thumbW * aspect).round().clamp(120, 1200);
+      final thumbH = (thumbW / aspect).round().clamp(120, 1200);
       final bytes = await sampler.coverJpeg(chosen, thumbW, thumbH);
       if (bytes == null) throw StateError('cover encode failed');
       if (traceEnabled) {
@@ -2195,7 +2194,7 @@ class ThumbEngine {
       if (r == null) throw StateError('pdf renderer unavailable');
       return ThumbResult(
         bytes: r.png,
-        aspect: r.height <= 0 ? 1.32 : (r.height / r.width).toDouble(),
+        aspect: r.height <= 0 ? 0.76 : (r.width / r.height).toDouble(),
         color: '#181818',
         width: r.width.toInt(),
         height: r.height.toInt(),
@@ -2211,18 +2210,21 @@ class ThumbEngine {
 
   /* ---------------- helpers ---------------- */
 
+  /// aspect 全系统统一 = 宽/高（w/h，2026-12-31 统一）：索引、ThumbResult、
+  /// 瀑布流几何、默认表同口径。旧口径分裂（索引 w/h、缩略图 h/w、列式
+  /// 几何按 w/h、行式按 h/w）让极横图在竖向瀑布流里变纵向格。
   double _defaultAspect(MediaKind kind) => switch (kind) {
-        MediaKind.image => 0.72,
-        MediaKind.svg => 0.8,
-        MediaKind.video => 0.5625,
+        MediaKind.image => 1.39,
+        MediaKind.svg => 1.25,
+        MediaKind.video => 1.78,
         MediaKind.audio => 1.0,
-        MediaKind.pdf => 1.32,
+        MediaKind.pdf => 0.76,
         MediaKind.markdown ||
         MediaKind.text ||
         MediaKind.code ||
         MediaKind.html =>
-          0.74,
-        _ => 0.7,
+          1.35,
+        _ => 1.43,
       };
 
   ThumbResult _placeholder(MediaItem item) => ThumbResult(
@@ -2257,7 +2259,7 @@ class ThumbEngine {
       if (page == null) return _placeholder(item);
       return ThumbResult(
         bytes: page.png,
-        aspect: page.height <= 0 ? 1.32 : (page.height / page.width).toDouble(),
+        aspect: page.height <= 0 ? 0.76 : (page.width / page.height).toDouble(),
         color: '#181818',
         width: page.width.toInt(),
         height: page.height.toInt(),
@@ -2296,7 +2298,7 @@ class ThumbEngine {
     item.deckPreview = true;
     return ThumbResult(
       bytes: raw,
-      aspect: h / w,
+      aspect: w / h,
       width: w,
       height: h,
       color: _hueColor(item),
@@ -2432,7 +2434,7 @@ class ThumbEngine {
       }
       return ThumbResult(
         bytes: data.buffer.asUint8List(),
-        aspect: h / w,
+        aspect: w / h,
         width: w,
         height: h,
         color: _hueColor(item),
@@ -2470,7 +2472,7 @@ class ThumbEngine {
         if (r != null) {
           return ThumbResult(
             bytes: r.png,
-            aspect: r.height <= 0 ? 0.72 : (r.height / r.width).toDouble(),
+            aspect: r.height <= 0 ? 1.39 : (r.width / r.height).toDouble(),
             color: '#181818',
             width: r.width.toInt(),
             height: r.height.toInt(),
@@ -2502,7 +2504,7 @@ class ThumbEngine {
       if (w <= 0 || h <= 0) return _placeholder(item);
       return ThumbResult(
         bytes: found.bytes,
-        aspect: h / w,
+        aspect: w / h,
         width: w,
         height: h,
         color: _hueColor(item),

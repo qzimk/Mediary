@@ -899,7 +899,7 @@ class _MiniThumbState extends State<MiniThumb>
               if (!_noted) {
                 _noted = true;
                 final h = _aspect.isFinite && _aspect > 0
-                    ? (cacheWidth * _aspect).round()
+                    ? (cacheWidth / _aspect).round()
                     : cacheWidth;
                 TexTrace.note(
                   id: widget.item.cacheKey,

@@ -337,7 +337,7 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
                 width - galleryLayoutGap * (row.length - 1) - accumulated;
             w = rest.clamp(1.0, width);
           } else {
-            w = h / rowAspects[index];
+            w = h * rowAspects[index];
             accumulated += w;
           }
           put(index, x, y, w, h);
@@ -351,12 +351,12 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
       for (var local = 0; local < length; local++) {
         final index = start + local;
         row.add(index);
-        sumW += targetH / rowAspects[index];
+        sumW += targetH * rowAspects[index];
         final h = heightFor(sumW, row.length);
         if (h > targetH) continue;
         if (row.length >= 2) {
           final last = row.last;
-          final sumPrevious = sumW - targetH / rowAspects[last];
+          final sumPrevious = sumW - targetH * rowAspects[last];
           final previousH = heightFor(sumPrevious, row.length - 1);
           final closerPrevious =
               (previousH - targetH).abs() < (h - targetH).abs();
@@ -365,7 +365,7 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
             sumW = sumPrevious;
             flush(previousH);
             row.add(last);
-            sumW = targetH / rowAspects[last];
+            sumW = targetH * rowAspects[last];
             continue;
           }
         }
