@@ -6,7 +6,7 @@ part of '../gallery.dart';
 
 enum GridMode { rows, cols, square }
 
-typedef _GridPlanKey = (int, int, int, int, int, double);
+typedef _GridPlanKey = (int, int, int, int, int, int, double);
 
 /// 回归探针：用于证明跳到远处时实体卡片数仍有界、总高度不随滚动增长。
 int debugGalleryVisibleCards = 0;
@@ -159,6 +159,13 @@ class _VirtualGridState extends State<VirtualGrid> {
   void initState() {
     super.initState();
     _syncControllerListener();
+    if (!_timeEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _timeEnabled) return;
+        galleryTimeTicks.value = const [];
+        galleryTimeContentExtent = 0;
+      });
+    }
   }
 
   void _syncControllerListener() {
@@ -214,6 +221,15 @@ class _VirtualGridState extends State<VirtualGrid> {
   @override
   void didUpdateWidget(covariant VirtualGrid old) {
     super.didUpdateWidget(old);
+    // 换排序/换成非时间排序：旧刻度立即撤下，新计划算完再发，不许
+    // 在新顺序上短暂（或永久）挂着上一份坐标。
+    if (!_timeEnabled && galleryTimeTicks.value.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _timeEnabled) return;
+        galleryTimeTicks.value = const [];
+        galleryTimeContentExtent = 0;
+      });
+    }
     if (old.controller != widget.controller) {
       if (widget.controller == null) _ownedController ??= ScrollController();
       _syncControllerListener();
@@ -246,6 +262,8 @@ class _VirtualGridState extends State<VirtualGrid> {
         widget.items.length,
         widget.mode.index,
         widget.lib.density,
+        // 排序进 key：换排序必须重算并重发刻度，旧刻度不许留在新顺序上。
+        widget.lib.sortId.hashCode,
         width,
       );
 
@@ -358,7 +376,10 @@ class _VirtualGridState extends State<VirtualGrid> {
       colAspects[i] = fallbackAspect.clamp(0.42, 2.4);
       audioWidths[i] = audioWidthOf(item) * density;
       final when = item.when;
-      yearMonths[i] = when.year * 12 + when.month - 1;
+      // 滚动条坐标跟排序键走：按修改时间排序就刻修改时间。刻拍摄时间
+      // （when）会与排序顺序脱节、月份复现乱序（2026-12-31 业主报）。
+      final modified = item.modified;
+      yearMonths[i] = modified.year * 12 + modified.month - 1;
       if (groupMode == galleryGroupingDay ||
           groupMode == galleryGroupingMonth) {
         dateKeys[i] = groupMode == galleryGroupingMonth
@@ -472,12 +493,13 @@ class _VirtualGridState extends State<VirtualGrid> {
         last.$2 == key.$2 &&
         last.$3 == key.$3 &&
         last.$4 == key.$4 &&
-        last.$5 == key.$5;
+        last.$5 == key.$5 &&
+        last.$6 == key.$6;
     if (!sameContent) return false;
-    if (last.$6 == key.$6) return false;
+    if (last.$7 == key.$7) return false;
     final now = DateTime.now();
-    if (_seenWidth != key.$6) {
-      _seenWidth = key.$6;
+    if (_seenWidth != key.$7) {
+      _seenWidth = key.$7;
       _seenWidthAt = now;
     }
     final since = _seenWidthAt;

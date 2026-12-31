@@ -388,17 +388,23 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
   final timeMonths = <int>[];
   final timeTops = <double>[];
   if (withTime && count > 0) {
-    final byMonth = <int, int>{};
-    for (var i = 0; i < count; i++) {
-      final month = yearMonths[i];
-      final previous = byMonth[month];
-      if (previous == null || top[i] < top[previous]) byMonth[month] = i;
-    }
-    final indices = byMonth.values.toList()
-      ..sort((a, b) => top[a].compareTo(top[b]));
-    for (final index in indices) {
-      timeMonths.add(yearMonths[index]);
-      timeTops.add(top[index]);
+    // 坐标轴必须单调：按显示顺序（top 升序）走，只在月份沿排序方向
+    // 突破此前极值时落一格。旧实现按「每月的最早出现位置」排刻度，
+    // 月份在序列里复现（拍摄时间与修改时间不一致、日期分组重排）时
+    // 年份锚点就乱序（2026/2024/2025/2004…）。包络保证刻度与悬停
+    // 读数同源单调，方向由显示序列首尾决定（升序递增、降序递减）。
+    final descending =
+        yearMonths[order.first] >= yearMonths[order.last];
+    var extremum = yearMonths[order.first];
+    timeMonths.add(extremum);
+    timeTops.add(top[order.first]);
+    for (final index in order) {
+      final month = yearMonths[index];
+      if (descending ? month < extremum : month > extremum) {
+        extremum = month;
+        timeMonths.add(month);
+        timeTops.add(top[index]);
+      }
     }
   }
   return <String, Object>{

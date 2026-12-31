@@ -161,6 +161,36 @@ void main() {
     galleryTimeContentExtent = 0;
   });
 
+  test('时间刻度单调包络：月份复现不乱序，升降序都成立', () {
+    int ym(int y, int m) => y * 12 + m - 1;
+    GalleryGeometry geo(List<int> months) {
+      final input = fixture(months.length, galleryLayoutSquare);
+      input['yearMonths'] = Int32List.fromList(months);
+      return GalleryGeometry.fromMap(galleryLayoutWorker(input));
+    }
+
+    // 业主截图同型乱序：2026/2024/2025/2023/2018/2023 复现。
+    final desc = geo([
+      ym(2026, 1), ym(2024, 6), ym(2025, 1),
+      ym(2023, 3), ym(2018, 5), ym(2023, 9),
+    ]);
+    expect(desc.timeMonths,
+        orderedEquals([ym(2026, 1), ym(2024, 6), ym(2023, 3), ym(2018, 5)]));
+    for (var i = 1; i < desc.timeMonths.length; i++) {
+      expect(desc.timeMonths[i], lessThan(desc.timeMonths[i - 1]));
+      expect(desc.timeTop[i], greaterThanOrEqualTo(desc.timeTop[i - 1]));
+    }
+    final asc = geo([
+      ym(2018, 5), ym(2023, 3), ym(2020, 1), ym(2024, 6), ym(2026, 1),
+    ]);
+    expect(asc.timeMonths,
+        orderedEquals([ym(2018, 5), ym(2023, 3), ym(2024, 6), ym(2026, 1)]));
+    // 非时间排序（withTime=false）不发时间刻度。
+    final off = GalleryGeometry.fromMap(
+        galleryLayoutWorker(fixture(50, galleryLayoutSquare, withTime: false)));
+    expect(off.timeMonths, isEmpty);
+  });
+
   test('后台日期分组：新到旧排段，段内保持原顺序且条目守恒', () async {
     final input = fixture(7, galleryLayoutSquare);
     input['groupMode'] = galleryGroupingDay;

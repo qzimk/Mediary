@@ -65,7 +65,6 @@ extension on _TableViewState {
                             controller: widget.controller!,
                             hot: _sbHot,
                             drag: _sbDrag,
-                            timeTicks: true,
                           ),
                         ),
                       ]),

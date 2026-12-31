@@ -127,13 +127,15 @@ class GalleryView extends StatelessWidget {
     }
 
     // 滚动位置仍按「页面 × 视图」记忆，但滚动不再触发渐进补批。
+    // 时间刻度只属于虚拟网格（它按当前排序发刻度）；列表/表格不发，
+    // 挂上只会读到上一视图的旧坐标串台。
     Widget scrolled(Widget Function(BuildContext, ScrollController) builder,
-            {bool bar = true}) =>
+            {bool bar = true, bool ticks = false}) =>
         wrap(reveal(ScrollMemory(
             lib: lib,
             progressive: false,
             bar: bar,
-            timeTicks: true,
+            timeTicks: ticks,
             builder: builder)));
 
     // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
@@ -181,7 +183,7 @@ class GalleryView extends StatelessWidget {
     } else {
       sections = null;
     }
-    return scrolled((context, c) => VirtualGrid(
+    return scrolled(ticks: true, (context, c) => VirtualGrid(
           lib: lib,
           thumbs: thumbs,
           sections: sections,
