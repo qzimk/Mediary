@@ -3,7 +3,10 @@ import 'dart:typed_data';
 import '../attention.dart';
 import '../models.dart';
 import '../mute_rules.dart';
+import 'filter_rules.dart';
 import 'sort/natural.dart';
+
+export 'filter_rules.dart' show autoTagsOf;
 
 /// 构视图（scan / sort / sink）的唯一实现。
 ///
@@ -25,7 +28,10 @@ class ViewJobSpec {
   ViewJobSpec({
     required this.page,
     required this.query,
-    required this.filterCategory,
+    required this.filterExts,
+    required this.filterQuick,
+    required this.advConds,
+    required this.advMode,
     required this.filterFav,
     required this.filterSize,
     required this.filterTime,
@@ -57,7 +63,18 @@ class ViewJobSpec {
 
   final String page;
   final String query;
-  final String? filterCategory;
+  /// 格式精细筛选（扩展名多选，空 = 不限）。左边类型已定大类，
+  /// 筛选里不再给文件类型，只在当前板块内精细到格式。
+  final Set<String> filterExts;
+
+  /// 快捷筛选 id 集合（kQuickFilters），多选为与。
+  final Set<String> filterQuick;
+
+  /// 高级条件裸描述 [field, op, value]，口径见 filter_rules。
+  final List<List<Object?>> advConds;
+
+  /// 高级条件组合：all = 全部满足，any = 任一满足。
+  final String advMode;
   final bool filterFav;
   final String? filterSize;
   final String? filterTime;
@@ -150,6 +167,9 @@ class ViewJobRunner {
   final bool Function(MediaItem item, DateTime now)? smartTest;
 
   late final String _queryLower = spec.query.toLowerCase();
+  late final List<AdvCond> _advDecoded = [
+    for (final raw in spec.advConds) AdvCond.decode(raw)
+  ];
   bool _decoded = false;
 
   final List<int> _matched = <int>[];
@@ -337,8 +357,21 @@ class ViewJobRunner {
   bool _matchFilters(MediaItem i) {
     if (spec.hiddenExts.contains(i.ext)) return false;
     if (!spec.showHidden && _isAttentionHidden(i)) return false;
-    final cat = spec.filterCategory;
-    if (cat != null && i.kind.category != cat) return false;
+    if (spec.filterExts.isNotEmpty && !spec.filterExts.contains(i.ext)) {
+      return false;
+    }
+    if (spec.filterQuick.isNotEmpty) {
+      final own = spec.tags[i.rel] ?? const <String>[];
+      for (final q in spec.filterQuick) {
+        if (!matchQuick(i, q, ownTags: own)) return false;
+      }
+    }
+    if (spec.advConds.isNotEmpty &&
+        !matchAdvConds(i, _advDecoded, spec.advMode,
+            ownTags: spec.tags[i.rel] ?? const <String>[],
+            attentionScore: () => _attentionOf(i).score)) {
+      return false;
+    }
     if (spec.filterFav && !spec.favorites.contains(i.rel)) return false;
     final size = spec.filterSize;
     if (size != null) {
@@ -821,21 +854,6 @@ class ViewJobRunner {
     return finish();
   }
 }
-
-/// 与 `Library.autoTags` 同一口径（后台 isolate 拿不到那个实例）。
-List<String> autoTagsOf(MediaItem i) {
-  final out = <String>[];
-  if (i.ext == 'gif') out.add('动图');
-  if (i.kind == MediaKind.video && (i.duration ?? 999) < 30) out.add('短片');
-  if (i.size > 100 * 1024 * 1024) out.add('大文件');
-  if (i.kind == MediaKind.image && (i.width ?? 0) >= 3000) out.add('高分辨率');
-  if (_screenshotRe.hasMatch(i.name.toLowerCase())) out.add('截图');
-  if (i.kind == MediaKind.design) out.add('设计素材');
-  if (i.kind == MediaKind.html) out.add('可运行');
-  return out;
-}
-
-final RegExp _screenshotRe = RegExp(r'screenshot|screen shot|截屏|屏幕快照');
 
 const String kDevicePage = 'device';
 

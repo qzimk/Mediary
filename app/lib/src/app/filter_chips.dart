@@ -3,67 +3,246 @@
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../../main.dart';
 
+/// 筛选面板（2026-12-31 重构）：左边类型已定大类，筛选里不再给
+/// 文件类型（功能冗余）；精细化到当前板块内的格式多选，快捷筛选
+/// 保留并扩充，高级条件联动索引元数据做准确筛选。
 class FilterPanel extends StatelessWidget {
   const FilterPanel({required this.lib});
   final Library lib;
 
   @override
   Widget build(BuildContext context) {
+    final facets = lib.formatFacets;
     return SizedBox(
-      width: 292,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 分类（视觉/听觉/其它可打开）内不给文件类型：分类已限定
-            // 类型范围，再筛一遍是嵌套冗余（2026-12-31 业主定）。
-            if (!lib.inCenterPage)
-            _Group(label: '文件类型', children: [
-              _FilterChip(label: '照片', active: lib.filterCategory == 'photo', onTap: () => lib.toggleFilter('category', 'photo')),
-              _FilterChip(label: '视频', active: lib.filterCategory == 'video', onTap: () => lib.toggleFilter('category', 'video')),
-              _FilterChip(label: '音频', active: lib.filterCategory == 'audio', onTap: () => lib.toggleFilter('category', 'audio')),
-              _FilterChip(label: '文档', active: lib.filterCategory == 'document', onTap: () => lib.toggleFilter('category', 'document')),
-              _FilterChip(label: '代码', active: lib.filterCategory == 'code', onTap: () => lib.toggleFilter('category', 'code')),
-              _FilterChip(label: '其他', active: lib.filterCategory == 'other', onTap: () => lib.toggleFilter('category', 'other')),
-            ]),
-            _Group(label: '大小', children: [
-              _FilterChip(label: '< 1 MB', active: lib.filterSize == 'small', onTap: () => lib.toggleFilter('size', 'small')),
-              _FilterChip(label: '1–20 MB', active: lib.filterSize == 'mid', onTap: () => lib.toggleFilter('size', 'mid')),
-              _FilterChip(label: '20–100 MB', active: lib.filterSize == 'big', onTap: () => lib.toggleFilter('size', 'big')),
-              _FilterChip(label: '> 100 MB', active: lib.filterSize == 'huge', onTap: () => lib.toggleFilter('size', 'huge')),
-            ]),
-            _Group(label: '修改时间', children: [
-              _FilterChip(label: '今天', active: lib.filterTime == 'today', onTap: () => lib.toggleFilter('time', 'today')),
-              _FilterChip(label: '近 7 天', active: lib.filterTime == 'week', onTap: () => lib.toggleFilter('time', 'week')),
-              _FilterChip(label: '近 30 天', active: lib.filterTime == 'month', onTap: () => lib.toggleFilter('time', 'month')),
-              _FilterChip(label: '近一年', active: lib.filterTime == 'year', onTap: () => lib.toggleFilter('time', 'year')),
-            ]),
-            _Group(label: '其它', children: [
-              _FilterChip(label: '只看收藏', active: lib.filterFav, onTap: () => lib.toggleFilter('fav')),
-            ]),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    onTap: lib.clearFilters,
-                    child: Container(
-                      // 高度是下限：字号放大后跟着字长高。
-                      constraints: const BoxConstraints(minHeight: 30),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: Pal.bg3,
-                        borderRadius: BorderRadius.circular(Radii.control),
+      width: 364,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 600),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _Group(label: '格式（当前板块内）', children: [
+                if (facets.isEmpty)
+                  Text('本板块暂无格式', style: Tx.faint.copyWith(color: Pal.text4)),
+                for (final e in facets.entries.take(24))
+                  _FilterChip(
+                    label: '.${e.key} ${e.value}',
+                    active: lib.filterExts.contains(e.key),
+                    onTap: () => lib.toggleFilterExt(e.key),
+                  ),
+                // 已选但不在本板块候选里的格式也要能撤，不许选了关不掉。
+                for (final ext in lib.filterExts)
+                  if (!facets.containsKey(ext))
+                    _FilterChip(
+                      label: '.$ext',
+                      active: true,
+                      onTap: () => lib.toggleFilterExt(ext),
+                    ),
+              ]),
+              _Group(label: '大小', children: [
+                _FilterChip(label: '< 1 MB', active: lib.filterSize == 'small', onTap: () => lib.toggleFilter('size', 'small')),
+                _FilterChip(label: '1–20 MB', active: lib.filterSize == 'mid', onTap: () => lib.toggleFilter('size', 'mid')),
+                _FilterChip(label: '20–100 MB', active: lib.filterSize == 'big', onTap: () => lib.toggleFilter('size', 'big')),
+                _FilterChip(label: '> 100 MB', active: lib.filterSize == 'huge', onTap: () => lib.toggleFilter('size', 'huge')),
+              ]),
+              _Group(label: '修改时间', children: [
+                _FilterChip(label: '今天', active: lib.filterTime == 'today', onTap: () => lib.toggleFilter('time', 'today')),
+                _FilterChip(label: '近 7 天', active: lib.filterTime == 'week', onTap: () => lib.toggleFilter('time', 'week')),
+                _FilterChip(label: '近 30 天', active: lib.filterTime == 'month', onTap: () => lib.toggleFilter('time', 'month')),
+                _FilterChip(label: '近一年', active: lib.filterTime == 'year', onTap: () => lib.toggleFilter('time', 'year')),
+              ]),
+              _Group(label: '快捷', children: [
+                _FilterChip(label: '只看收藏', active: lib.filterFav, onTap: () => lib.toggleFilter('fav')),
+                for (final e in kQuickFilters.entries)
+                  _FilterChip(
+                    label: e.value,
+                    active: lib.filterQuick.contains(e.key),
+                    onTap: () => lib.toggleQuickFilter(e.key),
+                  ),
+              ]),
+              _AdvSection(lib: lib),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: lib.clearFilters,
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 30),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: Pal.bg3,
+                          borderRadius: BorderRadius.circular(Radii.control),
+                        ),
+                        child: Text('清除筛选', style: Tx.faint.copyWith(color: Pal.text2)),
                       ),
-                      child: Text('清除筛选', style: Tx.faint.copyWith(color: Pal.text2)),
                     ),
                   ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 高级条件：字段 × 运算符 × 值，行式组合；全部满足（与）/
+/// 任一满足（或）可切换。字段全集见 kAdvFields（索引真有的元数据）。
+class _AdvSection extends StatelessWidget {
+  const _AdvSection({required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 4, 2, 6),
+            child: Row(
+              children: [
+                Text('高级条件', style: Tx.faint.copyWith(letterSpacing: 1.2)),
+                const Spacer(),
+                _FilterChip(
+                  label: '全部满足',
+                  active: lib.advMode == 'all',
+                  onTap: () => lib.setAdvMode('all'),
+                ),
+                const SizedBox(width: 5),
+                _FilterChip(
+                  label: '任一满足',
+                  active: lib.advMode == 'any',
+                  onTap: () => lib.setAdvMode('any'),
                 ),
               ],
             ),
+          ),
+          for (var idx = 0; idx < lib.advConds.length; idx++)
+            _AdvRow(lib: lib, index: idx),
+          GestureDetector(
+            onTap: lib.addAdvCond,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 28),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: Pal.veil,
+                borderRadius: BorderRadius.circular(Radii.control),
+              ),
+              child: Text('＋ 添加条件', style: Tx.faint.copyWith(color: Pal.text2)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdvRow extends StatelessWidget {
+  const _AdvRow({required this.lib, required this.index});
+  final Library lib;
+  final int index;
+
+  @override
+  Widget build(BuildContext context) {
+    final cond = lib.advConds[index];
+    final def = kAdvFields.firstWhere((f) => f.id == cond.field,
+        orElse: () => kAdvFields.first);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: [
+          _AdvDropdown(
+            value: cond.field,
+            items: [for (final f in kAdvFields) (f.id, f.label)],
+            onChanged: (v) => lib.updateAdvCond(index, field: v),
+          ),
+          const SizedBox(width: 5),
+          _AdvDropdown(
+            value: cond.op,
+            items: [for (final op in def.ops) (op, advOpLabel(op))],
+            onChanged: (v) => lib.updateAdvCond(index, op: v),
+          ),
+          const SizedBox(width: 5),
+          Expanded(
+            child: SizedBox(
+              height: 30,
+              child: TextFormField(
+                key: ValueKey('adv-$index-${cond.field}'),
+                initialValue: cond.value,
+                style: Tx.faint.copyWith(color: Pal.text),
+                onChanged: (v) => lib.updateAdvCond(index, value: v),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: def.numeric ? '数值' : '关键词',
+                  hintStyle: Tx.faint.copyWith(color: Pal.text4),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  filled: true,
+                  fillColor: Pal.veilHover,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(Radii.control),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (def.unit.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(def.unit.trim(),
+                  style: Tx.faint.copyWith(color: Pal.text4)),
+            ),
+          GestureDetector(
+            onTap: () => lib.removeAdvCond(index),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Icon(Icons.close, size: 14, color: Pal.text4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdvDropdown extends StatelessWidget {
+  const _AdvDropdown(
+      {required this.value, required this.items, required this.onChanged});
+  final String value;
+  final List<(String, String)> items;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: Pal.veilHover,
+        borderRadius: BorderRadius.circular(Radii.control),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: items.any((e) => e.$1 == value) ? value : items.first.$1,
+          isDense: true,
+          dropdownColor: Pal.bg3,
+          borderRadius: BorderRadius.circular(Radii.control),
+          style: Tx.faint.copyWith(color: Pal.text2),
+          icon: Icon(Icons.expand_more, size: 14, color: Pal.text4),
+          items: [
+            for (final e in items)
+              DropdownMenuItem(value: e.$1, child: Text(e.$2)),
           ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
         ),
       ),
     );
@@ -140,7 +319,16 @@ class FilterChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final chips = <String, VoidCallback>{};
     if (lib.query.isNotEmpty) chips['搜索：${lib.query}'] = () => lib.setQuery('');
-    if (lib.effectiveFilterCategory != null) chips['类型：${_catLabel(lib.effectiveFilterCategory!)}'] = () => lib.toggleFilter('category', lib.filterCategory);
+    for (final ext in lib.filterExts) {
+      chips['格式：.$ext'] = () => lib.toggleFilterExt(ext);
+    }
+    for (final q in lib.filterQuick) {
+      chips[kQuickFilters[q] ?? q] = () => lib.toggleQuickFilter(q);
+    }
+    for (var idx = 0; idx < lib.advConds.length; idx++) {
+      final c = lib.advConds[idx];
+      if (c.valid) chips[c.label] = () => lib.removeAdvCond(idx);
+    }
     if (lib.filterFav) chips['只看收藏'] = () => lib.toggleFilter('fav');
     if (lib.filterSize != null) chips['大小：${_sizeLabel(lib.filterSize!)}'] = () => lib.toggleFilter('size', lib.filterSize);
     if (lib.filterTime != null) chips['时间：${_timeLabel(lib.filterTime!)}'] = () => lib.toggleFilter('time', lib.filterTime);
@@ -196,14 +384,6 @@ class FilterChips extends StatelessWidget {
     );
   }
 
-  String _catLabel(String v) => switch (v) {
-        'photo' => '照片',
-        'video' => '视频',
-        'audio' => '音频',
-        'document' => '文档',
-        'code' => '代码',
-        _ => '其他',
-      };
   String _sizeLabel(String v) => switch (v) {
         'small' => '< 1 MB',
         'mid' => '1–20 MB',

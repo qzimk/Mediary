@@ -1,0 +1,155 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mediary/main.dart';
+import 'package:mediary/src/core/filter_rules.dart';
+import 'package:mediary/src/imps/local_service.dart';
+import 'package:mediary/src/library.dart';
+import 'package:mediary/src/models.dart';
+import 'package:mediary/src/theme.dart';
+import 'package:mediary/src/thumbs.dart';
+
+MediaItem _item(
+  String name, {
+  MediaKind kind = MediaKind.image,
+  String dir = r'D:\Photos',
+  int size = 5 * 1024 * 1024,
+  DateTime? modified,
+  String? camera,
+  int? pixelWidth,
+  int? pixelHeight,
+  AudioInfo? audio,
+}) =>
+    MediaItem(
+      sourceId: 'test',
+      rel: name,
+      name: name,
+      dir: dir,
+      kind: kind,
+      size: size,
+      modified: modified ?? DateTime(2025, 6, 1),
+      camera: camera,
+      pixelWidth: pixelWidth,
+      pixelHeight: pixelHeight,
+      audio: audio,
+    );
+
+void main() {
+  test('文件类型筛选全上下文去掉，旧入口强选被忽略', () {
+    final lib = Library(ThumbEngine());
+    for (final page in ['all', 'center:visual', 'favorites']) {
+      lib.page = page;
+      lib.toggleFilter('category', 'photo');
+      expect(lib.activeFilterCount, 0, reason: '$page 不接受类型筛选');
+    }
+    lib.dispose();
+  });
+
+  test('格式精细筛选多选与板块计数', () {
+    final lib = Library(ThumbEngine())..page = 'center:visual';
+    lib.items = [
+      _item('a.jpg'),
+      _item('b.jpg'),
+      _item('c.png'),
+      _item('d.pdf', kind: MediaKind.pdf),
+      _item('e.mp3', kind: MediaKind.audio),
+    ];
+    final facets = lib.formatFacets;
+    expect(facets['jpg'], 2);
+    expect(facets['png'], 1);
+    expect(facets.containsKey('mp3'), isFalse, reason: '听觉格式不进视觉板块候选');
+    lib.toggleFilterExt('jpg');
+    lib.toggleFilterExt('png');
+    expect(lib.filterExts, {'jpg', 'png'});
+    expect(lib.activeFilterCount, 1);
+    lib.toggleFilterExt('jpg');
+    expect(lib.filterExts, {'png'});
+    lib.clearFilters();
+    expect(lib.filterExts, isEmpty);
+    lib.dispose();
+  });
+
+  test('高级条件组合：与/或、范围、包含排除、元数据缺失', () {
+    final photo = _item('IMG_1.jpg',
+        camera: 'Apple iPhone 15', pixelWidth: 4032, pixelHeight: 3024);
+    final song = _item('song.flac',
+        kind: MediaKind.audio,
+        dir: r'E:\Music',
+        audio: const AudioInfo(
+            durationMs: 900000, artist: '周杰伦', album: '叶惠美',
+            bitrateKbps: 900, sampleRate: 44100));
+    bool m(MediaItem i, List<AdvCond> cs, String mode) => matchAdvConds(
+        i, cs, mode,
+        ownTags: const ['旅行'], attentionScore: () => 80);
+
+    expect(m(photo, [AdvCond('camera', 'contains', 'iphone')], 'all'), isTrue);
+    expect(m(song, [AdvCond('camera', 'contains', 'iphone')], 'all'), isFalse);
+    expect(m(song, [AdvCond('camera', 'notContains', 'iphone')], 'all'), isTrue,
+        reason: '无相机信息确实不包含该相机');
+    expect(m(photo, [AdvCond('width', 'gte', '3000')], 'all'), isTrue);
+    expect(m(song, [AdvCond('width', 'gte', '3000')], 'all'), isFalse,
+        reason: '数值缺失不命中');
+    expect(m(song, [AdvCond('artist', 'contains', '周杰')], 'all'), isTrue);
+    expect(m(song, [AdvCond('durationMin', 'gte', '10')], 'all'), isTrue);
+    expect(m(photo, [AdvCond('tag', 'is', '旅行')], 'all'), isTrue);
+    expect(m(photo, [AdvCond('tag', 'isNot', '旅行')], 'all'), isFalse);
+    expect(m(photo, [AdvCond('drive', 'is', 'D')], 'all'), isTrue);
+    expect(m(song, [AdvCond('drive', 'is', 'D')], 'all'), isFalse);
+    expect(m(photo, [AdvCond('attention', 'gte', '50')], 'all'), isTrue);
+    expect(m(photo, [AdvCond('year', 'eq', '2025')], 'all'), isTrue);
+    // 与：两条都要满足；或：一条即可。
+    final both = [
+      AdvCond('camera', 'contains', 'iphone'),
+      AdvCond('width', 'gte', '8000'),
+    ];
+    expect(m(photo, both, 'all'), isFalse);
+    expect(m(photo, both, 'any'), isTrue);
+    // 值打错不整页变空：无效条件不参与判定。
+    expect(m(photo, [AdvCond('width', 'gte', 'abc')], 'all'), isTrue);
+    expect(m(photo, [AdvCond('name', 'contains', '')], 'all'), isTrue);
+  });
+
+  test('快捷筛选真判定', () {
+    final tall = _item('t.jpg', pixelWidth: 1000, pixelHeight: 3000);
+    expect(matchQuick(tall, 'portrait', ownTags: const []), isTrue);
+    expect(matchQuick(tall, 'hires', ownTags: const []), isTrue);
+    expect(matchQuick(tall, 'untagged', ownTags: const []), isTrue);
+    expect(matchQuick(tall, 'untagged', ownTags: const ['x']), isFalse);
+    final flac = _item('a.flac', kind: MediaKind.audio);
+    expect(matchQuick(flac, 'lossless', ownTags: const []), isTrue);
+    final gif = _item('a.gif');
+    expect(matchQuick(gif, 'animated', ownTags: const []), isTrue);
+  });
+
+  testWidgets('筛选面板无文件类型组，有格式/快捷/高级条件', (tester) async {
+    tester.view.physicalSize = const Size(430, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final lib = Library(ThumbEngine())..page = 'center:visual';
+    addTearDown(lib.dispose);
+    lib.items = [
+      _item('a.jpg'),
+      _item('b.jpg'),
+      _item('c.png'),
+      _item('d.pdf', kind: MediaKind.pdf),
+      _item('e.mp4', kind: MediaKind.video),
+    ];
+    lib.toggleFilterExt('jpg');
+    lib.toggleQuickFilter('hires');
+    lib.advConds.add(AdvCond('camera', 'contains', 'iPhone'));
+    lib.advConds.add(AdvCond('width', 'gte', '3000'));
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(body: FilterPanel(lib: lib)),
+    ));
+    await tester.pump();
+    expect(find.text('文件类型'), findsNothing);
+    expect(find.text('格式（当前板块内）'), findsOneWidget);
+    expect(find.text('.jpg 2'), findsOneWidget);
+    expect(find.text('快捷'), findsOneWidget);
+    expect(find.text('无标签'), findsOneWidget);
+    expect(find.text('高级条件'), findsOneWidget);
+    expect(find.text('全部满足'), findsOneWidget);
+    await expectLater(find.byType(Scaffold),
+        matchesGoldenFile('goldens/filter_advanced.png'));
+  });
+}

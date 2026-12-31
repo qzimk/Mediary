@@ -13,7 +13,10 @@ import 'classify.dart';
 import 'core/sort/natural.dart';
 import 'core/collections_job.dart';
 import 'core/library/storage_source.dart';
+import 'core/filter_rules.dart';
 import 'core/view_job.dart';
+
+export 'core/filter_rules.dart' show AdvCond, kAdvFields, kQuickFilters, advOpLabel;
 import 'core/view_worker.dart';
 import 'imps/local_service.dart';
 import 'imps/pipeline.dart';
@@ -149,8 +152,19 @@ class Library extends ChangeNotifier {
   bool dupsLoading = false;
   String? dupsError;
 
-  String? filterCategory;
   bool filterFav = false;
+
+  /// 格式精细筛选：当前板块内按扩展名多选（空 = 不限）。
+  /// 筛选里不再给文件类型——左边类型已定大类，再筛一遍是功能冗余
+  /// （2026-12-31 业主定）；精细化只到格式这一层。
+  final Set<String> filterExts = <String>{};
+
+  /// 快捷筛选多选（kQuickFilters 的 id），与其它条件为与。
+  final Set<String> filterQuick = <String>{};
+
+  /// 高级条件行与组合方式（all = 全部满足，any = 任一满足）。
+  final List<AdvCond> advConds = <AdvCond>[];
+  String advMode = 'all';
   String? filterSize;
   String? filterTime;
   String? filterTag;
@@ -195,11 +209,6 @@ class Library extends ChangeNotifier {
   /// 是否在默认分类（视觉/听觉/其它可打开）页内。分类已限定文件
   /// 类型范围，筛选里再给「文件类型」是嵌套冗余（2026-12-31 业主定）。
   bool get inCenterPage => page.startsWith('center:');
-
-  /// 实际生效的类型筛选：分类内不生效（选择保留，离开分类恢复），
-  /// 不崩不丢。面板、chips、计数、视图任务统一读它。
-  String? get effectiveFilterCategory =>
-      inCenterPage ? null : filterCategory;
 
   List<GroupOption> get groupModesForPage => page.startsWith('center:')
       ? [
@@ -2442,7 +2451,9 @@ class Library extends ChangeNotifier {
   int get activeFilterCount {
     var n = 0;
     if (query.isNotEmpty) n++;
-    if (effectiveFilterCategory != null) n++;
+    if (filterExts.isNotEmpty) n++;
+    n += filterQuick.length;
+    if (advConds.any((c) => c.valid)) n++;
     if (filterFav) n++;
     if (filterSize != null) n++;
     if (filterTime != null) n++;
@@ -2714,7 +2725,7 @@ class Library extends ChangeNotifier {
         // 集合是否已就绪也进 key：后台集合完成后自动重算 col: 页面。
         final collectionsReady = _collectionsVersion == _version;
         final key =
-            '$page|$query|$sortId|$groupId|$filterCategory|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
+            '$page|$query|$sortId|$groupId|${(filterExts.toList()..sort()).join(',')}|${(filterQuick.toList()..sort()).join(',')}|$advMode:${advConds.map((c) => c.encode().join('/')).join(';')}|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
             '|${view.name}|$_viewKindKey|$recentMode'
             '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion'
             '|$_muteVersion|${muteSink ? 1 : 0}'
@@ -2967,7 +2978,10 @@ class Library extends ChangeNotifier {
     return ViewJobSpec(
       page: page,
       query: query,
-      filterCategory: effectiveFilterCategory,
+      filterExts: Set<String>.of(filterExts),
+      filterQuick: Set<String>.of(filterQuick),
+      advConds: [for (final c in advConds) c.encode()],
+      advMode: advMode,
       filterFav: filterFav,
       filterSize: filterSize,
       filterTime: filterTime,
@@ -3982,14 +3996,13 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 当前是不是「只有音频」的语境：听觉中心、旧的音频类型页，或在任意页把
-  /// 类型筛选切到音频。
+  /// 当前是不是「只有音频」的语境：听觉中心或旧的音频类型页。
   ///
   /// 这个判断只为一件事服务：**听觉没有「竖向瀑布流」**。列宽瀑布流的逻辑是
   /// 宽度固定、高度随竖图拉长，那是给照片用的；音频卡是等高的横条，套进去
   /// 只会得到一排高矮相同的方块，白占一屏。所以音频语境里直接不给这个选项。
   bool get audioContext =>
-      page == 'center:audio' || page == 'audio' || filterCategory == 'audio';
+      page == 'center:audio' || page == 'audio';
 
   /// 当前语境下能选的视图。音频少了列宽瀑布流，其余都在。
   List<LibraryView> get availableViews => audioContext
@@ -4120,13 +4133,9 @@ class Library extends ChangeNotifier {
       case 'fav':
         filterFav = !filterFav;
       case 'category':
-        // 分类内不接受类型筛选（嵌套冗余，见 effectiveFilterCategory）。
-        if (inCenterPage) return;
-        filterCategory = filterCategory == value ? null : value;
-        // 「类型 = 音频」也是一种听觉语境：此刻列表里只剩歌，列宽瀑布流同样
-        // 没有意义，跟着换回行式，免得用户看到一排方块还不知道为什么。
-        if (filterCategory == 'audio' && view == LibraryView.waterfall)
-          view = LibraryView.masonry;
+        // 旧入口兼容：文件类型筛选已全上下文去掉（左边类型已定大类），
+        // 强选静默忽略，不崩不丢其它条件。
+        return;
       case 'size':
         filterSize = filterSize == value ? null : value;
       case 'time':
@@ -4139,13 +4148,107 @@ class Library extends ChangeNotifier {
 
   void clearFilters() {
     query = '';
-    filterCategory = null;
+    filterExts.clear();
+    filterQuick.clear();
+    advConds.clear();
+    advMode = 'all';
     filterFav = false;
     filterSize = null;
     filterTime = null;
     filterTag = null;
     filterGroup = null;
     notifyListeners();
+  }
+
+  /// 格式精细筛选开关（多选）。切页不自动清：格式是跨板块的精细化，
+  /// 与分类/集合上下文叠加生效，chips 上可见可撤。
+  void toggleFilterExt(String ext) {
+    if (!filterExts.remove(ext)) filterExts.add(ext);
+    notifyListeners();
+  }
+
+  void toggleQuickFilter(String id) {
+    if (!kQuickFilters.containsKey(id)) return;
+    if (!filterQuick.remove(id)) filterQuick.add(id);
+    notifyListeners();
+  }
+
+  void addAdvCond() {
+    advConds.add(AdvCond('name', 'contains', ''));
+    notifyListeners();
+  }
+
+  void updateAdvCond(int index, {String? field, String? op, String? value}) {
+    if (index < 0 || index >= advConds.length) return;
+    final c = advConds[index];
+    if (field != null && field != c.field) {
+      c.field = field;
+      c.op = advFieldDef(field)?.ops.first ?? 'contains';
+    }
+    if (op != null) c.op = op;
+    if (value != null) c.value = value;
+    notifyListeners();
+  }
+
+  void removeAdvCond(int index) {
+    if (index < 0 || index >= advConds.length) return;
+    advConds.removeAt(index);
+    notifyListeners();
+  }
+
+  void setAdvMode(String mode) {
+    if (mode != 'all' && mode != 'any') return;
+    advMode = mode;
+    notifyListeners();
+  }
+
+  Map<String, int> _extFacetCache = const {};
+  String _extFacetKey = '';
+
+  /// 当前板块内各格式计数（格式精细筛选的候选）。口径：当前页范围
+  /// （分类/类型/收藏/最近按页判定，集合页按当前结果）∩ 展示口径，
+  /// 不叠加其它筛选——计数是「这个板块里有什么格式」，不是命中数。
+  /// O(n) 一遍并按页/分组/数据版本缓存，面板重建不重扫。
+  Map<String, int> get formatFacets {
+    final key = '$page|${filterGroup?.name}|$_version|${hiddenTypes.length}';
+    if (_extFacetKey == key) return _extFacetCache;
+    final counts = <String, int>{};
+    void tally(MediaItem i) {
+      if (!isTypeShown(i.ext)) return;
+      counts[i.ext] = (counts[i.ext] ?? 0) + 1;
+    }
+
+    if (page.startsWith('col:') || page.startsWith('cat:') ||
+        page.startsWith('smart:')) {
+      for (final i in filteredForSelection()) {
+        tally(i);
+      }
+    } else {
+      for (final i in items) {
+        if (!_inFacetScope(i)) continue;
+        tally(i);
+      }
+    }
+    final sorted = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    _extFacetKey = key;
+    return _extFacetCache = {for (final e in sorted) e.key: e.value};
+  }
+
+  bool _inFacetScope(MediaItem i) {
+    if (page.startsWith('center:')) {
+      final center = MediaCenter.values.byName(page.substring(7));
+      if (!inCenter(i, center)) return false;
+      final g = filterGroup;
+      return g == null || groupOf(i) == g;
+    }
+    return switch (page) {
+      'photo' || 'video' || 'audio' || 'document' || 'code' =>
+        i.kind.category == page,
+      'favorites' => favorites.contains(i.rel),
+      'recent' => recent.containsKey(i.rel) || detailSeen.containsKey(i.rel),
+      _ => true,
+    };
   }
 
   void select(MediaItem item,

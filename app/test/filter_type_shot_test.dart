@@ -6,29 +6,18 @@ import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/thumbs.dart';
 
 void main() {
-  test('分类内类型筛选不生效且不接受新选，离开恢复', () {
+  test('文件类型筛选全上下文去掉，旧入口强选被忽略', () {
     final lib = Library(ThumbEngine());
-    lib.page = 'all';
-    lib.toggleFilter('category', 'photo');
-    expect(lib.effectiveFilterCategory, 'photo');
-    expect(lib.activeFilterCount, 1);
-    lib.page = 'center:visual';
-    expect(lib.inCenterPage, isTrue);
-    expect(lib.effectiveFilterCategory, isNull);
-    expect(lib.activeFilterCount, 0);
-    lib.toggleFilter('category', 'video');
-    expect(lib.filterCategory, 'photo', reason: '分类内强选被拒、旧选择保留');
-    lib.page = 'center:audio';
-    expect(lib.effectiveFilterCategory, isNull);
-    lib.page = 'center:other';
-    expect(lib.effectiveFilterCategory, isNull);
-    lib.page = 'all';
-    expect(lib.effectiveFilterCategory, 'photo', reason: '离开分类恢复');
+    for (final page in ['all', 'center:visual', 'center:audio', 'favorites']) {
+      lib.page = page;
+      lib.toggleFilter('category', 'photo');
+      expect(lib.activeFilterCount, 0, reason: '$page 不接受类型筛选');
+    }
     lib.dispose();
   });
 
-  testWidgets('分类内筛选面板无文件类型组，普通页保留', (tester) async {
-    tester.view.physicalSize = const Size(640, 520);
+  testWidgets('筛选面板全上下文无文件类型组', (tester) async {
+    tester.view.physicalSize = const Size(820, 760);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     final lib = Library(ThumbEngine())..page = 'center:visual';
@@ -46,8 +35,8 @@ void main() {
       ),
     ));
     await tester.pump();
-    // 左（分类内）无文件类型，右（普通页）有：全屏只出现一次。
-    expect(find.text('文件类型'), findsOneWidget);
+    // 分类内与普通页都不再给文件类型。
+    expect(find.text('文件类型'), findsNothing);
     expect(find.text('大小'), findsNWidgets(2));
     await expectLater(find.byType(Scaffold),
         matchesGoldenFile('goldens/filter_type.png'));
