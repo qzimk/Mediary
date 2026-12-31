@@ -31,6 +31,7 @@ superseded_by: null
 | 设计意图与 token 语义（**不是数值**） | [`docs/设计系统.md`](设计系统.md) | 生效中（2026-12-08 快照） |
 | 提交信息怎么写 | [`docs/COMMITS.md`](COMMITS.md) | 生效中（钩子强制） |
 | 协议与第三方合规（PolyForm/libmpv LGPL） | [`docs/spec/开源协议与合规.md`](spec/开源协议与合规.md) | 生效中 |
+| 功能设计文档怎么写、外部系统状态怎么适配 | [`docs/spec/功能设计文档规范.md`](spec/功能设计文档规范.md) | 生效中 |
 | 版本号怎么编 | [`docs/VERSIONING.md`](VERSIONING.md) + [ADR-0002](adr/0002-four-part-version.md) | 生效中（工具链读） |
 | 有几个工作区、哪条分支在哪、哪些能删 | [`docs/工作区与分支.md`](工作区与分支.md) | 生效中（快照，以 `git worktree list` 为准） |
 | 某个决定当初为什么这么定 | [`docs/adr/`](adr/) | 生效中（永久，不复用编号） |
@@ -72,6 +73,7 @@ Mediary/
 │  ├─ 总Trae上下文.md            ← 多会话协作的纪律、踩坑与沟通路由
 │  ├─ spec/                     ← 规则与规格（"应该是什么样"）
 │  │  ├─ ARCHITECTURE.md        ← 设计演进史（为什么长这样）
+│  │  ├─ 功能设计文档规范.md      ← 外部系统状态适配 + 设计文档结构
 │  │  └─ 改进目标书-媒体文件主线-20261204-1416.md
 │  ├─ adr/                      ← 决策记录（编号永久，状态四态）
 │  ├─ changes/                  ← 变更碎片（发版时汇总成 release notes）
