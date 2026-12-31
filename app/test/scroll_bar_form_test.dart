@@ -195,10 +195,9 @@ void main() {
     await tester.pump();
     final before = controller.offset;
     await gesture.moveBy(const Offset(0, 40));
-    // 合并落地：滑块跟指针走，内容在下一帧起始 jumpTo（同帧 build 前），
-    // pump 一帧后必须已落地，这就是跟手（2026-12-31 恢复帧合并）。
-    await tester.pump();
+    // 不 pump 新帧也应已落地（seekNow 立即 jumpTo），这就是跟手。
     expect(controller.offset, greaterThan(before));
+    await tester.pump();
     expect(thumbH(), h0);
     await gesture.moveBy(const Offset(0, 80));
     await tester.pump();
