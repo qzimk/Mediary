@@ -600,7 +600,8 @@ class _ContentThumbState extends State<ContentThumb> {
         // html/htm 截不到：继续走下面的文本/渲染呈现。
       } else {
         try {
-          final r = await widget.thumbs.request(widget.item, surface: widget.surface);
+          final r =
+              await widget.thumbs.request(widget.item, surface: widget.surface);
           _deferred = r.deferred;
           if (mounted && r.bytes != null) {
             setState(() => _previewBytes = r.bytes);
@@ -628,7 +629,8 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     var deferred = false;
     try {
-      final r = await widget.thumbs.request(widget.item, surface: widget.surface);
+      final r =
+          await widget.thumbs.request(widget.item, surface: widget.surface);
       // failed（服务未连/读失败）同样不是定论：等停手/焦点结束补取。
       // 失败结果会被缩略图缓存记住，不失效就永远补不回来。
       if (r.failed) widget.thumbs.invalidate(widget.item);
@@ -768,22 +770,38 @@ class _ContentThumbState extends State<ContentThumb> {
     // _body 是骨架/图标面，中心已有扩展名，再叠左上就是冗余
     // （2026-12-31 业主定）：只在真有文本内容时才画左上标签。
     final hasPeek = item.textPeek != null && item.textPeek!.trim().isNotEmpty;
+    final label = item.lineCount != null
+        ? '${item.lineCount} 行'
+        : (item.kind == MediaKind.html ? '可运行' : '文本');
+    if (!hasPeek) {
+      // 骨架态（2026-12-31 业主定）：行数不再右上角悬浮胶囊压中心
+      // 扩展名，改同轴纵向排——行数在图标上、扩展名在图标下
+      // （MediaPlaceholder.topLabel）；骨架面铺满不垫边距，
+      // 旧版四边垫 12/22 把小卡骨架挤到只剩一条。
+      return DecoratedBox(
+        decoration: BoxDecoration(color: Pal.bg2),
+        child: _body(item, topLabel: label),
+      );
+    }
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Positioned.fill(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                  12, hasPeek ? (widget.dense ? 26 : 30) : 12, 12, 22),
-              child: _body(item),
+      child: LayoutBuilder(builder: (context, c) {
+        // 窄卡左上扩展名与右上行数胶囊必重合：并成一行左标签。
+        final narrow = c.maxWidth < 120;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding:
+                    EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 22),
+                child: _body(item),
+              ),
             ),
-          ),
-          if (hasPeek)
             Positioned(
               left: 10,
               top: 8,
+              right: narrow ? 10 : null,
               child: Row(
                 children: [
                   Text(item.ext.toUpperCase(),
@@ -794,33 +812,42 @@ class _ContentThumbState extends State<ContentThumb> {
                     Text(item.language!,
                         style:
                             Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
+                  if (narrow) ...[
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.faint
+                              .copyWith(fontSize: 8.5, color: Pal.text4)),
+                    ),
+                  ],
                 ],
               ),
             ),
-          Positioned(
-            right: 8,
-            top: 8,
-            child: _pill(
-              item.lineCount != null
-                  ? '${item.lineCount} 行'
-                  : (item.kind == MediaKind.html ? '可运行' : '文本'),
-              Pal.mediaWellFaint,
-            ),
-          ),
-        ],
-      ),
+            if (!narrow)
+              Positioned(
+                right: 8,
+                top: 8,
+                child: _pill(label, Pal.mediaWellFaint),
+              ),
+          ],
+        );
+      }),
     );
   }
 
-  Widget _body(MediaItem item) {
+  Widget _body(MediaItem item, {String? topLabel}) {
     if (!_ready && item.textPeek == null) {
-      return MediaPlaceholder(item: item);
+      return MediaPlaceholder(item: item, topLabel: topLabel);
     }
     final peek = item.textPeek;
     if (peek == null || peek.trim().isEmpty) {
       // 文本直接透视、不用回退图标（2026-12-29）：还没读到/空文件
       // 只停文本占位，等补取把文本本身填进层级框。
-      if (isFramedText(item)) return MediaPlaceholder(item: item);
+      if (isFramedText(item)) {
+        return MediaPlaceholder(item: item, topLabel: topLabel);
+      }
       if (_iconBytes != null) {
         return Center(
           child: FractionallySizedBox(
@@ -833,7 +860,7 @@ class _ContentThumbState extends State<ContentThumb> {
       }
       return _thumbConcluded
           ? BundledAppIcon(item: item)
-          : MediaPlaceholder(item: item);
+          : MediaPlaceholder(item: item, topLabel: topLabel);
     }
     switch (item.kind) {
       case MediaKind.csv:

@@ -5,6 +5,7 @@ import '../theme.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'app_icon_assets.dart';
+import 'tokens.dart';
 
 /// 载入占位：一块**单色**中性面，尺寸与真实画面完全一致。
 ///
@@ -22,10 +23,15 @@ import 'app_icon_assets.dart';
 /// 几何：无子节点的 [Container] 会撑满调用方给的槽位，与 `BoxFit.cover`
 /// 铺满同一槽位的真实图同尺寸，所以图到货不产生位移。
 class MediaPlaceholder extends StatelessWidget {
-  const MediaPlaceholder({super.key, this.item});
+  const MediaPlaceholder({super.key, this.item, this.topLabel});
 
   /// 取明度用的条目。为空时退化成中间那档中性面。
   final MediaItem? item;
+
+  /// 图标上方的小读数（如文本「128 行」，2026-12-31 业主定）：
+  /// 与图标、扩展名同轴纵向排（读数上 / 图标中 / 扩展名下），
+  /// 不再右上角悬浮胶囊——小卡里胶囊必压住中心扩展名。
+  final String? topLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -45,6 +51,23 @@ class MediaPlaceholder extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (topLabel != null) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 2),
+                          decoration: BoxDecoration(
+                              color: Pal.mediaWellFaint,
+                              borderRadius: BorderRadius.circular(Radii.chip)),
+                          child: Text(topLabel!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: small ? 8.5 : 9.5,
+                                  height: 1,
+                                  color: Pal.text3)),
+                        ),
+                        SizedBox(height: small ? 4 : 7),
+                      ],
                       Icon(item!.kind.icon,
                           size: small ? 14 : 34, color: Pal.text4),
                       // 类型文字大卡小卡都有（2026-12-31 业主定）：小卡

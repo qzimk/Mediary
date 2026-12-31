@@ -41,8 +41,8 @@ void main() {
     expect(find.text('第 0 行内容'), findsOneWidget);
     expect(find.text('记录.txt'), findsOneWidget);
 
-    final frame = tester.getRect(
-        find.byKey(const ValueKey('text-preview-frame')));
+    final frame =
+        tester.getRect(find.byKey(const ValueKey('text-preview-frame')));
     // 左/右/下边距同为 12；框顶紧跟头部（旧版写死 58 起、文字 84 才开始）。
     expect(frame.left, 12);
     expect(200 - frame.right, 12);
@@ -105,14 +105,93 @@ void main() {
         matchesGoldenFile('goldens/html-skeleton-single-label.png'));
   });
 
+  testWidgets('文本骨架：行数在图标上、扩展名在图标下，零重合', (tester) async {
+    for (final (name, ext) in [
+      ('记录.txt', 'TXT'),
+      ('笔记.md', 'MD'),
+      ('运行.log', 'LOG'),
+    ]) {
+      for (final (w, h) in [
+        (58.0, 58.0),
+        (58.0, 44.0),
+        (90.0, 90.0),
+        (200.0, 240.0)
+      ]) {
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: w,
+                height: h,
+                child: ContentThumb(
+                    item: _item(name, MediaKind.text), thumbs: ThumbEngine()),
+              ),
+            ),
+          ),
+        ));
+        await tester.pump();
+        final lines = tester.getRect(find.text('128 行'));
+        final icon = tester.getRect(find.byIcon(MediaKind.text.icon));
+        final extRect = tester.getRect(find.text(ext));
+        expect(lines.bottom, lessThanOrEqualTo(icon.top),
+            reason: '$name ${w}x$h 行数压图标');
+        expect(icon.bottom, lessThanOrEqualTo(extRect.top),
+            reason: '$name ${w}x$h 图标压扩展名');
+        expect(lines.overlaps(extRect), isFalse,
+            reason: '$name ${w}x$h 行数与扩展名重合');
+        for (final r in [lines, icon, extRect]) {
+          expect(r.left, greaterThanOrEqualTo(0), reason: '$name 左溢出');
+          expect(r.right, lessThanOrEqualTo(w), reason: '$name 右溢出');
+          expect(r.top, greaterThanOrEqualTo(0), reason: '$name 上溢出');
+          expect(r.bottom, lessThanOrEqualTo(h), reason: '$name 下溢出');
+        }
+        expect(tester.takeException(), isNull);
+      }
+    }
+    // 截图验版式：小卡/矮槽/大卡并排。
+    Widget cell(double w, double h, String name) => SizedBox(
+          width: w,
+          height: h,
+          child: ContentThumb(
+              item: _item(name, MediaKind.text), thumbs: ThumbEngine()),
+        );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              cell(58, 58, '记录.txt'),
+              const SizedBox(width: 12),
+              cell(58, 44, '运行.log'),
+              const SizedBox(width: 12),
+              cell(90, 90, '笔记.md'),
+              const SizedBox(width: 12),
+              cell(160, 200, '长文.txt'),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    await expectLater(find.byType(Row).first,
+        matchesGoldenFile('goldens/text-skeleton-lines.png'));
+  });
+
   test('decodeTextHead 认 UTF-16 log', () {
     final text = '第一行\n第二行 log';
     final le = BytesBuilder()
       ..add([0xFF, 0xFE])
-      ..add([for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]]);
+      ..add([
+        for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]
+      ]);
     expect(decodeTextHead(le.toBytes()), text);
     final noBom = BytesBuilder()
-      ..add([for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]]);
+      ..add([
+        for (final u in text.codeUnits) ...[u & 0xFF, u >> 8]
+      ]);
     expect(decodeTextHead(noBom.toBytes()), text);
   });
 
