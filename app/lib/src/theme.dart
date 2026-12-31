@@ -31,6 +31,7 @@ class Pal {
   static Color get text2 => slot(Slot.text2);
   static Color get text3 => slot(Slot.text3);
   static Color get text4 => slot(Slot.text4);
+  static Color get disabledText => slot(Slot.disabledText);
 
   // 强调色中性化：全靠明度分层，不靠色相。要表达「这是重点」就用更亮的白。
   static Color get accent => slot(Slot.accent);
