@@ -821,6 +821,9 @@ class ScanState {
   int backfillTotal = 0;
   int backfillDone = 0;
   int backfillPending = 0;
+
+  /// 本轮云占位文件数：只记账不探针（读=触发云端下载）。
+  int cloudPlaceholders = 0;
   DateTime? startedAt;
   DateTime? finishedAt;
 
@@ -849,6 +852,7 @@ class ScanState {
         'backfillTotal': backfillTotal,
         'backfillDone': backfillDone,
         'backfillPending': backfillPending,
+        'cloudPlaceholders': cloudPlaceholders,
         'startedAt': startedAt?.toIso8601String(),
         'finishedAt': finishedAt?.toIso8601String(),
       };
@@ -916,10 +920,15 @@ class IndexStore {
   List<Entry> get sortedByModified {
     final cached = _sortedCache;
     if (cached != null) return cached;
-    final list = entries.values.toList(growable: false);
+    final list = entries.values.toList();
     list.sort((a, b) => b.modifiedMs.compareTo(a.modifiedMs));
+    _sortedPos = {
+      for (var i = 0; i < list.length; i++) list[i].path: i,
+    };
     return _sortedCache = list;
   }
+
+  Map<String, int> _sortedPos = const {};
 
   void replaceAll(Map<String, Entry> next) {
     entries
@@ -933,12 +942,46 @@ class IndexStore {
   /// 单条替换。批量写元数据会连着改几百条，走 [replaceAll] 等于把整个索引
   /// 换一遍——既没必要，也会让排序缓存每次都被推倒重排。
   void put(Entry e) {
+    final prev = entries[e.path];
     entries[e.path] = e;
-    // 排序缓存存的是 Entry 对象的引用，条目被替换后旧对象还留在里面，
-    // 不清就等于继续对外发旧值。
-    _sortedCache = null;
+    // 补算写回不改 modifiedMs、路径不变：原位替换排序缓存那一格，
+    // 不推倒重排。旧版每批补算（64 条）rev++ 并清缓存，索引期间
+    // 应用一取 /api/index 就在服务事件循环上重排 24 万条（实测
+    // ~120ms/次），横幅轮询与打开文件全排在后面。
+    final cached = _sortedCache;
+    final pos = _sortedPos[e.path];
+    if (cached != null &&
+        pos != null &&
+        prev != null &&
+        prev.modifiedMs == e.modifiedMs &&
+        pos < cached.length &&
+        cached[pos].path == e.path) {
+      cached[pos] = e;
+    } else {
+      _sortedCache = null;
+      _sortedPos = const {};
+    }
     generatedAt = DateTime.now();
     rev++;
+  }
+
+  /// 补算写回：不抬 rev（批末统一抬）、不推倒排序缓存。
+  void putBackfill(Entry e) {
+    final prev = entries[e.path];
+    entries[e.path] = e;
+    final cached = _sortedCache;
+    final pos = _sortedPos[e.path];
+    if (cached != null &&
+        pos != null &&
+        prev != null &&
+        prev.modifiedMs == e.modifiedMs &&
+        pos < cached.length &&
+        cached[pos].path == e.path) {
+      cached[pos] = e;
+    } else if (cached != null) {
+      _sortedCache = null;
+      _sortedPos = const {};
+    }
   }
 
   /// 单条摘除（文件被删掉了）。返回被摘掉的那条，没摘到返回 null。
@@ -1385,17 +1428,21 @@ class Scanner {
     final name = norm.split('/').last;
     final ext = _extOf(name);
 
+    // 云占位不读内容（见 _walkRoot）：只回记账条目。
+    final cloudOnly = isCloudPlaceholderAttrs(fileAttrsSync(norm));
     ExifInfo? exif;
-    if (_exifExts.contains(ext) && size > _exifMinBytes) {
+    if (!cloudOnly && _exifExts.contains(ext) && size > _exifMinBytes) {
       exif = await readExif(norm);
     }
     AudioMeta? audio;
-    if ((kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) &&
+    if (!cloudOnly &&
+        (kAudioExts.contains(ext) || kVideoAudioExts.contains(ext)) &&
         size > 512) {
       audio = await probeAudio(norm, size: size);
     }
     final base = reusePixel ? store.entries[norm] : null;
-    final needPixel = base == null &&
+    final needPixel = !cloudOnly &&
+        base == null &&
         kProbeExts.contains(ext) &&
         size > 512 &&
         size <= kProbeMaxBytes;
@@ -1538,6 +1585,7 @@ class Scanner {
       ..backfillTotal = 0
       ..backfillDone = 0
       ..backfillPending = 0
+      ..cloudPlaceholders = 0
       ..current = ''
       ..drive = ''
       ..kind = _kind
@@ -1783,8 +1831,15 @@ class Scanner {
               audioProbed: prev?.audioProbed ?? false,
             );
             if (report) store.state.reportFound(_baseCount, found.length);
-            _enqueueBackfill(path, size, mtime, ext,
-                needAudioReprobe: needAudioReprobe);
+            // 云占位只记账：EXIF 读头/音频标签/像素整读都会触发云端
+            // 下载，G 盘几分钟走不完就是逐个拉文件。用户真打开时
+            // 呈现器直读自然拉取，索引不替他预下载整个云盘。
+            if (child.isCloudPlaceholder) {
+              store.state.cloudPlaceholders++;
+            } else {
+              _enqueueBackfill(path, size, mtime, ext,
+                  needAudioReprobe: needAudioReprobe);
+            }
           }
           bookWatch.stop();
         } finally {
@@ -1930,7 +1985,7 @@ class Scanner {
                   kVideoAudioExts.contains(j.ext) || cur.audioProbed,
             );
             if (j.needPixel) next = next.withPixel(pixels[j.path]);
-            store.entries[j.path] = next;
+            store.putBackfill(next);
             changed = true;
             store.state.backfillDone++;
           }
@@ -2245,8 +2300,11 @@ class Scanner {
       final file = File(cachePath);
       if (!file.existsSync()) return false;
       final bytes = await file.readAsBytes();
-      final map =
-          jsonDecode(utf8.decode(gzip.decode(bytes))) as Map<String, dynamic>;
+      // 冷启动：24 万条 gzip+JSON 同步解码实测 ~580ms 占死主 isolate，
+      // 服务端口迟迟不绑、应用探活重试。搬进 isolate，主线程只收结果。
+      final map = await Isolate.run(
+          () => jsonDecode(utf8.decode(gzip.decode(bytes)))
+              as Map<String, dynamic>);
       if (map['tag'] != kTag) return false;
       store.loadFrom(map);
       _log('cache loaded · ${store.total} files · ${map['generatedAt']}');

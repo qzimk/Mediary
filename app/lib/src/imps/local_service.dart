@@ -467,6 +467,8 @@ class LocalScanState {
     this.found = 0,
     this.queuedDrives = const [],
     this.error = '',
+    this.backfillPending = 0,
+    this.cloudPlaceholders = 0,
   });
 
   final bool scanning;
@@ -491,6 +493,8 @@ class LocalScanState {
   final int found;
   final List<String> queuedDrives;
   final String error;
+  final int backfillPending;
+  final int cloudPlaceholders;
 
   bool get isTerminal =>
       phase == 'done' ||
@@ -513,6 +517,8 @@ class LocalScanState {
         found: f,
         queuedDrives: queuedDrives,
         error: error,
+        backfillPending: backfillPending,
+        cloudPlaceholders: cloudPlaceholders,
       );
 
   String get summary {
@@ -531,7 +537,12 @@ class LocalScanState {
       final hold = paused ? '已暂停 · ' : '';
       return '${hold}正在索引 $where本轮已找到 $shown 个 · $name$queue';
     }
-    return drive.isEmpty ? '已索引 $files 个文件' : '$drive 盘已索引 $files 个文件';
+    final cloud =
+        cloudPlaceholders > 0 ? ' · 云占位 $cloudPlaceholders 个只记账' : '';
+    if (backfillPending > 0) {
+      return '文件名层可用 · 内容补算剩 $backfillPending 个$cloud';
+    }
+    return '${drive.isEmpty ? '已索引 $files 个文件' : '$drive 盘已索引 $files 个文件'}$cloud';
   }
 
   static LocalScanState? parse(String raw) {
@@ -553,6 +564,8 @@ class LocalScanState {
         queuedDrives:
             ((map['queuedDrives'] as List?) ?? const []).cast<String>(),
         error: (map['error'] as String?) ?? '',
+        backfillPending: _asInt(map['backfillPending']),
+        cloudPlaceholders: _asInt(map['cloudPlaceholders']),
       );
     } catch (_) {
       return null;

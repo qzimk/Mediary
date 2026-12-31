@@ -12,11 +12,58 @@ import 'dart:io';
 import 'dart:isolate';
 
 class DirEntry {
-  const DirEntry(this.name, this.isDir, this.size, this.mtimeMs);
+  const DirEntry(this.name, this.isDir, this.size, this.mtimeMs,
+      [this.attrs = 0]);
   final String name;
   final bool isDir;
   final int size;
   final int mtimeMs;
+
+  /// Windows dwFileAttributes（非 Windows 为 0）。枚举本来就带回，
+  /// 以前丢弃——云占位文件因此无从识别，探针整读触发云端下载。
+  final int attrs;
+
+  /// 云占位（Google Drive 流式 / OneDrive 按需）：内容不在本地，
+  /// 读它 = 触发下载。索引只记账，不探针（2026-12-31 G 盘慢根源）。
+  bool get isCloudPlaceholder => attrs & kCloudPlaceholderAttrs != 0;
+}
+
+/// FILE_ATTRIBUTE_OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS。
+const int kCloudPlaceholderAttrs = 0x1000 | 0x40000 | 0x400000;
+
+bool isCloudPlaceholderAttrs(int attrs) =>
+    attrs & kCloudPlaceholderAttrs != 0;
+
+/// 单文件属性（Windows GetFileAttributesW；非 Windows 返回 0）。
+/// 给 reprobe 用：占位文件不读内容，避免一次元数据刷新拉下整个云文件。
+int fileAttrsSync(String path) {
+  if (!Platform.isWindows) return 0;
+  try {
+    final kernel = DynamicLibrary.open('kernel32.dll');
+    final crt = DynamicLibrary.open('msvcrt.dll');
+    final getAttrs = kernel.lookupFunction<
+        Uint32 Function(Pointer<Uint16>),
+        int Function(Pointer<Uint16>)>('GetFileAttributesW');
+    final malloc = crt.lookupFunction<Pointer<Uint8> Function(IntPtr),
+        Pointer<Uint8> Function(int)>('malloc');
+    final free = crt.lookupFunction<Void Function(Pointer<Uint8>),
+        void Function(Pointer<Uint8>)>('free');
+    var win = path.replaceAll('/', '\\');
+    if (win.length > 240 && !win.startsWith(r'\\?\')) win = '\\\\?\\$win';
+    final wide = malloc((win.length + 1) * 2).cast<Uint16>();
+    try {
+      for (var i = 0; i < win.length; i++) {
+        wide[i] = win.codeUnitAt(i);
+      }
+      wide[win.length] = 0;
+      final attrs = getAttrs(wide);
+      return attrs == 0xFFFFFFFF ? 0 : attrs;
+    } finally {
+      free(wide.cast<Uint8>());
+    }
+  } catch (_) {
+    return 0;
+  }
 }
 
 /// 同步枚举一个目录（在 worker isolate 里调用）。失败返回 null。
@@ -114,8 +161,8 @@ List<DirEntry>? _enumWindows(String dirPath) {
           // FILETIME（100ns，自 1601）→ epoch ms。
           final mtimeMs =
               ((ftHigh << 32 | ftLow) ~/ 10000) - 11644473600000;
-          out.add(DirEntry(
-              name, isDir, isDir ? 0 : (sizeHigh << 32 | sizeLow), mtimeMs));
+          out.add(DirEntry(name, isDir, isDir ? 0 : (sizeHigh << 32 | sizeLow),
+              mtimeMs, attrs));
         }
         if (findNext(handle, data) == 0) break;
       }
@@ -197,9 +244,9 @@ class DirEnumPool {
         if (msg is List) {
           done([
             for (final e in msg)
-              if (e is List && e.length == 4)
+              if (e is List && e.length >= 4)
                 DirEntry(e[0] as String, e[1] as bool, e[2] as int,
-                    e[3] as int),
+                    e[3] as int, e.length > 4 ? e[4] as int : 0),
           ]);
         } else {
           done(null);
@@ -224,7 +271,7 @@ void _enumWorkerMain(SendPort ready) {
       msg.$2.send(entries == null
           ? null
           : [
-              for (final e in entries) [e.name, e.isDir, e.size, e.mtimeMs],
+              for (final e in entries) [e.name, e.isDir, e.size, e.mtimeMs, e.attrs],
             ]);
     }
   });
