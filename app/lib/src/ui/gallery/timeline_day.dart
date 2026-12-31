@@ -25,29 +25,101 @@ class TimelineDayPane extends StatefulWidget {
 }
 
 class _TimelineDayPaneState extends State<TimelineDayPane> {
-  final Set<int> _openHours = {};
+  /// 未展开时每组先露的张数。
+  static const _cap = 12;
+
+  /// 展开后每帧上多少张（2026-12-31 业主定）：一小时几千个文件
+  /// 同帧全建 Wrap 必卡主线程。60 张约五行，新建小卡+重排一帧
+  /// 内可完成；先出加载态占一帧，再逐帧分批上，进度写在芯片上。
+  static const _batch = 60;
+
+  /// 已展开到的张数（小时 → 张数）；不在表里 = 未展开。
+  final Map<int, int> _revealed = {};
+
+  /// 正在分批上的小时（加载态）。
+  final Set<int> _loading = {};
+
+  /// 分批代际：收起/换天/销毁后旧帧回调作废，不许把内容加回来。
+  int _gen = 0;
+
+  // 分组缓存：buckets 引用+日期不变就不重排整天。分批展开每帧
+  // setState，若每帧重排几千条，排序本身就吃掉帧预算。
+  Map<DateTime, List<MediaItem>>? _cacheBuckets;
+  DateTime? _cacheDay;
+  Map<int, List<MediaItem>> _byHour = const {};
+  List<int> _hours = const [];
 
   @override
   void didUpdateWidget(covariant TimelineDayPane oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 换了一天，之前展开的小时全部作废——否则第二天一进来就有一小时是撑开的。
-    if (oldWidget.day != widget.day) _openHours.clear();
+    if (oldWidget.day != widget.day) {
+      _gen++;
+      _revealed.clear();
+      _loading.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _gen++;
+    super.dispose();
+  }
+
+  void _toggleHour(int hour, int total) {
+    if (_revealed.containsKey(hour) || _loading.contains(hour)) {
+      // 收起（含加载中取消）：代际作废在途分批帧。
+      setState(() {
+        _gen++;
+        _revealed.remove(hour);
+        _loading.remove(hour);
+      });
+      return;
+    }
+    // 中间加载态先占一帧：点击当帧只换芯片为「展开中」，内容
+    // 仍是 cap 张，下一帧才开始分批——展开动作本身不卡。
+    setState(() => _loading.add(hour));
+    final gen = _gen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _revealBatch(hour, total, gen);
+    });
+  }
+
+  void _revealBatch(int hour, int total, int gen) {
+    if (!mounted || gen != _gen || !_loading.contains(hour)) return;
+    final next = ((_revealed[hour] ?? _cap) + _batch).clamp(0, total);
+    setState(() {
+      _revealed[hour] = next;
+      if (next >= total) _loading.remove(hour);
+    });
+    if (next < total) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _revealBatch(hour, total, gen);
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final day = widget.day;
-    final list =
-        List<MediaItem>.from(widget.buckets[day] ?? const <MediaItem>[])
-          ..sort((a, b) => b.when.compareTo(a.when));
-    if (list.isEmpty) {
+    if (!identical(_cacheBuckets, widget.buckets) || _cacheDay != day) {
+      final list =
+          List<MediaItem>.from(widget.buckets[day] ?? const <MediaItem>[])
+            ..sort((a, b) => b.when.compareTo(a.when));
+      final byHour = <int, List<MediaItem>>{};
+      for (final item in list) {
+        byHour.putIfAbsent(item.when.hour, () => <MediaItem>[]).add(item);
+      }
+      _cacheBuckets = widget.buckets;
+      _cacheDay = day;
+      _byHour = byHour;
+      _hours = byHour.keys.toList()..sort((a, b) => b.compareTo(a));
+    }
+    final byHour = _byHour;
+    final hours = _hours;
+    if (hours.isEmpty) {
       return Center(child: Text('这一天没有文件', style: Tx.dim));
     }
-    final byHour = <int, List<MediaItem>>{};
-    for (final item in list) {
-      byHour.putIfAbsent(item.when.hour, () => <MediaItem>[]).add(item);
-    }
-    final hours = byHour.keys.toList()..sort((a, b) => b.compareTo(a));
 
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(
@@ -59,11 +131,13 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
         final hour = hours[index];
         final group = byHour[hour]!;
         final last = index == hours.length - 1;
-        const cap = 12;
-        final expanded = _openHours.contains(hour);
-        final shown =
-            (!expanded && group.length > cap) ? group.sublist(0, cap) : group;
+        final loading = _loading.contains(hour);
+        final revealed = _revealed[hour];
+        final shownCount =
+            revealed ?? (group.length > _cap ? _cap : group.length);
+        final shown = group.sublist(0, shownCount);
         final hidden = group.length - shown.length;
+        final expanded = revealed != null && !loading;
         // 不用 IntrinsicHeight + Row(stretch) 求行高：它会对整行做
         // dry layout，行内 DayThumb 的 MiniThumb 两档（占位图 / 出图）
         // 都是 LayoutBuilder，不支持 dry layout 直接抛，ListView 的
@@ -86,9 +160,9 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                         thumbs: widget.thumbs,
                         onOpen: widget.onOpen),
                   GestureDetector(
-                    onTap: () => setState(() {
-                      if (!_openHours.remove(hour)) _openHours.add(hour);
-                    }),
+                    onTap: group.length > _cap
+                        ? () => _toggleHour(hour, group.length)
+                        : null,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 4),
@@ -96,14 +170,32 @@ class _TimelineDayPaneState extends State<TimelineDayPane> {
                         color: Pal.veil,
                         borderRadius: BorderRadius.circular(Radii.card),
                       ),
-                      child: Text(
-                        hidden > 0
-                            ? '还有 $hidden 个 · 展开'
-                            : (expanded
-                                ? '收起 · ${group.length} 个'
-                                : '${group.length} 个'),
-                        style: Tx.faint.copyWith(fontSize: 10),
-                      ),
+                      // 加载态芯片：转圈+已上/总数，点它取消展开。
+                      child: loading
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 10,
+                                  height: 10,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 1.4, color: Pal.text3),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '展开中 ${shown.length} / ${group.length} · 点按取消',
+                                  style: Tx.faint.copyWith(fontSize: 10),
+                                ),
+                              ],
+                            )
+                          : Text(
+                              hidden > 0
+                                  ? '还有 $hidden 个 · 展开'
+                                  : (expanded
+                                      ? '收起 · ${group.length} 个'
+                                      : '${group.length} 个'),
+                              style: Tx.faint.copyWith(fontSize: 10),
+                            ),
                     ),
                   ),
                 ],
