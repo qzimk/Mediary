@@ -379,28 +379,32 @@ class MediaSmallCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget card = DecoratedBox(
-      decoration: BoxDecoration(
-        color: Pal.bg2,
-        borderRadius: BorderRadius.circular(radius),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            MediaVisualThumb(
-              item: item,
-              thumbs: thumbs,
-              dense: true,
-              tiny: tiny,
-              surface: surface,
-            ),
-            if (overlay != null) overlay!,
-          ],
-        ),
-      ),
+    // 层数即首帧成本（uiux-fluid 节点1）：集合封面格 radius=0、无
+    // overlay 时旧版仍套 DecoratedBox+ClipRRect(0)+Stack 三层，
+    // 一墙 80 格就是 240 个无用元素/裁剪层。无圆角不裁剪、无
+    // overlay 不叠 Stack，底色用 ColoredBox 一层保住透明图底。
+    Widget card = MediaVisualThumb(
+      item: item,
+      thumbs: thumbs,
+      dense: true,
+      tiny: tiny,
+      surface: surface,
     );
+    if (overlay != null) {
+      card = Stack(fit: StackFit.expand, children: [card, overlay!]);
+    }
+    card = radius > 0
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              color: Pal.bg2,
+              borderRadius: BorderRadius.circular(radius),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(radius),
+              child: card,
+            ),
+          )
+        : ColoredBox(color: Pal.bg2, child: card);
     if (width != null || height != null) {
       card = SizedBox(width: width, height: height, child: card);
     }
