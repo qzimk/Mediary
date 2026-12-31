@@ -48,42 +48,49 @@ class MediaPlaceholder extends StatelessWidget {
                 final small = c.maxWidth < 64 || c.maxHeight < 64;
                 return Align(
                   alignment: const Alignment(0, -0.18),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (topLabel != null) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                              color: Pal.mediaWellFaint,
-                              borderRadius: BorderRadius.circular(Radii.chip)),
-                          child: Text(topLabel!,
+                  // 矮槽/大字号整轴等比缩（2026-12-31 实测 90×40 底
+                  // 溢出 3px）：读数+图标+扩展名固有高超槽高时
+                  // scaleDown 缩小不爆 RenderFlex，版式同轴不变。
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (topLabel != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                                color: Pal.mediaWellFaint,
+                                borderRadius:
+                                    BorderRadius.circular(Radii.chip)),
+                            child: Text(topLabel!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: small ? 8.5 : 9.5,
+                                    height: 1,
+                                    color: Pal.text3)),
+                          ),
+                          SizedBox(height: small ? 4 : 7),
+                        ],
+                        Icon(item!.kind.icon,
+                            size: small ? 14 : 34, color: Pal.text4),
+                        // 类型文字大卡小卡都有（2026-12-31 业主定）：小卡
+                        // 字号与 AppIconFace 小卡条带同档 9，不再只画图标。
+                        if (item!.ext.isNotEmpty) ...[
+                          SizedBox(height: small ? 3 : 6),
+                          Text(item!.ext.toUpperCase(),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                  fontSize: small ? 8.5 : 9.5,
+                                  fontSize: small ? 9 : 10,
                                   height: 1,
-                                  color: Pal.text3)),
-                        ),
-                        SizedBox(height: small ? 4 : 7),
+                                  color: Pal.text3,
+                                  letterSpacing: small ? 0.8 : 1.2)),
+                        ],
                       ],
-                      Icon(item!.kind.icon,
-                          size: small ? 14 : 34, color: Pal.text4),
-                      // 类型文字大卡小卡都有（2026-12-31 业主定）：小卡
-                      // 字号与 AppIconFace 小卡条带同档 9，不再只画图标。
-                      if (item!.ext.isNotEmpty) ...[
-                        SizedBox(height: small ? 3 : 6),
-                        Text(item!.ext.toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: small ? 9 : 10,
-                                height: 1,
-                                color: Pal.text3,
-                                letterSpacing: small ? 0.8 : 1.2)),
-                      ],
-                    ],
+                    ),
                   ),
                 );
               }),

@@ -6,7 +6,8 @@ import 'package:mediary/src/ui/content_thumb.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'dart:typed_data';
 
-MediaItem _item(String name, MediaKind kind, {String? peek}) {
+MediaItem _item(String name, MediaKind kind,
+    {String? peek, int? lines = 128, String? language}) {
   final it = MediaItem(
     sourceId: 's',
     rel: name,
@@ -18,7 +19,8 @@ MediaItem _item(String name, MediaKind kind, {String? peek}) {
     createdAt: DateTime(2026),
   );
   it.textPeek = peek;
-  it.lineCount = 128;
+  it.lineCount = lines;
+  it.language = language;
   return it;
 }
 
@@ -178,6 +180,64 @@ void main() {
     await tester.pump();
     await expectLater(find.byType(Row).first,
         matchesGoldenFile('goldens/text-skeleton-lines.png'));
+  });
+
+  testWidgets('行数未知不写「文本」，已知只写行数；窄矮大字号零溢出', (tester) async {
+    // 未知行数：骨架与透视都不出现「文本」冗余标签。
+    for (final peek in [null, '第一行\n第二行']) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 90,
+            height: 90,
+            child: ContentThumb(
+                item: _item('记录.txt', MediaKind.text, peek: peek, lines: null),
+                thumbs: ThumbEngine()),
+          ),
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('文本'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    // 溢出矩阵（2026-12-31 实机底 3px/右 34px）：骨架+透视 ×
+    // 窄矮槽 × 界面比例三档，任一 RenderFlex 溢出即失败。
+    for (final (w, h) in [
+      (58.0, 44.0),
+      (44.0, 36.0),
+      (36.0, 36.0),
+      (90.0, 40.0),
+      (58.0, 58.0)
+    ]) {
+      for (final s in [1.0, 1.4, 1.75]) {
+        for (final peek in [
+          null,
+          List.generate(40, (i) => 'line $i').join('\n')
+        ]) {
+          await tester.pumpWidget(MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(s)),
+              child: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: w,
+                    height: h,
+                    child: ContentThumb(
+                        item: _item('记录.txt', MediaKind.text,
+                            peek: peek, language: 'TypeScript'),
+                        thumbs: ThumbEngine()),
+                  ),
+                ),
+              ),
+            ),
+          ));
+          await tester.pump();
+          expect(tester.takeException(), isNull,
+              reason: '${w}x$h @$s peek=${peek != null} 溢出');
+        }
+      }
+    }
   });
 
   test('decodeTextHead 认 UTF-16 log', () {

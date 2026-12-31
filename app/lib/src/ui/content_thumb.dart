@@ -770,9 +770,11 @@ class _ContentThumbState extends State<ContentThumb> {
     // _body 是骨架/图标面，中心已有扩展名，再叠左上就是冗余
     // （2026-12-31 业主定）：只在真有文本内容时才画左上标签。
     final hasPeek = item.textPeek != null && item.textPeek!.trim().isNotEmpty;
-    final label = item.lineCount != null
+    // 标签只写信息量（2026-12-31 业主定）：行数已知写「N 行」，
+    // 未知就不写——写「文本」二字谁不知道它是文本，纯冗余。
+    final String? label = item.lineCount != null
         ? '${item.lineCount} 行'
-        : (item.kind == MediaKind.html ? '可运行' : '文本');
+        : (item.kind == MediaKind.html ? '可运行' : null);
     if (!hasPeek) {
       // 骨架态（2026-12-31 业主定）：行数不再右上角悬浮胶囊压中心
       // 扩展名，改同轴纵向排——行数在图标上、扩展名在图标下
@@ -802,17 +804,28 @@ class _ContentThumbState extends State<ContentThumb> {
               left: 10,
               top: 8,
               right: narrow ? 10 : null,
+              // 三段全弹性省略（2026-12-31 实测右溢出 34px）：扩展名+
+              // 语言+行数写死宽度时窄卡/大字号必爆 Row，省略不溢出。
               child: Row(
                 children: [
-                  Text(item.ext.toUpperCase(),
-                      style:
-                          Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
-                  const SizedBox(width: 5),
-                  if (item.language != null)
-                    Text(item.language!,
+                  Flexible(
+                    child: Text(item.ext.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style:
-                            Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
-                  if (narrow) ...[
+                            Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
+                  ),
+                  if (item.language != null) ...[
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(item.language!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.faint
+                              .copyWith(fontSize: 8.5, color: Pal.text4)),
+                    ),
+                  ],
+                  if (narrow && label != null) ...[
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(label,
@@ -825,7 +838,7 @@ class _ContentThumbState extends State<ContentThumb> {
                 ],
               ),
             ),
-            if (!narrow)
+            if (!narrow && label != null)
               Positioned(
                 right: 8,
                 top: 8,
@@ -880,11 +893,14 @@ class _ContentThumbState extends State<ContentThumb> {
     // 行数按槽高算，不写死：写死 11 行时高卡底部空一半、矮槽又溢出。
     // 框有多高就排多少行，排满为止（peek 上限见 thumbs 的 _textThumb）。
     final fontSize = widget.dense ? 7.5 : 8.5;
-    final lineH = fontSize * 1.55 + 2;
     return LayoutBuilder(
       builder: (context, c) {
+        // 行高须算 textScaler（2026-12-31 底溢出）：界面比例放大后
+        // 实际行高涨、按原字号算行数必排超框高爆 RenderFlex。
+        final lineH =
+            MediaQuery.textScalerOf(context).scale(fontSize) * 1.55 + 2;
         final maxLines = c.maxHeight.isFinite
-            ? (c.maxHeight / lineH).floor().clamp(1, 60)
+            ? (c.maxHeight / lineH).floor().clamp(0, 60)
             : (widget.dense ? 7 : 11);
         final lines = peek.split('\n').take(maxLines).toList();
         return Column(
