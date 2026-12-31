@@ -153,4 +153,55 @@ void main() {
     await expectLater(find.byType(Scaffold),
         matchesGoldenFile('goldens/filter_advanced.png'));
   });
+
+  test('本视图全部显示真生效：种类隐藏+格式筛选+隐藏类型一起清', () {
+    final lib = Library(ThumbEngine())..page = 'all';
+    addTearDown(lib.dispose);
+    lib.items = [_item('a.jpg'), _item('b.md', kind: MediaKind.markdown)];
+    lib.toggleKindInView(MediaKind.image);
+    lib.toggleFilterExt('jpg');
+    expect(lib.hiddenTypes, isNotEmpty);
+    expect(lib.isExtShownHere('jpg'), isFalse);
+    expect(lib.isExtShownHere('md'), isFalse);
+    expect(lib.activeFilterCount, greaterThan(0));
+    lib.showAllKindsInView();
+    expect(lib.viewHiddenKindCount, 0);
+    expect(lib.filterExts, isEmpty);
+    expect(lib.hiddenTypes, isEmpty);
+    expect(lib.isExtShownHere('jpg'), isTrue);
+    expect(lib.isExtShownHere('md'), isTrue);
+    expect(lib.activeFilterCount, 0, reason: 'chips/计数同步归零');
+    // 已全部显示时再点不崩、状态不变。
+    lib.showAllKindsInView();
+    expect(lib.hiddenTypes, isEmpty);
+  });
+
+  testWidgets('高级条件一行四件等高 32 且上下对齐', (tester) async {
+    tester.view.physicalSize = const Size(430, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final lib = Library(ThumbEngine())..page = 'center:visual';
+    addTearDown(lib.dispose);
+    lib.items = [_item('a.jpg')];
+    lib.advConds.add(AdvCond('width', 'gte', '3000'));
+    lib.advConds.add(AdvCond('camera', 'contains', 'iPhone'));
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(body: FilterPanel(lib: lib)),
+    ));
+    await tester.pump();
+    for (var row = 0; row < 2; row++) {
+      final rects = [
+        for (final part in ['field', 'op', 'value', 'delete'])
+          tester.getRect(find.byKey(ValueKey('adv-$part-$row'))),
+      ];
+      for (final r in rects) {
+        expect(r.height, 32, reason: '行$row 控件必须统一 32 高');
+        expect(r.top, rects.first.top, reason: '行$row 上缘对齐');
+        expect(r.bottom, rects.first.bottom, reason: '行$row 下缘对齐');
+      }
+    }
+    await expectLater(find.byType(Scaffold),
+        matchesGoldenFile('goldens/filter_row_align.png'));
+  });
 }

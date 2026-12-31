@@ -371,13 +371,28 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 「本视图全部显示」落到实处（2026-12-31 业主纠正）：
+  /// 旧版只清本视图种类隐藏，格式精细筛选（filterExts）与全局
+  /// 隐藏类型（hiddenTypes）不清、无种类隐藏时直接早退——用户
+  /// 点了视图纹丝不动，等于假控件。现三处一起清：本视图种类
+  /// 隐藏 + 格式精细筛选 + 隐藏类型，视图恢复全部，chips 与
+  /// 筛选计数随 notify 同步消失。什么都没隐藏时也给反馈。
   void showAllKindsInView() {
-    if ((viewHiddenKinds[view.name] ?? const <String>{}).isEmpty) return;
-    viewHiddenKinds.remove(view.name);
+    final hadView = viewHiddenKinds.remove(view.name) != null;
+    final hadExts = filterExts.isNotEmpty;
+    filterExts.clear();
+    final hadHidden = hiddenTypes.isNotEmpty;
+    if (hadHidden) hiddenTypes = <String>{};
+    if (!hadView && !hadExts && !hadHidden) {
+      toast('本视图已经全部显示');
+      return;
+    }
     _viewHiddenExtCache.clear();
     _hiddenExtTick++;
+    if (hadHidden) _touchData();
     _persistPrefs();
     notifyListeners();
+    toast('本视图全部显示');
   }
 
   /// 清掉本视图的类型覆盖，回到「跟全局一致」。

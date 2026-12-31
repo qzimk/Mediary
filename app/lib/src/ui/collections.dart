@@ -472,6 +472,9 @@ class CollectionRow extends StatelessWidget {
     return HoverBuilder(builder: (context, hover) {
       return GestureDetector(
         onTap: () {
+          // 集合成员相对固定：先进常驻分区，进详情解出的图
+          // 不被大网格挤掉，退回来再进还是热的。
+          lib.thumbs.pinItems(view.items.take(240));
           lib.recordCollectionOpen(c.id);
           lib.setPage('col:${c.id}');
         },
@@ -582,6 +585,9 @@ class CollectionCard extends StatelessWidget {
     return HoverBuilder(builder: (context, hover) {
       return GestureDetector(
         onTap: () {
+          // 集合成员相对固定：先进常驻分区，进详情解出的图
+          // 不被大网格挤掉，退回来再进还是热的。
+          lib.thumbs.pinItems(view.items.take(240));
           lib.recordCollectionOpen(c.id);
           lib.setPage('col:${c.id}');
         },
@@ -749,6 +755,8 @@ class CoverMosaic extends StatelessWidget {
     const gap = 2.0;
     final layout = (seed ~/ 7) % 2;
     final sample = _pick(view);
+    // 封面成员常驻：进出集合页不重载（常驻分区，见 ThumbEngine）。
+    thumbs.pinItems(sample);
 
     // 【坑】没有子节点的 DecoratedBox 在 Row 里高度约束是松的，会塌成 0 高、
     // 在 Column 里会塌成 0 宽，整格一个像素都不画（此前的“封面看着像没画”就是这个）。
@@ -951,8 +959,15 @@ class _GatedThumbState extends State<_GatedThumb> {
   @override
   void initState() {
     super.initState();
-    // 等这一帧（含页面切换）画完再排队；`postFrame` 里 setState 不会再挤进
-    // 当前帧的 build。
+    // 常驻记忆命中就立刻画：旧版不管缓存有没有，每次进页都先
+    // 铺色块再错峰 90–800ms 才取图，用户看到的就是「每次进去
+    // 都重新加载」。错峰只留给真冷图（防纹理同帧齐上）。
+    if (widget.thumbs.peekBytes(widget.item,
+            surface: ThumbEngine.thumbSurfaceCollection) !=
+        null) {
+      _go = true;
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _arm(90 + widget.slot * 110 + widget.stagger);
@@ -993,7 +1008,11 @@ class _GatedThumbState extends State<_GatedThumb> {
         child: DecoratedBox(decoration: BoxDecoration(color: widget.shade)),
       );
     }
-    return MediaSmallCard(item: widget.item, thumbs: widget.thumbs, radius: 0);
+    return MediaSmallCard(
+        item: widget.item,
+        thumbs: widget.thumbs,
+        radius: 0,
+        surface: ThumbEngine.thumbSurfaceCollection);
   }
 }
 

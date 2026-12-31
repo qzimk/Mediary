@@ -197,6 +197,48 @@ class ThumbEngine {
   final Map<String, Future<ThumbResult>> _pending = {};
   int _bytesUsed = 0;
 
+  /* ---------------- 常驻记忆分区（2026-12-31 业主定） ----------------
+     集合封面/相似/同目录/胶片栏这类「小而相对固定」的列表，每次进出
+     都重载不合适。旧版只有一个 LRU（500 条/64MB）：用户去大网格滚
+     几屏，几百张新图就把集合封面全挤掉，回来又从磁盘/冷解码重来。
+     小方法：不另建缓存系统，在同一张表里划常驻分区——被 pin 的条目
+     淘汰时最后走，大网格只能挤非 pin 区。pin 区自己有上限
+     （320 条/24MB，约几十个集合封面+几组小列表），超了按 pin 区
+     内部 LRU 淘汰最久没看的，不无限囤、总预算 64MB/500 不变，
+     RSS 门禁不受影响。键仍是 cacheKey（id#revision）+目标宽档，
+     文件变了 revision 变、旧 pin 自然失效；磁盘键仍是
+     路径+大小+mtime+目标宽，搬家命中、替换失效。 */
+  static const int _pinnedEntryBudget = 320;
+  static const int _pinnedByteBudget = 24 * 1024 * 1024;
+  final Set<String> _pinned = <String>{}; // item.cacheKey 集合
+  int _pinnedEntries = 0;
+  int _pinnedBytes = 0;
+  int get pinnedCount => _pinnedEntries;
+  int get pinnedBytes => _pinnedBytes;
+
+  bool _isPinnedKey(String key) =>
+      _pinned.contains(key.substring(0, key.lastIndexOf('|')));
+
+  /// 把一批常用/固定条目标记常驻（集合封面成员、相似/同目录、
+  /// 胶片栏）。已在缓存的顺手 touch 到队尾；还没解的等成品入缓存
+  /// 时自动进 pin 区。重复 pin 幂等，成本 O(批大小)。
+  void pinItems(Iterable<MediaItem> items) {
+    for (final item in items) {
+      if (!_pinned.add(item.cacheKey)) continue;
+      // 该条目已有成品（任意宽档）转入 pin 区记账。
+      final prefix = '${item.cacheKey}|';
+      for (final e in _cache.entries) {
+        if (e.key.startsWith(prefix)) {
+          _pinnedEntries++;
+          _pinnedBytes += e.value.bytes?.length ?? 0;
+        }
+      }
+    }
+    _trimPinned();
+  }
+
+  bool isPinned(MediaItem item) => _pinned.contains(item.cacheKey);
+
   /// 内存缓存预算：64MB / 500 条。
   ///
   /// 曾试过 256MB / 3000 条，S5 实测 RSS 峰值 590MB；退到 96MB 仍有 421.9MB，
@@ -416,6 +458,9 @@ class ThumbEngine {
   void clear() {
     _cache.clear();
     _pending.clear();
+    _pinned.clear();
+    _pinnedEntries = 0;
+    _pinnedBytes = 0;
     _bytesUsed = 0;
     _okCount = 0;
     _failCount = 0;
@@ -432,8 +477,15 @@ class ThumbEngine {
     final prefix = '${item.cacheKey}|';
     for (final key in _cache.keys.where((k) => k.startsWith(prefix)).toList()) {
       final result = _cache.remove(key);
-      if (result != null) _bytesUsed -= result.bytes?.length ?? 0;
+      if (result != null) {
+        _bytesUsed -= result.bytes?.length ?? 0;
+        if (_isPinnedKey(key)) {
+          _pinnedEntries--;
+          _pinnedBytes -= result.bytes?.length ?? 0;
+        }
+      }
     }
+    _pinned.remove(item.cacheKey);
     _pending.removeWhere((k, _) => k.startsWith(prefix));
     _prefetchQueued.removeWhere((k) => k.startsWith(prefix));
     _prefetchQueue.removeWhere((job) => job.item.id == item.id);
@@ -489,6 +541,11 @@ class ThumbEngine {
     // urgent 队，手在滚/拖滚动条也不延后（格数少、正在看）。
     final prioritySurface =
         surface == thumbSurfaceStrip || surface == thumbSurfaceInspector;
+    // 小而固定的面自动常驻：胶片栏/相似同目录/集合封面解出来
+    // 就别再被大网格挤掉（常驻分区见 _pinned）。
+    if (prioritySurface || surface == thumbSurfaceCollection) {
+      pinItems([item]);
+    }
     if (TaskScheduler.instance.hasFocus && !prioritySurface) {
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind),
@@ -611,9 +668,15 @@ class ThumbEngine {
       return;
     }
     final old = _cache.remove(key);
-    if (old != null) _bytesUsed -= old.bytes?.length ?? 0;
+    if (old != null) {
+      _bytesUsed -= old.bytes?.length ?? 0;
+      if (_isPinnedKey(key)) _pinnedBytes -= old.bytes?.length ?? 0;
+    } else if (_isPinnedKey(key)) {
+      _pinnedEntries++;
+    }
     _cache[key] = result.cached ? result : result.cachedCopy();
     _bytesUsed += result.bytes?.length ?? 0;
+    if (_isPinnedKey(key)) _pinnedBytes += result.bytes?.length ?? 0;
     item.thumbFailed = result.failed;
     // The dominant colour is part of the classification inputs (PRD §8.2),
     // so publish it back onto the item once the thumbnail exists.
@@ -665,11 +728,59 @@ class ThumbEngine {
     if (hit != null) _cache[key] = hit;
   }
 
+  void _evict(String key) {
+    final result = _cache.remove(key);
+    if (result == null) return;
+    _bytesUsed -= result.bytes?.length ?? 0;
+    if (_isPinnedKey(key)) {
+      _pinnedEntries--;
+      _pinnedBytes -= result.bytes?.length ?? 0;
+    }
+  }
+
+  /// pin 区超自有上限时，按区内 LRU（表序最旧的 pin 条目）淘汰。
+  void _trimPinned() {
+    while (_pinnedEntries > _pinnedEntryBudget ||
+        _pinnedBytes > _pinnedByteBudget) {
+      String? victim;
+      for (final key in _cache.keys) {
+        if (_isPinnedKey(key)) {
+          victim = key;
+          break;
+        }
+      }
+      if (victim == null) break;
+      _evict(victim);
+    }
+  }
+
   void _trim() {
+    _trimPinned();
     while (_cache.length > _entryBudget || _bytesUsed > _byteBudget) {
       if (_cache.isEmpty) break;
-      final result = _cache.remove(_cache.keys.first);
-      _bytesUsed -= result?.bytes?.length ?? 0;
+      // 大网格只能挤非 pin 区；全表只剩 pin 时才动 pin 区最旧的。
+      String? victim;
+      for (final key in _cache.keys) {
+        if (!_isPinnedKey(key)) {
+          victim = key;
+          break;
+        }
+      }
+      _evict(victim ?? _cache.keys.first);
+    }
+  }
+
+  /// 预热一批常用条目进常驻区：已命中的只 touch，未命中的走
+  /// 正常 request（磁盘优先、并发由调度闸管），不阻塞调用方。
+  /// 集合页进页时预热封面成员，用户点进集合/切回来都是热的。
+  void warmPinned(Iterable<MediaItem> items,
+      {String surface = thumbSurfaceCollection}) {
+    final list = items.toList();
+    pinItems(list);
+    for (final item in list) {
+      if (_lookupCached(item, surface) == null) {
+        unawaited(request(item, surface: surface));
+      }
     }
   }
 
@@ -1106,6 +1217,10 @@ class ThumbEngine {
   /// [_thumbMax] 封顶），既比原来清晰，上传的像素反而少一半多。
   static const String thumbSurfaceInspector = 'inspector';
 
+  /// 集合封面拼贴格：格子约 88–176 逻辑宽，旧版跟网格面按 480
+  /// 解码纯属浪费；单独一面 256 封顶，成品进常驻分区。
+  static const String thumbSurfaceCollection = 'collection';
+
   /// 成品宽度上限与下限。
   ///
   /// 360 → 480（2026-12-30 业主反馈模糊图多）：卡片逻辑宽约 346，
@@ -1124,6 +1239,7 @@ class ThumbEngine {
     thumbSurfaceStrip: 160,
     thumbSurfacePreview: _thumbMax,
     thumbSurfaceInspector: _thumbMax,
+    thumbSurfaceCollection: 256,
   };
   final Map<String, double> _memoLogical = <String, double>{};
   final Map<String, double> _memoDpr = <String, double>{};

@@ -257,44 +257,63 @@ class _AdvRow extends StatelessWidget {
     final cond = lib.advConds[index];
     final def = kAdvFields.firstWhere((f) => f.id == cond.field,
         orElse: () => kAdvFields.first);
-    // 行高统一 32：下拉触发器、值输入、删除钮同高，基线同线。
+    // 行高统一 32（2026-12-31 业主截图纠正）：四件各自锁高，
+    // 不靠 Row stretch——值输入框内边距+行高在 Windows 字体
+    // 度量下会撑过 32，下拉/删除却被压住，一行高低不齐。
     return SizedBox(
       height: 32,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          _AdvDropdown(
+          SizedBox(
+            key: ValueKey('adv-field-$index'),
+            height: 32,
+            child: _AdvDropdown(
             label: def.label,
             items: [for (final f in kAdvFields) (f.id, f.label)],
             selected: cond.field,
-            onChanged: (v) => lib.updateAdvCond(index, field: v),
+              onChanged: (v) => lib.updateAdvCond(index, field: v),
+            ),
           ),
           const SizedBox(width: Insets.xs + 1),
-          _AdvDropdown(
+          SizedBox(
+            key: ValueKey('adv-op-$index'),
+            height: 32,
+            child: _AdvDropdown(
             label: advOpLabel(cond.op),
             items: [for (final op in def.ops) (op, advOpLabel(op))],
             selected: cond.op,
-            onChanged: (v) => lib.updateAdvCond(index, op: v),
+              onChanged: (v) => lib.updateAdvCond(index, op: v),
+            ),
           ),
           const SizedBox(width: Insets.xs + 1),
           Expanded(
-            child: TextFormField(
+            child: SizedBox(
+              key: ValueKey('adv-value-$index'),
+              height: 32,
+              child: TextFormField(
               key: ValueKey('adv-$index-${cond.field}'),
               initialValue: cond.value,
               // 值与提示同字体同行高（信息栏对齐经验：提示裸样式
               // 基线会低一截）；数字 tabular 不抖。
+              textAlignVertical: TextAlignVertical.center,
               style: Tx.body2.copyWith(
                 color: Pal.text,
-                height: 1.4,
+                height: 1.2,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
               onChanged: (v) => lib.updateAdvCond(index, value: v),
               decoration: InputDecoration(
                 isDense: true,
                 hintText: def.numeric ? '数值' : '关键词',
-                hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.4),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: Insets.sm, vertical: 7),
+                hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.2),
+                // 高度锁 32 且底色铺满：装饰器 min/max 同为 32，
+                // 内边距纵向 8+文字行+8 凑满，不许字体度量把框
+                // 撑高、也不许底色只占半高（行内等高规矩）。
+                constraints:
+                    const BoxConstraints(minHeight: 32, maxHeight: 32),
+                contentPadding: const EdgeInsets.symmetric(
+                    horizontal: Insets.sm, vertical: 8),
                 filled: true,
                 fillColor: Pal.veilHover,
                 // 输入框常态无框、聚焦才点亮 accentLine（描边策略）；
@@ -313,6 +332,7 @@ class _AdvRow extends StatelessWidget {
                       BorderSide(color: Pal.accentLine, width: Strokes.hairline),
                 ),
               ),
+              ),
             ),
           ),
           if (def.unit.isNotEmpty)
@@ -325,7 +345,11 @@ class _AdvRow extends StatelessWidget {
               ),
             ),
           const SizedBox(width: Insets.xs),
-          _HoverTap(
+          SizedBox(
+            key: ValueKey('adv-delete-$index'),
+            width: 28,
+            height: 32,
+            child: _HoverTap(
             onTap: () => lib.removeAdvCond(index),
             radius: Radii.control,
             builder: (hover) => Tooltip(
@@ -340,6 +364,7 @@ class _AdvRow extends StatelessWidget {
                 child: Icon(Icons.close,
                     size: 14, color: hover ? Pal.text2 : Pal.text4),
               ),
+            ),
             ),
           ),
         ],
