@@ -121,6 +121,7 @@ void main() {
         ('次要 text2', Slot.text2),
         ('辅助 text3', Slot.text3),
         ('最弱 text4', Slot.text4),
+        ('禁用 disabledText', Slot.disabledText),
       ]) {
         lines.add(_row(p, e.$1, e.$2));
         final worst = _worstText(p, e.$2);
