@@ -4232,8 +4232,9 @@ class Library extends ChangeNotifier {
   /// 信息栏「相似文件」：与同目录异曲同工的另一个出口。
   ///
   /// 信号按强度叠加：相似簇（比例/色调/项目）> 画面指纹距离 >
-  /// 共同标签 > 同专辑 > 同艺人 > 同拍摄设备。只扫一遍全表，
-  /// 结果按条目+数据版本缓存，面板重建不重算。
+  /// 共同标签 > 同专辑 > 同艺人 > 文件名相近 > 同拍摄设备 >
+  /// 通用兜底（同目录同格式/大小时间接近/同格式/同类型，全格式
+  /// 都有出口）。只扫一遍全表，结果按条目+数据版本缓存。
   List<(MediaItem, String)> similarFor(MediaItem item, {int limit = 6}) {
     final key = '${item.id}|$_version|$limit';
     if (_similarForKey == key) return _similarForCache;
@@ -4251,6 +4252,18 @@ class Library extends ChangeNotifier {
       }
     }
     final myTags = tagsOf(item).toSet();
+    // 弱信号（通用兜底）限量保留：全库同类型可能十万级，全进 map
+    // 再排序是白干，只留分数最高的 24 个候选。
+    final weak = <(int, MediaItem, String)>[];
+    void offerWeak(MediaItem o, int s, String reason) {
+      if (weak.length >= 24 && s <= weak.last.$1) return;
+      weak.removeWhere((e) => e.$2.id == o.id);
+      weak.add((s, o, reason));
+      weak.sort((a, b) => b.$1.compareTo(a.$1));
+      if (weak.length > 24) weak.removeLast();
+    }
+
+    final myStem = _nameStem(item.name);
     for (final o in items) {
       if (o.id == item.id) continue;
       if (item.dhash != null && o.dhash != null) {
@@ -4275,6 +4288,23 @@ class Library extends ChangeNotifier {
           o.kind == item.kind) {
         offer(o, 40, '同拍摄设备');
       }
+      // 通用信号（全格式）：强信号没有的类（文档/设计稿/工程/
+      // 电子书/文本/压缩包等）靠这层保证相似出口不整块消失。
+      if (o.kind == item.kind && _nameSimilar(myStem, _nameStem(o.name))) {
+        offerWeak(o, 45, '文件名相近');
+      } else if (o.ext == item.ext && o.dir == item.dir) {
+        offerWeak(o, 35, '同目录同格式');
+      } else if (o.kind == item.kind &&
+          _sizeTimeClose(item, o)) {
+        offerWeak(o, 30, '大小时间接近');
+      } else if (o.ext.isNotEmpty && o.ext == item.ext) {
+        offerWeak(o, 25, '同为 .${item.ext}');
+      } else if (o.kind == item.kind) {
+        offerWeak(o, 10, '同为${item.kind.label}');
+      }
+    }
+    for (final e in weak) {
+      offer(e.$2, e.$1, e.$3);
     }
     final ranked = score.values.toList()
       ..sort((a, b) => b.$1.compareTo(a.$1));
@@ -4295,6 +4325,31 @@ class Library extends ChangeNotifier {
       }
     }
     return d;
+  }
+
+  /// 文件名主干（去扩展名、小写）：文件名相近信号用。
+  static String _nameStem(String name) {
+    final dot = name.lastIndexOf('.');
+    return (dot > 0 ? name.substring(0, dot) : name).toLowerCase();
+  }
+
+  /// 主干共同前缀够长（≥4 且占较短者一半）才算相近，如
+  /// report-v1 / report-v2、项目方案终稿 / 项目方案初稿。
+  static bool _nameSimilar(String a, String b) {
+    if (a.isEmpty || b.isEmpty || a == b) return a == b && a.isNotEmpty;
+    final n = a.length < b.length ? a.length : b.length;
+    var i = 0;
+    while (i < n && a[i] == b[i]) {
+      i++;
+    }
+    return i >= 4 && i * 2 >= n;
+  }
+
+  static bool _sizeTimeClose(MediaItem a, MediaItem b) {
+    if (a.size <= 0 || b.size <= 0) return false;
+    final ratio = a.size > b.size ? a.size / b.size : b.size / a.size;
+    if (ratio > 1.25) return false;
+    return a.modified.difference(b.modified).inDays.abs() <= 7;
   }
 
   void selectAll(List<MediaItem> list) => traceCalc('selectAll', () {

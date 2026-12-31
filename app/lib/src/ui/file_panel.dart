@@ -440,23 +440,28 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                               onTap: widget.onRelatedTap,
                             ),
                           ),
-                        if (similarAll.isNotEmpty)
-                          _FoldGroup(
-                            title: '相似文件',
-                            open: _open('similar'),
-                            onToggle: () => _toggleFold('similar'),
-                            trailing: Text(
-                              similarAll.first.$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Tx.body2.copyWith(fontSize: 11, color: Pal.text4),
-                            ),
-                            child: _SimilarBlock(
-                              thumbs: thumbs,
-                              items: [for (final e in similarAll) e.$1],
-                              onTap: widget.onRelatedTap,
-                            ),
-                          ),
+                        _FoldGroup(
+                          title: '相似文件',
+                          open: _open('similar'),
+                          onToggle: () => _toggleFold('similar'),
+                          trailing: similarAll.isEmpty
+                              ? null
+                              : Text(
+                                  similarAll.first.$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Tx.body2
+                                      .copyWith(fontSize: 11, color: Pal.text4),
+                                ),
+                          child: similarAll.isEmpty
+                              ? Text('暂无相似文件',
+                                  style: Tx.body2.copyWith(color: Pal.text4))
+                              : _SimilarBlock(
+                                  thumbs: thumbs,
+                                  items: [for (final e in similarAll) e.$1],
+                                  onTap: widget.onRelatedTap,
+                                ),
+                        ),
                         _FoldGroup(
                           title: '文件能力',
                           open: _open('caps'),

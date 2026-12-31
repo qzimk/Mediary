@@ -31,14 +31,57 @@ void main() {
     return lib;
   }
 
-  test('相似文件：指纹/设备信号出推荐，无关文件不进', () {
+  test('相似文件：指纹/设备强信号在前，通用兜底在后', () {
     final lib = seeded();
     final sim = lib.similarFor(lib.items.first);
     final names = [for (final e in sim) e.$1.name];
     expect(names, contains('c.jpg'), reason: '指纹距离 1 应推荐');
     expect(names, contains('e.jpg'), reason: '同拍摄设备应推荐');
-    expect(names, isNot(contains('f.jpg')));
+    // f 无强信号，靠同格式兜底进榜且排最后（全格式都有出口）。
+    expect(names.last, 'f.jpg');
     expect(names, isNot(contains('a.jpg')), reason: '不推荐自己');
+    lib.dispose();
+  });
+
+  test('相似文件推广到所有格式：文档/设计稿/工程/电子书/文本都有出口', () {
+    MediaItem it(String name, MediaKind kind, String dir,
+            {int size = 1000, DateTime? when}) =>
+        MediaItem(
+          sourceId: 'test',
+          rel: '$dir/$name',
+          name: name,
+          dir: dir,
+          kind: kind,
+          size: size,
+          modified: when ?? DateTime(2026, 1, 1),
+        );
+    final lib = Library(ThumbEngine());
+    lib.items = [
+      it('项目方案终稿.docx', MediaKind.office, 'docs'),
+      it('项目方案初稿.docx', MediaKind.office, 'docs'),
+      it('海报.psd', MediaKind.design, 'art'),
+      it('海报2.psd', MediaKind.design, 'art2'),
+      it('工程.prproj', MediaKind.project, 'proj'),
+      it('工程备份.prproj', MediaKind.project, 'bak'),
+      it('小说.epub', MediaKind.office, 'books'),
+      it('散文.epub', MediaKind.office, 'books2'),
+      it('笔记.txt', MediaKind.text, 'notes'),
+      it('日记.txt', MediaKind.text, 'notes2'),
+      it('孤本.xyz', MediaKind.binary, 'misc'),
+    ];
+    for (final item in lib.items) {
+      final sim = lib.similarFor(item);
+      if (item.name == '孤本.xyz') {
+        expect(sim, isEmpty, reason: '全库独一份无候选，空态文案兜底');
+      } else {
+        expect(sim, isNotEmpty, reason: '${item.name} 应有相似出口');
+        expect(sim.first.$1.id, isNot(item.id));
+      }
+    }
+    // 文件名相近排同格式兜底前。
+    final doc = lib.similarFor(lib.items.first);
+    expect(doc.first.$1.name, '项目方案初稿.docx');
+    expect(doc.first.$2, '文件名相近');
     lib.dispose();
   });
 
