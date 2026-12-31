@@ -46,6 +46,7 @@ import '../imps/zip.dart';
 import 'common.dart';
 import 'busy.dart';
 import 'content_thumb.dart';
+import 'feature_preview.dart';
 import 'file_panel.dart';
 import 'meta_editor.dart';
 import 'preview_3d.dart';
@@ -213,7 +214,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     if (old.index != widget.index) {
       _checkMissing(_item);
       _scheduleCenter();
-      if (_tab == 2 && !_isMd(_item)) _tab = 0;
+      if (_tab == 3 && !_isMd(_item)) _tab = 0;
     }
   }
 
@@ -377,10 +378,14 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                       _tabButton(_isMd(item) ? '渲染' : '呈现', 0),
                       if (_isMd(item)) ...[
                         const SizedBox(width: 2),
-                        _tabButton('源码', 2),
+                        _tabButton('源码', 3),
                       ],
                       const SizedBox(width: 2),
                       _tabButton('关联', 1),
+                      const SizedBox(width: 2),
+                      // 推荐 Tab 前瞻（0.4→0.5）：Tab 本身显式存在带徽标，
+                      // 点开讲清首版源与署名纪律，不是死控件。
+                      _tabButton('推荐', 2, badge: recommendPreview.badge),
                     ],
                   ),
                 ),
@@ -434,6 +439,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                       ],
                     ),
                     _infoPane(item),
+                    _recommendPane(item),
                     if (_isMd(item))
                       Padding(
                         padding: const EdgeInsets.fromLTRB(56, 14, 56, 18),
@@ -613,7 +619,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   ///
   /// 不用 TabBar：那是 Material 的页签，自带 48 的分割与一整套主题色，
   /// 放进灯箱这块黑底上会多出一条谁也没要的横线。这里只要两颗字。
-  Widget _tabButton(String label, int index) {
+  Widget _tabButton(String label, int index, {String? badge}) {
     final active = _tab == index;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -625,14 +631,23 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.2,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                  color: active ? Pal.text : Pal.text3,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.2,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: active ? Pal.text : Pal.text3,
+                    ),
+                  ),
+                  if (badge != null) ...[
+                    const SizedBox(width: 5),
+                    PreviewBadge(label: badge),
+                  ],
+                ],
               ),
               const SizedBox(height: 6),
               AnimatedContainer(
@@ -654,6 +669,47 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
 
   /// 信息页：可编辑的元数据。字段与编辑能力和弹窗时代完全一样
   /// （同一个 [MetaEditorPanel]），只是从「盖在图上的一层」变成「灯箱里的一块」。
+  /// 推荐 Tab 前瞻页：讲清联网推荐、首版源、署名与赞踩，
+  /// 入口可点详情+提醒，不做死控件、不假装已有推荐结果。
+  Widget _recommendPane(MediaItem item) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(56, 10, 56, 24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text('与「${item.name}」强相关的公开资源',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Pal.text)),
+                  const SizedBox(width: 8),
+                  const PreviewBadge(label: '0.5 即将接入'),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(recommendPreview.benefit, style: Tx.body2),
+              const SizedBox(height: 10),
+              Text(recommendPreview.progress, style: Tx.body2),
+              const SizedBox(height: 10),
+              Text(recommendPreview.dataNote, style: Tx.body2),
+              const SizedBox(height: 16),
+              const FeaturePreviewRow(
+                spec: recommendPreview,
+                icon: Icons.thumb_up_outlined,
+                label: '点赞/点踩学喜好、筛低质（上线后）',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _infoPane(MediaItem item) {
     if (!_infoBuilt) return const SizedBox.shrink();
     return SingleChildScrollView(
@@ -674,6 +730,14 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   fontWeight: FontWeight.w600,
                   color: Pal.text,
                 ),
+              ),
+              const SizedBox(height: 12),
+              // AI 快捷输入前瞻（0.4→0.5）：关联内相关位置，可点详情、
+              // 可关闭记住，复用统一前瞻组件。
+              const FeaturePreviewRow(
+                spec: aiLinkPreview,
+                icon: Icons.auto_awesome_outlined,
+                label: 'AI 快捷输入：一句话整理这个文件',
               ),
               const SizedBox(height: 12),
               // 换文件才换 State：面板里存着「改了哪几项」的编辑器实例，

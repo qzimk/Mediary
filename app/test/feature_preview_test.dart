@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/plat/dom.dart';
+import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/ui/feature_preview.dart';
 
 void main() {
@@ -40,5 +41,68 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await expectLater(find.byType(AlertDialog),
         matchesGoldenFile('goldens/cloud_preview.png'));
+  });
+
+  testWidgets('0.5 前瞻三件：徽标/详情/提醒/可关闭（截图）', (tester) async {
+    for (final spec in [aiLinkPreview, recommendPreview, aiSearchPreview]) {
+      lsSet('mediary.preview.${spec.id}.dismissed', '0');
+      lsSet('mediary.preview.${spec.id}.remind', '0');
+    }
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                const Text('呈现  关联  推荐'),
+                const SizedBox(width: 6),
+                PreviewBadge(label: recommendPreview.badge),
+              ]),
+              const SizedBox(height: 12),
+              const FeaturePreviewRow(
+                spec: aiLinkPreview,
+                icon: Icons.auto_awesome_outlined,
+                label: 'AI 快捷输入：一句话整理这个文件',
+              ),
+              const FeaturePreviewRow(
+                spec: recommendPreview,
+                icon: Icons.thumb_up_outlined,
+                label: '点赞/点踩学喜好、筛低质（上线后）',
+              ),
+              const FeaturePreviewRow(
+                spec: aiSearchPreview,
+                icon: Icons.search,
+                label: 'AI 搜索：一句话搜你的库',
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('0.5 即将接入'), findsNWidgets(4));
+    await expectLater(find.byType(Column).first,
+        matchesGoldenFile('goldens/preview_ai.png'));
+
+    // 推荐详情：首版源 + 署名纪律 + BYOK 后置讲清。
+    await tester.tap(find.text('点赞/点踩学喜好、筛低质（上线后）'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Wikimedia Commons'), findsOneWidget);
+    expect(find.textContaining('署名'), findsWidgets);
+    expect(find.textContaining('key'), findsWidgets);
+    expect(find.text('上线时提醒我'), findsOneWidget);
+    expect(recommendPreview.clicks, greaterThan(0));
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+
+    // AI 行可关闭记住。
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pump();
+    expect(aiLinkPreview.dismissed, isTrue);
+    expect(find.text('AI 快捷输入：一句话整理这个文件'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
   });
 }
