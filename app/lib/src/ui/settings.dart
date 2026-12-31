@@ -23,6 +23,7 @@ IconData _storageIcon(StorageSourceKind kind) => switch (kind) {
       StorageSourceKind.localDisk => Icons.storage_rounded,
       StorageSourceKind.removable => Icons.usb,
       StorageSourceKind.networkShare => Icons.cloud_queue,
+      StorageSourceKind.virtualDisk => Icons.cloud_done_outlined,
       StorageSourceKind.nas => Icons.dns_outlined,
       StorageSourceKind.iCloud ||
       StorageSourceKind.cloudDrive ||
@@ -1506,6 +1507,18 @@ class _PermSectionState extends State<_PermSection> {
         r.clean ? '全部位置都可读，不需要进一步授权' : 'Windows 上被 ACL 挡住的目录属于系统保护，跳过即可');
   }
 
+  /// 权限项是不是一块盘的根（`G:/`）；是则返回盘符。macOS/Linux 的根
+  /// 是目录路径不是盘符，走普通权限行，不冒充盘。
+  String? _rootLetter(PermItem item) {
+    if (item.role != 'root') return null;
+    final path = item.path.replaceAll('\\', '/');
+    if (path.length >= 2 && path[1] == ':') {
+      final l = path[0].toUpperCase();
+      if (l.codeUnitAt(0) >= 65 && l.codeUnitAt(0) <= 90) return l;
+    }
+    return null;
+  }
+
   PermItem? _permFor(StorageSource src, PermReport? r) {
     if (r == null || src.letter.isEmpty) return null;
     for (final i in r.items) {
@@ -1543,7 +1556,7 @@ class _PermSectionState extends State<_PermSection> {
     final r = _report;
     final lib = widget.lib;
     // 先算匹配再建行：旧写法在 Builder 里填 matched、过滤却先执行，
-    // C/E 权限行必在下方重复出现（扫描范围两行）。
+    // C/E 权限行必在下方重复出现（每盘两行）。
     final permBySource = <String, PermItem?>{
       for (final src in lib.storageSources) src.id: _permFor(src, r),
     };
@@ -1593,9 +1606,42 @@ class _PermSectionState extends State<_PermSection> {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: rowButtons(src, permBySource[src.id]))),
-      // 非存储源的权限位置（家目录等）保留单独行，不与盘行重复。
+      // 未登记的盘根（用户移除过、或收编还没轮到）：与已登记盘同一行
+      // 口径（文件数/容量/类型/权限），动作是「添加为存储源」；不再露
+      // 旧「扫描范围 · G:/」残余行——那是两套注册表并存的遗迹。
       if (r != null)
-        for (final item in r.items.where((i) => !matched.contains(i)))
+        for (final item in r.items.where(
+            (i) => !matched.contains(i) && _rootLetter(i) != null))
+          Builder(builder: (context) {
+            final letter = _rootLetter(item)!;
+            final kind = StorageSourceKind.kindForVolume(
+                lib.driveKinds[letter], lib.driveLabels[letter]);
+            final label = (lib.driveLabels[letter] ?? '').trim();
+            return _Row(
+                icon: _storageIcon(kind),
+                title: label.isEmpty ? '$letter 盘' : '$letter 盘 · $label',
+                subtitle:
+                    '${lib.driveCounts[letter] ?? 0} 个文件 · ${humanSize(lib.driveBytes[letter] ?? 0)}'
+                    ' · ${kind.label} · ${item.path} ${item.explain}',
+                trailing: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _statusCapsule(item),
+                      _Button(
+                          label: '添加为存储源',
+                          onTap: () => lib.addStorageSource(
+                              StorageSource.local(
+                                  letter: letter,
+                                  kind: kind,
+                                  label: label))),
+                    ]));
+          }),
+      // 非盘根的权限位置（家目录等）保留单独行，不与盘行重复。
+      if (r != null)
+        for (final item in r.items.where(
+            (i) => !matched.contains(i) && _rootLetter(i) == null))
           _Row(
               icon: item.read
                   ? null

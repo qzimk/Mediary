@@ -963,6 +963,11 @@ class Library extends ChangeNotifier {
   /// 用户登记过的存储源。侧栏「存储源」这一栏的唯一来源。
   List<StorageSource> storageSources = [];
 
+  /// 用户明确移除过的盘符墓碑：在线盘自动收编时跳过，不自动复活；
+  /// 用户再手动添加/载入时清除。没有它，移除的盘下一轮轮询就回来，
+  /// 或者以旧「扫描范围」残余行在设置页露头。
+  Set<String> removedSourceLetters = {};
+
   /// 每个盘此刻是否在线。启动校验一次，之后低频轮询刷新（插盘 / 拔盘）。
   Map<String, bool> driveOnline = {};
 
@@ -1491,6 +1496,13 @@ class Library extends ChangeNotifier {
           }
           storageSources = parsed;
           _sourcesSeeded = true;
+          final removedRaw = map['removedSourceLetters'] as List?;
+          if (removedRaw != null) {
+            removedSourceLetters = {
+              for (final e in removedRaw)
+                if ('$e'.trim().length == 1) '$e'.trim().toUpperCase(),
+            };
+          }
         } else {
           // 旧存档只有盘符清单（`scopes`）：迁移成「本机磁盘」存储源，
           // 具体是固定盘 / U 盘 / 网络位置，等索引服务报回卷类型后再校正。
@@ -1624,6 +1636,7 @@ class Library extends ChangeNotifier {
         'muteRules': muteRules.map((r) => r.toJson()).toList(),
         'muteSink': muteSink,
         'storageSources': storageSources.map((s) => s.toJson()).toList(),
+        'removedSourceLetters': removedSourceLetters.toList()..sort(),
       }),
     );
   }
@@ -1906,6 +1919,9 @@ class Library extends ChangeNotifier {
 
   /// 添加一个存储源（用户在「添加存储源」里点了一块盘 / 一个载体）。
   void addStorageSource(StorageSource source) {
+    if (source.isLocal && source.letter.isNotEmpty) {
+      removedSourceLetters.remove(source.letter);
+    }
     if (storageSources.any((s) => s.id == source.id)) {
       setPage(source.pageId);
       return;
@@ -1936,6 +1952,9 @@ class Library extends ChangeNotifier {
     if (index < 0) return;
     final gone = storageSources[index];
     storageSources = [...storageSources]..removeAt(index);
+    if (gone.isLocal && gone.letter.isNotEmpty) {
+      removedSourceLetters.add(gone.letter);
+    }
     _persistPrefs();
     final onGonePage = page == gone.pageId ||
         (gone.isLocal &&
@@ -2003,23 +2022,31 @@ class Library extends ChangeNotifier {
     driveKinds = kinds;
     driveLabels = labels;
     localPaused = info.paused;
-    // 迁移过来的老存档没有卷类型：服务报回来之后把「本机磁盘」校正成
-    // 可移动盘 / 网络位置；只改类型，不改用户加的先后顺序。
-    var kindChanged = false;
-    final corrected = <StorageSource>[];
-    for (final s in storageSources) {
-      if (s.isLocal && s.letter.isNotEmpty && kinds.containsKey(s.letter)) {
-        final want = StorageSourceKind.fromVolumeType(kinds[s.letter]);
-        if (want != s.kind) {
-          corrected.add(s.copyWith(kind: want));
-          kindChanged = true;
-          continue;
-        }
-      }
-      corrected.add(s);
-    }
-    if (kindChanged) {
-      storageSources = corrected;
+    // 单一注册表对齐（2026-12-31 统一）：在线盘一律收编为正式存储源
+    // （含 Google Drive 等虚拟盘，只标注类型、行为同等），已登记的校正
+    // 类型；收编只登记不触发扫描，用户移除过的盘符墓碑跳过。旧逻辑只
+    // 首次登记固定盘，后出现的盘在设置页以「扫描范围」残余行露出。
+    final reconciled = reconcileStorageSources(
+      existing: storageSources,
+      drives: [
+        for (final d in info.drives)
+          DrivePresence(
+            letter: d.letter,
+            volumeType: d.volumeType,
+            label: d.label,
+            online: d.online,
+          ),
+      ],
+      removedLetters: removedSourceLetters,
+    );
+    final changed = reconciled.length != storageSources.length ||
+        [
+          for (var i = 0; i < reconciled.length; i++)
+            reconciled[i].id != storageSources[i].id ||
+                reconciled[i].kind != storageSources[i].kind,
+        ].any((e) => e);
+    if (changed) {
+      storageSources = reconciled;
       _persistPrefs();
     }
     if (scopeOffline) pendingHeavy = null; // 盘都没了，别再问「要不要索引」
@@ -2273,10 +2300,12 @@ class Library extends ChangeNotifier {
       final offline = picked.where((d) => !isDriveOnline(d)).toList();
       if (offline.isNotEmpty) throw StateError('${offline.join('、')} 盘不在线');
       for (final d in picked) {
+        removedSourceLetters.remove(d);
         if (storageSourceForLetter(d) == null) {
           storageSources = [...storageSources,
             StorageSource.local(letter: d,
-              kind: StorageSourceKind.fromVolumeType(driveKinds[d]),
+              kind: StorageSourceKind.kindForVolume(
+                  driveKinds[d], driveLabels[d]),
               label: driveLabels[d])]..sort(_compareSources);
         }
       }

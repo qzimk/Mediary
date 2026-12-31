@@ -2607,7 +2607,7 @@ Future<Map<String, dynamic>> permsPayload(ServiceConfig config) async {
   final items = <Map<String, dynamic>>[];
 
   for (final root in config.roots) {
-    items.add(await _probePath(root, '扫描范围', 'root'));
+    items.add(await _probePath(root, '存储位置', 'root'));
   }
 
   final extras = <Map<String, String>>[];

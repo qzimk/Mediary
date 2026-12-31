@@ -830,7 +830,8 @@ class _ShellState extends State<Shell> {
   }
 
   StorageSource _sourceForLetter(Library lib, String letter) {
-    final kind = StorageSourceKind.fromVolumeType(lib.driveKinds[letter]);
+    final kind = StorageSourceKind.kindForVolume(
+        lib.driveKinds[letter], lib.driveLabels[letter]);
     return StorageSource.local(
       letter: letter,
       kind: kind,
@@ -843,7 +844,8 @@ class _ShellState extends State<Shell> {
     final online = lib.isDriveOnline(d);
     final count = lib.driveCounts[d] ?? 0;
     final scanned = lib.driveScannedAt[d] != null;
-    final kind = StorageSourceKind.fromVolumeType(lib.driveKinds[d]);
+    final kind = StorageSourceKind.kindForVolume(
+        lib.driveKinds[d], lib.driveLabels[d]);
     final label = lib.driveLabels[d] ?? '';
     // 已添加的行是状态、不是动作：不可点、无悬停、光标不装可点，
     // 右端勾 +「已添加」标明。以前它照样能点，点了关弹窗跳页，
@@ -932,6 +934,7 @@ class _ShellState extends State<Shell> {
         StorageSourceKind.localDisk => Icons.storage_rounded,
         StorageSourceKind.removable => Icons.usb,
         StorageSourceKind.networkShare => Icons.cloud_queue,
+        StorageSourceKind.virtualDisk => Icons.cloud_done_outlined,
         StorageSourceKind.nas => Icons.dns_outlined,
         StorageSourceKind.iCloud ||
         StorageSourceKind.cloudDrive ||

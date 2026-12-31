@@ -14,6 +14,10 @@ enum StorageSourceKind {
   localDisk('本地磁盘'),
   removable('可移动磁盘'),
   networkShare('网络位置'),
+
+  /// 云盘客户端挂成本地盘符的虚拟盘（Google Drive 等）：文件已落本地、
+  /// 读写行为与本地盘一致，只标注载体，不区别对待。
+  virtualDisk('虚拟盘'),
   iCloud('iCloud'),
   cloudDrive('云盘'),
   objectBucket('存储桶'),
@@ -28,7 +32,10 @@ enum StorageSourceKind {
 
   /// 已经能真正读取 / 索引的载体：本机盘、U 盘、映射网络盘。
   bool get isLocal =>
-      this == localDisk || this == removable || this == networkShare;
+      this == localDisk ||
+      this == removable ||
+      this == networkShare ||
+      this == virtualDisk;
 
   /// 固定盘：首次运行会自动成为存储源；U 盘与网络位置只出现在候选里，
   /// 由用户明确添加后才进入侧栏。
@@ -39,6 +46,33 @@ enum StorageSourceKind {
   /// Windows 的 `GetDriveTypeW`：2 = 可移动、3 = 固定、4 = 网络、5 = 光驱、
   /// 6 = 内存盘。服务没报类型（老版本服务）时按固定盘处理，宁可多收一个
   /// 候选，也不要让已经存在的盘凭空消失。
+  /// 已知云盘客户端的卷标特征。虚拟盘的卷类型不可靠（DriveFS 可能报
+  /// fixed、也可能报 remote），卷标是唯一能认出「这是云盘挂的盘」的信号；
+  /// 认不出就按卷类型走，行为不受影响，只是少个标注。
+  static const _virtualLabelHints = [
+    'google drive',
+    'onedrive',
+    'dropbox',
+    'icloud',
+    'pcloud',
+    'box drive',
+    'mega',
+    '百度网盘',
+    '阿里云盘',
+    '夸克网盘',
+    '天翼云盘',
+    'pikpak',
+  ];
+
+  /// 卷类型 + 卷标 → 载体类型。虚拟盘优先按卷标认，其余按卷类型。
+  static StorageSourceKind kindForVolume(String? type, String? label) {
+    final l = (label ?? '').trim().toLowerCase();
+    if (l.isNotEmpty && _virtualLabelHints.any(l.contains)) {
+      return virtualDisk;
+    }
+    return fromVolumeType(type);
+  }
+
   static StorageSourceKind fromVolumeType(String? type) {
     switch ((type ?? '').toLowerCase()) {
       case 'removable':
@@ -161,4 +195,78 @@ class StorageSource {
       letter: l,
     );
   }
+}
+
+/// 服务报回来的一块盘的现状（对齐存储源清单的输入）。
+class DrivePresence {
+  const DrivePresence({
+    required this.letter,
+    this.volumeType = '',
+    this.label = '',
+    this.online = true,
+  });
+
+  final String letter;
+  final String volumeType;
+  final String label;
+  final bool online;
+}
+
+/// 把存储源清单与「服务报回来的盘」对齐成一份注册表（2026-12-31 统一）。
+///
+/// 旧逻辑两套并存：服务 roots 含所有存在的盘符，应用 storageSources 只在
+/// 首次运行时登记固定盘；没登记的盘（后出现的 Google Drive 虚拟盘等）
+/// 在设置页以「扫描范围 · G:/」旧残余行露出，无文件数、无只扫/移除。
+/// 现在单一注册表：在线的盘一律收编为正式存储源（一盘一行、同等对待，
+/// 虚拟盘只标注类型），收编只登记、不触发扫描；用户明确移除过的盘符
+/// 进 [removedLetters] 墓碑，不自动复活（设置页仍以统一行给「添加为
+/// 存储源」入口）。离线且未登记的盘不收编，留在添加候选里。
+List<StorageSource> reconcileStorageSources({
+  required List<StorageSource> existing,
+  required List<DrivePresence> drives,
+  required Set<String> removedLetters,
+}) {
+  final byLetter = <String, DrivePresence>{};
+  for (final d in drives) {
+    final l = d.letter.trim().toUpperCase();
+    if (l.length == 1) byLetter[l] = d;
+  }
+  final out = <StorageSource>[];
+  final registered = <String>{};
+  for (final s in existing) {
+    if (s.isLocal && s.letter.isNotEmpty) {
+      registered.add(s.letter);
+      final d = byLetter[s.letter];
+      if (d != null) {
+        final want =
+            StorageSourceKind.kindForVolume(d.volumeType, d.label);
+        // 卷标一时取不到时别把已认出的虚拟盘降回网络位置/本地磁盘。
+        final stickyVirtual = s.kind == StorageSourceKind.virtualDisk &&
+            d.label.trim().isEmpty;
+        if (want != s.kind && !stickyVirtual) {
+          out.add(s.copyWith(kind: want));
+          continue;
+        }
+      }
+    }
+    out.add(s);
+  }
+  for (final d in drives) {
+    final l = d.letter.trim().toUpperCase();
+    if (l.length != 1 || !d.online) continue;
+    if (registered.contains(l) || removedLetters.contains(l)) continue;
+    out.add(StorageSource.local(
+      letter: l,
+      kind: StorageSourceKind.kindForVolume(d.volumeType, d.label),
+      label: d.label,
+    ));
+    registered.add(l);
+  }
+  out.sort((a, b) {
+    if (a.isLocal != b.isLocal) return a.isLocal ? -1 : 1;
+    if (a.isLocal) return a.letter.compareTo(b.letter);
+    final k = a.kind.index.compareTo(b.kind.index);
+    return k != 0 ? k : a.name.compareTo(b.name);
+  });
+  return out;
 }
