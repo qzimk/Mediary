@@ -1111,14 +1111,18 @@ class _TypeMenu extends StatelessWidget {
                   child: _TypeMenuFooterButton(
                     icon: Icons.visibility_outlined,
                     label: '本视图全部显示',
+                    active: lib.viewShowAllHere,
                     onTap: lib.showAllKindsInView,
                   ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
                   child: _TypeMenuFooterButton(
-                    icon: Icons.tune_outlined,
+                    // 地球经纬表「全局」，旧 tune 调节杆像去设置里调参，
+                    // 与「跟随全局设置」的去向对不上（2026-12-31 业主定换）。
+                    icon: Icons.language_outlined,
                     label: '跟随全局',
+                    active: lib.viewFollowsGlobal,
                     onTap: lib.clearViewKindOverride,
                   ),
                 ),
@@ -1241,10 +1245,16 @@ class _TypeMenuFooterButton extends StatefulWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.active = false,
   });
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+
+  /// 当前正处于这个状态（全部显示覆盖中 / 正在跟随全局）：
+  /// accentSoft 底 + accent 图标文字 + 勾，状态一眼可见，
+  /// 不再是点了不知道生效没有的裸按钮。
+  final bool active;
 
   @override
   State<_TypeMenuFooterButton> createState() => _TypeMenuFooterButtonState();
@@ -1270,20 +1280,29 @@ class _TypeMenuFooterButtonState extends State<_TypeMenuFooterButton> {
           height: 30,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: _hover ? Pal.veilHover : Pal.bg2,
+            color: widget.active
+                ? Pal.accentSoft
+                : (_hover ? Pal.veilHover : Pal.bg2),
             borderRadius: BorderRadius.circular(Radii.control),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon, size: 13, color: Pal.text3),
+              Icon(widget.icon,
+                  size: 13, color: widget.active ? Pal.accent : Pal.text3),
               const SizedBox(width: 5),
               Flexible(
                 child: Text(widget.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: Pal.text2)),
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: widget.active ? Pal.accent2 : Pal.text2)),
               ),
+              if (widget.active) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.check_rounded, size: 12, color: Pal.accent),
+              ],
             ],
           ),
         ),

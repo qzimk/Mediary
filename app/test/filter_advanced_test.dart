@@ -154,7 +154,7 @@ void main() {
         matchesGoldenFile('goldens/filter_advanced.png'));
   });
 
-  test('本视图全部显示真生效：种类隐藏+格式筛选+隐藏类型一起清', () {
+  test('本视图全部显示真生效：覆盖本视图，不毁全局隐藏', () {
     final lib = Library(ThumbEngine())..page = 'all';
     addTearDown(lib.dispose);
     lib.items = [_item('a.jpg'), _item('b.md', kind: MediaKind.markdown)];
@@ -167,13 +167,14 @@ void main() {
     lib.showAllKindsInView();
     expect(lib.viewHiddenKindCount, 0);
     expect(lib.filterExts, isEmpty);
-    expect(lib.hiddenTypes, isEmpty);
+    expect(lib.viewShowAllHere, isTrue);
+    expect(lib.hiddenTypes, isNotEmpty, reason: '全部显示只覆盖本视图，不毁全局');
     expect(lib.isExtShownHere('jpg'), isTrue);
-    expect(lib.isExtShownHere('md'), isTrue);
+    expect(lib.isExtShownHere('md'), isTrue, reason: '全局隐藏的 md 在本视图也显示');
     expect(lib.activeFilterCount, 0, reason: 'chips/计数同步归零');
     // 已全部显示时再点不崩、状态不变。
     lib.showAllKindsInView();
-    expect(lib.hiddenTypes, isEmpty);
+    expect(lib.viewShowAllHere, isTrue);
   });
 
   testWidgets('高级条件一行四件等高 32 且上下对齐', (tester) async {
@@ -201,6 +202,11 @@ void main() {
         expect(r.bottom, rects.first.bottom, reason: '行$row 下缘对齐');
       }
     }
+    // 清除筛选小占位靠右防误触，添加条件与条件行同高 32。
+    final clear = tester.getRect(find.byKey(const ValueKey('clear-filters')));
+    expect(clear.height, 24);
+    expect(clear.width, lessThan(96), reason: '清除筛选不整行大块');
+    expect(tester.getRect(find.byKey(const ValueKey('adv-add'))).height, 32);
     await expectLater(find.byType(Scaffold),
         matchesGoldenFile('goldens/filter_row_align.png'));
   });

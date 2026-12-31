@@ -268,6 +268,12 @@ class Library extends ChangeNotifier {
   Map<String, Set<String>> viewHiddenKinds = {};
   final Map<String, Set<String>> _viewHiddenExtCache = {};
 
+  /// 本视图「全部显示」覆盖（视图名集合）：无视全局隐藏类型与
+  /// 本视图种类隐藏，只作用于这一个视图。绝不改全局 hiddenTypes
+  /// ——旧版 showAll 直接清全局，之后「跟随全局」无从恢复、点了
+  /// 没反应（2026-12-31 业主报失效）。跟随全局 = 撤掉这份覆盖。
+  Set<String> viewShowAllKinds = {};
+
   /* ---------------- 关注度（展示层，不写索引） ----------------
      默认只降权不隐藏：低关注度的文件排到每组末尾，仍然可见。用户在某个
      视图里把阈值抬起来之后，低于阈值的文件在这个视图里等于「被隐藏」——
@@ -309,9 +315,18 @@ class Library extends ChangeNotifier {
   /// 老写法一次全集扫描仅这一项就是四十万次字符串分配，是 `VJOB scan`
   /// 两秒级耗时的主要来源。
   bool isExtShownHere(String ext) {
+    if (viewShowAllKinds.contains(view.name)) return true;
     if (hiddenTypes.contains(ext)) return false;
     return !_viewHiddenExtsHere.contains(ext);
   }
+
+  /// 本视图是否处于「全部显示」覆盖。
+  bool get viewShowAllHere => viewShowAllKinds.contains(view.name);
+
+  /// 本视图类型显隐是否完全跟随全局：无全部显示覆盖、无种类
+  /// 隐藏、无格式精细筛选。页脚按钮据此亮起，状态可见。
+  bool get viewFollowsGlobal =>
+      !viewShowAllHere && viewHiddenKindCount == 0 && filterExts.isEmpty;
 
   /// 本视图隐藏扩展名集合的「当前视图」快照。
   Set<String>? _veHere;
@@ -355,6 +370,7 @@ class Library extends ChangeNotifier {
   int get viewHiddenKindCount => viewHiddenKinds[view.name]?.length ?? 0;
 
   String get _viewKindKey {
+    if (viewShowAllHere) return '*';
     final s = viewHiddenKinds[view.name];
     if (s == null || s.isEmpty) return '-';
     return (s.toList()..sort()).join(',');
@@ -362,6 +378,8 @@ class Library extends ChangeNotifier {
 
   /// 开关当前视图里的某个文件类型。触发的是一次视图重算（不是数据变化）。
   void toggleKindInView(MediaKind k) {
+    // 手动开关种类即退出全部显示覆盖，否则开关被覆盖吞掉没反应。
+    viewShowAllKinds.remove(view.name);
     final set = viewHiddenKinds.putIfAbsent(view.name, () => <String>{});
     if (!set.remove(k.name)) set.add(k.name);
     if (set.isEmpty) viewHiddenKinds.remove(view.name);
@@ -371,38 +389,46 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 「本视图全部显示」落到实处（2026-12-31 业主纠正）：
-  /// 旧版只清本视图种类隐藏，格式精细筛选（filterExts）与全局
-  /// 隐藏类型（hiddenTypes）不清、无种类隐藏时直接早退——用户
-  /// 点了视图纹丝不动，等于假控件。现三处一起清：本视图种类
-  /// 隐藏 + 格式精细筛选 + 隐藏类型，视图恢复全部，chips 与
-  /// 筛选计数随 notify 同步消失。什么都没隐藏时也给反馈。
+  /// 「本视图全部显示」落到实处（2026-12-31 业主纠正两次）：
+  /// 只给本视图加全部显示覆盖 + 清格式精细筛选，**不碰全局**
+  /// hiddenTypes。旧版清全局会把全局设置毁掉，之后「跟随全局」
+  /// 再也回不去，等于两个按钮互相打架。什么都没偏离时也给反馈。
   void showAllKindsInView() {
     final hadView = viewHiddenKinds.remove(view.name) != null;
     final hadExts = filterExts.isNotEmpty;
     filterExts.clear();
-    final hadHidden = hiddenTypes.isNotEmpty;
-    if (hadHidden) hiddenTypes = <String>{};
-    if (!hadView && !hadExts && !hadHidden) {
+    final already = viewShowAllHere && !hadView && !hadExts;
+    viewShowAllKinds.add(view.name);
+    if (already) {
       toast('本视图已经全部显示');
       return;
     }
     _viewHiddenExtCache.clear();
     _hiddenExtTick++;
-    if (hadHidden) _touchData();
     _persistPrefs();
     notifyListeners();
-    toast('本视图全部显示');
+    toast('本视图全部显示（不影响全局设置）');
   }
 
-  /// 清掉本视图的类型覆盖，回到「跟全局一致」。
+  /// 「跟随全局」：撤掉本视图全部偏离（全部显示覆盖、种类
+  /// 隐藏、格式精细筛选），类型显隐回到全局设置。旧版只清种类
+  /// 隐藏且无覆盖时静默早退——格式筛选还在、全部显示毁了全局，
+  /// 用户点了纹丝不动。现无论状态都给反馈，状态经
+  /// [viewFollowsGlobal] 在页脚按钮上可见。
   void clearViewKindOverride() {
-    if (!viewHiddenKinds.containsKey(view.name)) return;
-    viewHiddenKinds.remove(view.name);
+    final hadShowAll = viewShowAllKinds.remove(view.name);
+    final hadView = viewHiddenKinds.remove(view.name) != null;
+    final hadExts = filterExts.isNotEmpty;
+    filterExts.clear();
+    if (!hadShowAll && !hadView && !hadExts) {
+      toast('本视图已在跟随全局');
+      return;
+    }
     _viewHiddenExtCache.clear();
     _hiddenExtTick++;
     _persistPrefs();
     notifyListeners();
+    toast('已跟随全局类型设置');
   }
 
   /* ---------------- 关注度 ---------------- */
@@ -1414,6 +1440,11 @@ class Library extends ChangeNotifier {
           });
           _hiddenExtTick++;
         }
+        final viewShowAllRaw = map['viewShowAll'] as List?;
+        if (viewShowAllRaw != null) {
+          viewShowAllKinds = viewShowAllRaw.cast<String>().toSet();
+          _hiddenExtTick++;
+        }
         final rm = map['recentMode'] as String?;
         if (rm == 'viewed' || rm == 'previewed') recentMode = rm!;
         // 视图密度：0 紧凑 / 1 标准 / 2 宽松。旧存档没有这个键就到标准档，
@@ -1580,6 +1611,7 @@ class Library extends ChangeNotifier {
         'hiddenFolders': hiddenFolders.toList()..sort(),
         'viewKinds':
             viewHiddenKinds.map((k, v) => MapEntry(k, v.toList()..sort())),
+        'viewShowAll': viewShowAllKinds.toList()..sort(),
         'recentMode': recentMode,
         'density': density,
         'uiScale': uiScale,
@@ -2989,7 +3021,9 @@ class Library extends ChangeNotifier {
   /// 只放纯数据（String / int / bool / List / Map / Set）：闭包和 RegExp
   /// 都过不去，所以不关注规则按裸描述带过去、到后台再编译。
   ViewJobSpec _buildViewSpec(Set<String>? collectionIds) {
-    final hidden = <String>{...hiddenTypes, ..._viewHiddenExtsHere};
+    final hidden = viewShowAllHere
+        ? const <String>{}
+        : <String>{...hiddenTypes, ..._viewHiddenExtsHere};
     return ViewJobSpec(
       page: page,
       query: query,

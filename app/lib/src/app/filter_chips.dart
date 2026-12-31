@@ -45,24 +45,29 @@ class FilterPanel extends StatelessWidget {
                   ),
               ]),
               _AdvSection(lib: lib),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: lib.clearFilters,
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 30),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: Pal.bg3,
-                          borderRadius: BorderRadius.circular(Radii.control),
-                        ),
-                        child: Text('清除筛选', style: Tx.faint.copyWith(color: Pal.text2)),
-                      ),
+              // 清除筛选小占位靠右（2026-12-31 业主定）：整行大块
+              // 太容易误触把条件全清掉；小字小热区、悬停才浮起。
+              Align(
+                alignment: Alignment.centerRight,
+                child: _HoverTap(
+                  onTap: lib.clearFilters,
+                  radius: Radii.control,
+                  builder: (hover) => Container(
+                    key: const ValueKey('clear-filters'),
+                    height: 24,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: hover ? Pal.veilHover : Colors.transparent,
+                      borderRadius: BorderRadius.circular(Radii.control),
+                    ),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text('清除筛选',
+                          style: Tx.faint.copyWith(
+                              color: hover ? Pal.text2 : Pal.text4)),
                     ),
                   ),
-                ],
+                ),
               ),
             ],
           ),
@@ -192,8 +197,9 @@ class _AdvAddButton extends StatelessWidget {
       onTap: onTap,
       radius: Radii.control,
       builder: (hover) => AnimatedContainer(
+        key: const ValueKey('adv-add'),
         duration: const Duration(milliseconds: 100),
-        constraints: const BoxConstraints(minHeight: 32),
+        height: 32,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: hover ? Pal.veilHover : Pal.veil,
@@ -291,47 +297,11 @@ class _AdvRow extends StatelessWidget {
             child: SizedBox(
               key: ValueKey('adv-value-$index'),
               height: 32,
-              child: TextFormField(
-              key: ValueKey('adv-$index-${cond.field}'),
-              initialValue: cond.value,
-              // 值与提示同字体同行高（信息栏对齐经验：提示裸样式
-              // 基线会低一截）；数字 tabular 不抖。
-              textAlignVertical: TextAlignVertical.center,
-              style: Tx.body2.copyWith(
-                color: Pal.text,
-                height: 1.2,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-              onChanged: (v) => lib.updateAdvCond(index, value: v),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: def.numeric ? '数值' : '关键词',
-                hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.2),
-                // 高度锁 32 且底色铺满：装饰器 min/max 同为 32，
-                // 内边距纵向 8+文字行+8 凑满，不许字体度量把框
-                // 撑高、也不许底色只占半高（行内等高规矩）。
-                constraints:
-                    const BoxConstraints(minHeight: 32, maxHeight: 32),
-                contentPadding: const EdgeInsets.symmetric(
-                    horizontal: Insets.sm, vertical: 8),
-                filled: true,
-                fillColor: Pal.veilHover,
-                // 输入框常态无框、聚焦才点亮 accentLine（描边策略）；
-                // 圆角 field 档，与下拉触发器同形。
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(Radii.field),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(Radii.field),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(Radii.field),
-                  borderSide:
-                      BorderSide(color: Pal.accentLine, width: Strokes.hairline),
-                ),
-              ),
+              child: _AdvValueField(
+                key: ValueKey('adv-$index-${cond.field}'),
+                initialValue: cond.value,
+                hint: def.numeric ? '数值' : '关键词',
+                onChanged: (v) => lib.updateAdvCond(index, value: v),
               ),
             ),
           ),
@@ -356,6 +326,7 @@ class _AdvRow extends StatelessWidget {
               message: '删除这条条件',
               child: Container(
                 width: 28,
+                height: 32,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: hover ? Pal.veilHover : Colors.transparent,
@@ -368,6 +339,81 @@ class _AdvRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 值输入框：底色由外层容器自绘满 32 高，不靠 InputDecorator
+/// 撑高——Windows 字体度量下装饰器实际绘制高会缩水，值框比
+/// 下拉矮一截（2026-12-31 业主实机截图，云端断言量的是
+/// SizedBox 外框、量不到绘制缩水）。文字垂直居中，聚焦描边
+/// accentLine 由容器画，与下拉触发器同形同高。
+class _AdvValueField extends StatefulWidget {
+  const _AdvValueField({
+    super.key,
+    required this.initialValue,
+    required this.hint,
+    required this.onChanged,
+  });
+  final String initialValue;
+  final String hint;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_AdvValueField> createState() => _AdvValueFieldState();
+}
+
+class _AdvValueFieldState extends State<_AdvValueField> {
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 32,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: Insets.sm),
+      decoration: BoxDecoration(
+        color: Pal.veilHover,
+        borderRadius: BorderRadius.circular(Radii.field),
+        border: Border.all(
+          color: _focus.hasFocus ? Pal.accentLine : Colors.transparent,
+          width: Strokes.hairline,
+        ),
+      ),
+      child: TextFormField(
+        initialValue: widget.initialValue,
+        focusNode: _focus,
+        textAlignVertical: TextAlignVertical.center,
+        style: Tx.body2.copyWith(
+          color: Pal.text,
+          height: 1.0,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+        onChanged: widget.onChanged,
+        decoration: InputDecoration(
+          isCollapsed: true,
+          hintText: widget.hint,
+          hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.0),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+        ),
       ),
     );
   }
@@ -406,6 +452,7 @@ class _AdvDropdown extends StatelessWidget {
         radius: Radii.control,
         builder: (hover) => AnimatedContainer(
           duration: const Duration(milliseconds: 100),
+          height: 32,
           padding: const EdgeInsets.symmetric(horizontal: Insets.sm),
           alignment: Alignment.center,
           decoration: BoxDecoration(
