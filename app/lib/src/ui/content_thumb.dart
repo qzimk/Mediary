@@ -229,7 +229,7 @@ class DescriptionCard extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
       child: Padding(
-        padding: EdgeInsets.all(pad),
+        padding: EdgeInsets.fromLTRB(pad, pad, pad, pad + 8), // 底边留白（2026-12-31 业主定）：文本框不直接延伸到底，加边收口。
         child: Column(
           // stretch：框必须撑满卡宽，start 会让框缩到最长一行文字的宽度。
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -259,6 +259,7 @@ class DescriptionCard extends StatelessWidget {
                 // 框靠底色差分层（bg1 沉一档），不描边——描边策略见 tokens。
                 decoration: BoxDecoration(
                   color: Pal.bg1,
+                  border: Border.all(color: Pal.line),
                   borderRadius: BorderRadius.circular(Radii.cardInner),
                 ),
                 child: ClipRRect(

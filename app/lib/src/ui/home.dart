@@ -523,9 +523,6 @@ class _ReadingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ext = item.name.contains('.')
-        ? item.name.split('.').last.toUpperCase()
-        : 'FILE';
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(Radii.panel),
@@ -543,22 +540,12 @@ class _ReadingCard extends StatelessWidget {
             MediaSmallCard(
               item: item,
               thumbs: thumbs,
-              height: 96,
+              height: 150,
               radius: Radii.cardInner,
             ),
-            const SizedBox(height: 14),
-            Text(ext,
-                style: Tx.faint.copyWith(fontSize: 10, letterSpacing: 0.8)),
-            const SizedBox(height: 10),
-            Text(item.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                    fontSize: 17,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                    color: Pal.text)),
-            const SizedBox(height: 8),
+            // 直接内窥（2026-12-31 业主定）：小卡内已有文件名/类型/文本，
+            // 外壳不再重复 ext+标题，只留目录与继续入口。
+            const SizedBox(height: 12),
             Text(item.dir,
                 maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.faint),
             const SizedBox(height: 14),
@@ -1382,7 +1369,7 @@ class _HomeTileState extends State<HomeTile> {
                     ),
                   // 音频卡的文字由 ContentThumb 自己压在封面上（它知道标题/艺人比
                   // 文件名更值得看），这里再盖一层就是同一首歌写两遍。
-                  if (!isAudio)
+                  if (!isAudio && !isFramedText(item))
                     Positioned(
                       left: 0,
                       right: 0,

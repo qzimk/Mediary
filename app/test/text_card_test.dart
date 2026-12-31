@@ -55,7 +55,7 @@ void main() {
     // 左/右/下边距同为 12；框顶紧跟头部（旧版写死 58 起、文字 84 才开始）。
     expect(frame.left, 12);
     expect(200 - frame.right, 12);
-    expect(240 - frame.bottom, 12);
+    expect(240 - frame.bottom, 20); // 底边留白加边收口
     expect(frame.top, lessThan(70));
     // 第一行文字在框内靠上，不被额外垫高。
     final firstLine = tester.getRect(find.text('第 0 行内容'));
