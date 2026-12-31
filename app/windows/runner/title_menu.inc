@@ -10,8 +10,12 @@ struct TitleMenuItem {
   UINT id;
   const wchar_t* label;
   const wchar_t* hint;
-  int icon;  // 0 最大化 1 还原 2 最小化 3 关闭 4 退出 5 放出 6 收起 -1 分隔线
+  int icon;  // 0 最大化 1 还原 2 最小化 3 关闭 4 退出 -1 分隔线
   bool danger;
+  // 2027-01-01 业主定：每项最右边一颗置出按钮，逐项置出/收起，
+  // 菜单项不消失。pin_action 为空表示无置出钮（分隔线）。
+  const char* pin_action = nullptr;
+  bool pinned = false;
 };
 struct TitleMenuState {
   bool active = false;
@@ -22,7 +26,15 @@ struct TitleMenuState {
            icon = RGB(140, 148, 160),
            danger = RGB(240, 110, 110), line = RGB(60, 66, 78);
   HFONT font = nullptr, hint_font = nullptr;
-  TitleMenuItem items[7] = {};
+  TitleMenuItem items[5] = {};
+  // 置出钮点击判定：TrackPopupMenuEx 只回整项命令，分不清点在项身
+  // 还是右边置出钮。模态期间低级鼠标钩子记最后一次左键抬起落点，
+  // 菜单窗口矩形由旁路线程找到后写入，回命令时按落点是否进右边
+  // 置出区改回 pin 动作。
+  RECT menu_rect{};
+  bool menu_rect_valid = false;
+  POINT last_click{};
+  bool last_click_valid = false;
 };
 TitleMenuState g_title_menu;
 
@@ -67,16 +79,6 @@ void DrawTitleMenuIcon(HDC dc, int icon, int cx, int cy, COLORREF color) {
       LineTo(dc, cx + s, cy);
       LineTo(dc, cx + Scaled(2), cy + Scaled(4));
       break;
-    case 5:  // 放出窗口按钮：眼睛
-    case 6:  // 收起窗口按钮：眼睛+斜线
-      Ellipse(dc, cx - s, cy - Scaled(4), cx + s, cy + Scaled(4));
-      Ellipse(dc, cx - Scaled(2), cy - Scaled(2), cx + Scaled(2),
-              cy + Scaled(2));
-      if (icon == 6) {
-        MoveToEx(dc, cx - s, cy + s, nullptr);
-        LineTo(dc, cx + s, cy - s);
-      }
-      break;
     default:
       break;
   }
@@ -88,10 +90,11 @@ void DrawTitleMenuIcon(HDC dc, int icon, int cx, int cy, COLORREF color) {
 bool MeasureTitleMenuItem(MEASUREITEMSTRUCT* mis) {
   if (!g_title_menu.active || mis->CtlType != ODT_MENU) return false;
   const auto& item = g_title_menu.items[mis->itemData - 1];
-  // 216 内容宽 + 左右各 6 菜单内边距（appMenuStyle padding 6）。
-  mis->itemWidth = Scaled(228);
+  // 248 内容宽 + 左右各 6 菜单内边距（appMenuStyle padding 6）；
+  // 置出钮占右 26 后提示小字不挤标签。
+  mis->itemWidth = Scaled(260);
   // 首/末项多担 6 上下内边距，项高本体恒 38；分隔 11（5+1+5）。
-  const bool edge = mis->itemData == 1 || mis->itemData == 7;
+  const bool edge = mis->itemData == 1 || mis->itemData == 5;
   mis->itemHeight = Scaled(item.icon < 0 ? 11 : (edge ? 44 : 38));
   return true;
 }
@@ -104,7 +107,7 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
   // 首/末项的 6 内边距不进内容区，悬停面与底块按 38 项高排。
   RECT content = rc;
   if (dis->itemData == 1) content.top += Scaled(6);
-  if (dis->itemData == 7) content.bottom -= Scaled(6);
+  if (dis->itemData == 5) content.bottom -= Scaled(6);
   HBRUSH bg_brush = CreateSolidBrush(g_title_menu.bg);
   FillRect(dc, &rc, bg_brush);
   DeleteObject(bg_brush);
@@ -156,8 +159,10 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, ink);
   HGDIOBJ old_font = SelectObject(dc, g_title_menu.font);
+  // 右边置出钮占 26 钮 + 右退让 14，提示小字右缘让到钮左边。
+  const int pin_w = item.pin_action != nullptr ? Scaled(26 + 8) : 0;
   RECT text_rc{chip_rc.right + Scaled(10), content.top,
-               rc.right - Scaled(14), content.bottom};
+               rc.right - Scaled(14) - pin_w, content.bottom};
   DrawTextW(dc, item.label, -1, &text_rc,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   if (item.hint != nullptr) {
@@ -165,6 +170,38 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
     SelectObject(dc, g_title_menu.hint_font);
     DrawTextW(dc, item.hint, -1, &text_rc,
               DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  }
+  if (item.pin_action != nullptr) {
+    const int pin = Scaled(26);
+    RECT pin_rc{rc.right - Scaled(14) - pin, cy - pin / 2,
+                rc.right - Scaled(14), cy - pin / 2 + pin};
+    const COLORREF pin_bg = item.pinned ? g_title_menu.hover
+                                        : g_title_menu.chip;
+    HPEN pen = CreatePen(PS_SOLID, 1, pin_bg);
+    HBRUSH brush = CreateSolidBrush(pin_bg);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    RoundRect(dc, pin_rc.left, pin_rc.top, pin_rc.right, pin_rc.bottom,
+              Scaled(7), Scaled(7));
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(brush);
+    DeleteObject(pen);
+    // 图钉：斜置针身+针头横线，已置出用文字色、未置出用图标色。
+    const int pcx = (pin_rc.left + pin_rc.right) / 2;
+    const COLORREF pin_ink = item.pinned ? g_title_menu.text
+                                         : g_title_menu.icon;
+    HPEN pin_pen = CreatePen(PS_SOLID, Scaled(1.6) < 1 ? 1 : Scaled(1.6),
+                             pin_ink);
+    HGDIOBJ old_pin_pen = SelectObject(dc, pin_pen);
+    MoveToEx(dc, pcx - Scaled(4), cy - Scaled(5), nullptr);
+    LineTo(dc, pcx + Scaled(4), cy - Scaled(5));
+    LineTo(dc, pcx + Scaled(1), cy + Scaled(1));
+    LineTo(dc, pcx + Scaled(1), cy + Scaled(6));
+    MoveToEx(dc, pcx - Scaled(1), cy + Scaled(1), nullptr);
+    LineTo(dc, pcx - Scaled(4), cy - Scaled(5));
+    SelectObject(dc, old_pin_pen);
+    DeleteObject(pin_pen);
   }
   SelectObject(dc, old_font);
   return true;
@@ -209,6 +246,8 @@ DWORD WINAPI TitleMenuDwmThread(LPVOID param) {
       }
       RECT rc{};
       if (GetWindowRect(ctx.menu, &rc)) {
+        g_title_menu.menu_rect = rc;
+        g_title_menu.menu_rect_valid = true;
         const int w = rc.right - rc.left;
         const int h = rc.bottom - rc.top;
         HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1,
@@ -230,20 +269,33 @@ DWORD WINAPI TitleMenuDwmThread(LPVOID param) {
 // 在客户区物理坐标 (x, y) 处弹原生菜单（可为负、可超出窗口），
 // 返回选中的动作名；没选返回空串。模态循环期间 WM_MEASUREITEM /
 // WM_DRAWITEM 回到主窗口 MessageHandler 里画。
+LRESULT CALLBACK TitleMenuMouseHook(int code, WPARAM wparam, LPARAM lparam) {
+  if (code == HC_ACTION && wparam == WM_LBUTTONUP) {
+    const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+    g_title_menu.last_click = ms->pt;
+    g_title_menu.last_click_valid = true;
+  }
+  return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
 std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
-                          bool buttons_shown) {
+                          int pinned_mask) {
   auto& st = g_title_menu;
   st.scale = GetDpiForWindow(owner) / 96.0;
   if (st.scale <= 0) st.scale = 1.0;
+  // pinned_mask 位序与 Dart _pinActions 一致：最大化/最小化/关闭/退出。
   st.items[0] = {2001, maximized ? L"还原" : L"最大化", nullptr,
-                 maximized ? 1 : 0, false};
-  st.items[1] = {2002, L"最小化", nullptr, 2, false};
-  st.items[2] = {0, nullptr, nullptr, -1, false};
-  st.items[3] = {2005, buttons_shown ? L"收起窗口按钮" : L"放出窗口按钮",
-                 L"标题两侧", buttons_shown ? 6 : 5, false};
-  st.items[4] = {0, nullptr, nullptr, -1, false};
-  st.items[5] = {2003, L"关闭窗口", L"收进托盘", 3, false};
-  st.items[6] = {2004, L"退出应用", L"关服务与托盘", 4, true};
+                 maximized ? 1 : 0, false, "pinMaximize",
+                 (pinned_mask & 1) != 0};
+  st.items[1] = {2002, L"最小化", nullptr, 2, false, "pinMinimize",
+                 (pinned_mask & 2) != 0};
+  st.items[2] = {0, nullptr, nullptr, -1, false, nullptr, false};
+  st.items[3] = {2003, L"关闭窗口", L"收进托盘", 3, false, "pinClose",
+                 (pinned_mask & 4) != 0};
+  st.items[4] = {2004, L"退出应用", L"关服务与托盘", 4, true, "pinQuit",
+                 (pinned_mask & 8) != 0};
+  st.menu_rect_valid = false;
+  st.last_click_valid = false;
   st.font = CreateFontW(-Scaled(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -253,7 +305,7 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH, L"Microsoft YaHei UI");
   HMENU menu = CreatePopupMenu();
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 5; i++) {
     MENUITEMINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA;
@@ -283,10 +335,13 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
     }
   }
   SetForegroundWindow(owner);
+  HHOOK mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, TitleMenuMouseHook,
+                                       nullptr, 0);
   const UINT command = TrackPopupMenuEx(
       menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN |
                 TPM_RIGHTBUTTON,
       pt.x, pt.y, owner, nullptr);
+  if (mouse_hook != nullptr) UnhookWindowsHookEx(mouse_hook);
   PostMessage(owner, WM_NULL, 0, 0);
   st.active = false;
   DestroyMenu(menu);
@@ -294,6 +349,20 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
   DeleteObject(st.font);
   DeleteObject(st.hint_font);
   st.font = st.hint_font = nullptr;
+  // 点在右边置出区（钮 26 + 右退让 14，再放宽 6 命中）改回 pin 动作，
+  // 不执行项身动作；落点/菜单矩形没记到就按项身走，不误判。
+  if (command >= 2001 && command <= 2004 && st.menu_rect_valid &&
+      st.last_click_valid &&
+      st.last_click.x >= st.menu_rect.right - Scaled(14 + 26 + 6) &&
+      st.last_click.x < st.menu_rect.right &&
+      st.last_click.y >= st.menu_rect.top &&
+      st.last_click.y < st.menu_rect.bottom) {
+    for (const auto& item : st.items) {
+      if (item.id == command && item.pin_action != nullptr) {
+        return item.pin_action;
+      }
+    }
+  }
   switch (command) {
     case 2001:
       return "toggleMaximize";
@@ -303,8 +372,6 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
       return "close";
     case 2004:
       return "quit";
-    case 2005:
-      return "toggleButtons";
     default:
       return "";
   }

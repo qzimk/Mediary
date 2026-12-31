@@ -39,12 +39,18 @@ class TitleBar extends StatefulWidget {
     this.onMinimize,
     this.onToggleMaximize,
     this.onClose,
+    this.onQuit,
+    this.onTitleDragStart,
   });
 
   /// 窗口动作注入点（测试用；为空走 window_manager / 托盘真动作）。
   final VoidCallback? onMinimize;
   final VoidCallback? onToggleMaximize;
   final VoidCallback? onClose;
+  final VoidCallback? onQuit;
+
+  /// 标题拖动起拖注入点（测试用；为空走 window_manager 真拖窗）。
+  final VoidCallback? onTitleDragStart;
 
   // 2027-01-01 业主定中改：macOS 取消整个自制标题栏，用系统自己的
   // （红绿灯+标题由系统画）；自制栏只留 Windows/Linux。不再调
@@ -63,13 +69,14 @@ class TitleBar extends StatefulWidget {
   static const double buttonGap = 8;
   static const double groupGap = 12;
 
-  /// 左按钮组占宽（最小化+间距+最大化）。
-  static const double leftButtonsWidth = buttonSize * 2 + buttonGap;
+  /// 一侧 [count] 颗圆形按钮占宽（0 颗为 0）。
+  static double sideWidth(int count) =>
+      count <= 0 ? 0 : count * buttonSize + (count - 1) * buttonGap;
 
-  /// 整个标题组占宽：左两钮 + 标题 + 右一钮，挪位/居中按组算，
-  /// 保证探出屏幕时按钮与标题一起留在屏内可点。
-  static const double groupWidth =
-      leftButtonsWidth + groupGap + titleWidth + groupGap + buttonSize;
+  /// 标题拖/点区分阈值（2027-01-01 业主定）：标题区域本身可拖拽，
+  /// 只是能对左键单击产生反应——位移不超此值算单击开菜单，超过
+  /// 算拖窗且不再开菜单。
+  static const double dragThreshold = 4;
 
   static const double height = 36;
 
@@ -141,17 +148,43 @@ class _TitleBarState extends State<TitleBar>
     with WindowListener, WidgetsBindingObserver {
   /// null = 还没算过几何 / 最大化，标题按居中画。
   double? _titleX;
+
   /// 当前显示器工作区在窗口坐标系的左右界（窗口逻辑像素，未除界面
   /// 比例倍率）；窗口探出屏幕时比窗口窄，菜单落点按它钳制。
   double? _visibleLeft;
   double? _visibleRight;
-  static const double menuWidth = 216;
+  static const double menuWidth = 248; // 置出钮占右 26，菜单加宽免提示挤标签
   bool _maximized = false;
-  // 2027-01-01 业主定：圆形窗口按钮默认不放出来，标题菜单里开关
-  // 放出/收起，选择持久化；菜单四项无论放不放都在。
-  bool _showButtons = lsGet('mediary.titleButtons.v1') == '1';
+  // 2027-01-01 业主定：圆形按钮默认不放出来；标题菜单每一项最右边
+  // 有置出按钮，逐项把该动作置出到标题栏/收起，选择持久化；置出
+  // 只是增加快捷方式，菜单项不消失。旧整组开关存档迁移为三钮全置出。
+  static const _pinActions = ['maximize', 'minimize', 'close', 'quit'];
+  final Set<String> _pinned = _loadPinned();
+  static Set<String> _loadPinned() {
+    final saved = lsGet('mediary.titlePins.v1');
+    if (saved != null) {
+      return saved.split(',').where(_pinActions.contains).toSet();
+    }
+    return lsGet('mediary.titleButtons.v1') == '1'
+        ? {'minimize', 'maximize', 'close'}
+        : {};
+  }
+
+  // 左侧固定序最小化→最大化，右侧固定序关闭→退出；只置出的才占位。
+  List<String> get _leftPins =>
+      ['minimize', 'maximize'].where(_pinned.contains).toList();
+  List<String> get _rightPins =>
+      ['close', 'quit'].where(_pinned.contains).toList();
+  double get _leftWidth => TitleBar.sideWidth(_leftPins.length);
+  double get _rightWidth => TitleBar.sideWidth(_rightPins.length);
   double get _groupWidth =>
-      _showButtons ? TitleBar.groupWidth : TitleBar.titleWidth;
+      TitleBar.titleWidth +
+      (_leftPins.isEmpty ? 0 : _leftWidth + TitleBar.groupGap) +
+      (_rightPins.isEmpty ? 0 : TitleBar.groupGap + _rightWidth);
+  int get _pinnedMask => _pinActions
+      .asMap()
+      .entries
+      .fold(0, (m, e) => _pinned.contains(e.value) ? m | (1 << e.key) : m);
   bool _hover = false;
   bool _nativeMenuOpen = false;
 
@@ -367,13 +400,11 @@ class _TitleBarState extends State<TitleBar>
     );
   }
 
-
   /// 弹标题菜单：优先原生弹出窗口（跨出整个窗口、系统钳进工作区，
   /// 落点不再死守标题居中也不怕被窗口边缘裁）；旧 runner 无通道时
   /// 回退 Flutter MenuAnchor 并钳制落点。[anchor] 是布局坐标的菜单
   /// 左上角，可为负、可超出窗口——原生路径原样换算成客户区物理像素。
-  Future<void> _showTitleMenu(
-      MenuController controller, Offset anchor) async {
+  Future<void> _showTitleMenu(MenuController controller, Offset anchor) async {
     if (_nativeMenuOpen || controller.isOpen) return;
     // 原生菜单只 Windows 有；macOS/Linux 直接走窗口内菜单，
     // 不许调通道拿假成功把菜单吞掉。
@@ -392,7 +423,7 @@ class _TitleBarState extends State<TitleBar>
         'x': anchor.dx * uiScale * dpr,
         'y': anchor.dy * uiScale * dpr,
         'maximized': _maximized,
-        'buttonsShown': _showButtons,
+        'pinnedMask': _pinnedMask,
         'bg': argb(Pal.bg3),
         'hover': argb(Color.alphaBlend(Pal.veilHover, Pal.bg3)),
         'chip': argb(Pal.bg2),
@@ -413,8 +444,14 @@ class _TitleBarState extends State<TitleBar>
           await _toggleMaximize();
         case 'minimize':
           await _minimize();
-        case 'toggleButtons':
-          _toggleButtons();
+        case 'pinMaximize':
+          _togglePin('maximize');
+        case 'pinMinimize':
+          _togglePin('minimize');
+        case 'pinClose':
+          _togglePin('close');
+        case 'pinQuit':
+          _togglePin('quit');
         case 'close':
           await TrayBridge.hide();
         case 'quit':
@@ -438,9 +475,12 @@ class _TitleBarState extends State<TitleBar>
     }
   }
 
-  void _toggleButtons() {
-    setState(() => _showButtons = !_showButtons);
-    lsSet('mediary.titleButtons.v1', _showButtons ? '1' : '0');
+  void _togglePin(String action) {
+    setState(() {
+      if (!_pinned.remove(action)) _pinned.add(action);
+    });
+    lsSet(
+        'mediary.titlePins.v1', _pinActions.where(_pinned.contains).join(','));
     _scheduleRefresh();
   }
 
@@ -491,127 +531,119 @@ class _TitleBarState extends State<TitleBar>
     return SizedBox(
       height: TitleBar.height,
       child: DragToResizeArea(
-      resizeEdgeSize: 8,
-      // Linux 无边框全边缩放由 WindowResizeFrame 包整窗；macOS
-      // 系统边框还在。只有 Windows 顶边被客户区盖住需补上三边。
-      enableResizeEdges: _maximized || !Platform.isWindows
-          ? const []
-          : const [ResizeEdge.topLeft, ResizeEdge.top, ResizeEdge.topRight],
-      child: MenuAnchor(
-      style: appMenuStyle(minWidth: menuWidth),
-      menuChildren: _menuChildren(),
-      builder: (context, controller, child) {
-        // 左键点标题栏别的地方关菜单（2026-12-29 业主定）：标题栏本身
-        // 是 MenuAnchor 的锚点，点它不算「点外面」，MenuAnchor 不会
-        // 自己关。用 Listener 认指针按下（不进手势竞技场）：GestureDetector
-        // 的 onTapDown 会被双击识别器压到双击窗口过期才解发，关菜单
-        // 就慢半拍。点在标题文字上不走这里，由标题按钮自己开/关，
-        // 免得关了又被它重新打开。
-        return Listener(
-          onPointerDown: (event) {
-            final x = event.localPosition.dx;
-            final onTitle =
-                x >= _titleLeft && x <= _titleLeft + _groupWidth;
-            // 维修（2027-01-01）：按钮/标题在拖动手势子树内，点击带
-            // 一点位移就触发 onPanStart→startDragging，原生拖窗把
-            // 刚最大化的窗口拖回还原、最小化也被拖动吞掉。按下点在
-            // 标题组内就不许起拖/双击切换，动作只归按钮自己。
-            _downOnGroup = onTitle;
-            if (!controller.isOpen) return;
-            if (event.buttons != 1) return; // 只认左键
-            if (!onTitle) {
-              // 延到帧后关：指针按下派发途中同步拆浮层，命中测试/
-              // 悬浮更新正在进行，异常一次就毒化 MouseTracker。
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && controller.isOpen) controller.close();
-              });
-              WidgetsBinding.instance.scheduleFrame();
-            }
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) { if (!_downOnGroup) unawaited(_startDragging()); },
-            onDoubleTap: () { if (!_downOnGroup) unawaited(_toggleMaximize()); },
-            // 整个标题栏右键呼出同一菜单，菜单落在右键处。同样延到
-            // 帧后开，不在指针派发途中建浮层。
-            onSecondaryTapDown: (details) {
-              final pos = details.localPosition;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) unawaited(_showTitleMenu(controller, pos));
-              });
-              WidgetsBinding.instance.scheduleFrame();
-            },
-            child: Container(
-              height: TitleBar.height,
-              decoration: BoxDecoration(
-                color: Pal.bg1,
-                border: Border(bottom: BorderSide(color: Pal.line)),
-              ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final centered =
-                      (constraints.maxWidth - _groupWidth) / 2;
-                  // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
-                  // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
-                  // dpr / View dpr，main builder 统一缩放留下的比值）。
-                  final uiScale = MediaQuery.devicePixelRatioOf(context) /
-                      View.of(context).devicePixelRatio;
-                  final groupX =
-                      _titleX == null ? centered : _titleX! / uiScale;
-                  final titleX = groupX +
-                      (_showButtons
-                          ? TitleBar.leftButtonsWidth + TitleBar.groupGap
-                          : 0);
-                  _titleLeft = groupX;
-                  return Stack(
-                    children: [
-                      Positioned(
-                        left: groupX,
-                        top: 0,
-                        bottom: 0,
-                        width: _groupWidth,
-                        child: Row(
-                          children: [
-                            if (_showButtons) ...[
-                            _circleButton(
-                              icon: Icons.horizontal_rule,
-                              label: '最小化',
-                              onPressed: widget.onMinimize ??
-                                  () => unawaited(_minimize()),
-                            ),
-                            const SizedBox(width: TitleBar.buttonGap),
-                            _circleButton(
-                              icon: _maximized
-                                  ? Icons.filter_none
-                                  : Icons.crop_square,
-                              label: _maximized ? '还原' : '最大化',
-                              onPressed: widget.onToggleMaximize ??
-                                  () => unawaited(_toggleMaximize()),
-                            ),
-                            const SizedBox(width: TitleBar.groupGap),
-                            ],
-                            _titleButton(controller, titleX),
-                            if (_showButtons) ...[
-                            const SizedBox(width: TitleBar.groupGap),
-                            _circleButton(
-                              icon: Icons.close,
-                              label: '关闭窗口',
-                              onPressed:
-                                  widget.onClose ?? () => TrayBridge.hide(),
-                            ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
+        resizeEdgeSize: 8,
+        // Linux 无边框全边缩放由 WindowResizeFrame 包整窗；macOS
+        // 系统边框还在。只有 Windows 顶边被客户区盖住需补上三边。
+        enableResizeEdges: _maximized || !Platform.isWindows
+            ? const []
+            : const [ResizeEdge.topLeft, ResizeEdge.top, ResizeEdge.topRight],
+        child: MenuAnchor(
+          style: appMenuStyle(minWidth: menuWidth),
+          menuChildren: _menuChildren(),
+          builder: (context, controller, child) {
+            // 左键点标题栏别的地方关菜单（2026-12-29 业主定）：标题栏本身
+            // 是 MenuAnchor 的锚点，点它不算「点外面」，MenuAnchor 不会
+            // 自己关。用 Listener 认指针按下（不进手势竞技场）：GestureDetector
+            // 的 onTapDown 会被双击识别器压到双击窗口过期才解发，关菜单
+            // 就慢半拍。点在标题文字上不走这里，由标题按钮自己开/关，
+            // 免得关了又被它重新打开。
+            return Listener(
+              onPointerDown: (event) {
+                final x = event.localPosition.dx;
+                final onTitle =
+                    x >= _titleLeft && x <= _titleLeft + _groupWidth;
+                // 维修（2027-01-01）：按钮/标题在拖动手势子树内，点击带
+                // 一点位移就触发 onPanStart→startDragging，原生拖窗把
+                // 刚最大化的窗口拖回还原、最小化也被拖动吞掉。按下点在
+                // 标题组内就不许父级起拖/双击切换，动作只归按钮自己；
+                // 标题文字的拖窗由它自己按阈值起拖（见 _titleButton），
+                // 与单击开菜单区分，按钮区仍不拖。
+                _downOnGroup = onTitle;
+                if (!controller.isOpen) return;
+                if (event.buttons != 1) return; // 只认左键
+                if (!onTitle) {
+                  // 延到帧后关：指针按下派发途中同步拆浮层，命中测试/
+                  // 悬浮更新正在进行，异常一次就毒化 MouseTracker。
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && controller.isOpen) controller.close();
+                  });
+                  WidgetsBinding.instance.scheduleFrame();
+                }
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) {
+                  if (!_downOnGroup) unawaited(_startDragging());
                 },
+                onDoubleTap: () {
+                  if (!_downOnGroup) unawaited(_toggleMaximize());
+                },
+                // 整个标题栏右键呼出同一菜单，菜单落在右键处。同样延到
+                // 帧后开，不在指针派发途中建浮层。
+                onSecondaryTapDown: (details) {
+                  final pos = details.localPosition;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) unawaited(_showTitleMenu(controller, pos));
+                  });
+                  WidgetsBinding.instance.scheduleFrame();
+                },
+                child: Container(
+                  height: TitleBar.height,
+                  decoration: BoxDecoration(
+                    color: Pal.bg1,
+                    border: Border(bottom: BorderSide(color: Pal.line)),
+                  ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final centered = (constraints.maxWidth - _groupWidth) / 2;
+                      // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
+                      // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
+                      // dpr / View dpr，main builder 统一缩放留下的比值）。
+                      final uiScale = MediaQuery.devicePixelRatioOf(context) /
+                          View.of(context).devicePixelRatio;
+                      final groupX =
+                          _titleX == null ? centered : _titleX! / uiScale;
+                      final titleX = groupX +
+                          (_leftPins.isEmpty
+                              ? 0
+                              : _leftWidth + TitleBar.groupGap);
+                      _titleLeft = groupX;
+                      return Stack(
+                        children: [
+                          Positioned(
+                            left: groupX,
+                            top: 0,
+                            bottom: 0,
+                            width: _groupWidth,
+                            child: Row(
+                              children: [
+                                for (var i = 0; i < _leftPins.length; i++) ...[
+                                  if (i > 0)
+                                    const SizedBox(width: TitleBar.buttonGap),
+                                  _pinnedButton(_leftPins[i]),
+                                ],
+                                if (_leftPins.isNotEmpty)
+                                  const SizedBox(width: TitleBar.groupGap),
+                                _titleButton(controller, titleX),
+                                if (_rightPins.isNotEmpty)
+                                  const SizedBox(width: TitleBar.groupGap),
+                                for (var i = 0; i < _rightPins.length; i++) ...[
+                                  if (i > 0)
+                                    const SizedBox(width: TitleBar.buttonGap),
+                                  _pinnedButton(_rightPins[i]),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
               ),
-            ),
-          ),
-        );
-      },
-      ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -620,33 +652,68 @@ class _TitleBarState extends State<TitleBar>
   /// 这项的去向；窗口动作一组，关闭/退出一组，中间细线分隔，
   /// 退出用危险色点出它是真退出。
   List<Widget> _menuChildren() {
+    // 每一项最右边一颗置出按钮（2027-01-01 业主定）：点它逐项把
+    // 该动作置出到标题栏/收起，菜单项本身不消失，纯增加快捷方式。
+    Widget pin(String action, String label) {
+      final pinned = _pinned.contains(action);
+      return Tooltip(
+        message: pinned ? '收起$label按钮' : '置出$label按钮',
+        child: Semantics(
+          button: true,
+          label: pinned ? '收起$label' : '置出$label',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _togglePin(action),
+            child: Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: pinned ? Pal.accentSoft : Pal.bg2,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Icon(
+                pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                size: 14,
+                color: pinned ? Pal.accent : Pal.text3,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget trailing(String action, String label, [String? hint]) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hint != null) ...[
+              Text(hint, style: TextStyle(fontSize: 11, color: Pal.text4)),
+              const SizedBox(width: 8),
+            ],
+            pin(action, label),
+          ],
+        );
+
     return [
       appMenuItem(
         icon: _maximized ? Icons.filter_none : Icons.crop_square,
         label: _maximized ? '还原' : '最大化',
-        width: 204,
+        width: 236,
+        trailing: trailing('maximize', _maximized ? '还原' : '最大化'),
         onPressed: _toggleMaximize,
       ),
       appMenuItem(
         icon: Icons.horizontal_rule,
         label: '最小化',
-        width: 204,
+        width: 236,
+        trailing: trailing('minimize', '最小化'),
         onPressed: () => unawaited(_minimize()),
-      ),
-      appMenuDivider(),
-      appMenuItem(
-        icon: _showButtons ? Icons.visibility_off : Icons.visibility,
-        label: _showButtons ? '收起窗口按钮' : '放出窗口按钮',
-        hint: '标题两侧',
-        width: 204,
-        onPressed: _toggleButtons,
       ),
       appMenuDivider(),
       appMenuItem(
         icon: Icons.close,
         label: '关闭窗口',
-        hint: '收进托盘',
-        width: 204,
+        width: 236,
+        trailing: trailing('close', '关闭窗口', '收进托盘'),
         onPressed: () => TrayBridge.hide(),
       ),
       appMenuItem(
@@ -654,12 +721,40 @@ class _TitleBarState extends State<TitleBar>
         // 这里是退出应用（2026-12-30 业主定改）。
         icon: Icons.logout,
         label: '退出应用',
-        hint: '关服务与托盘',
         danger: true,
-        width: 204,
+        width: 236,
+        trailing: trailing('quit', '退出应用', '关服务与托盘'),
         onPressed: _quitApp,
       ),
     ];
+  }
+
+  /// 置出的圆形快捷按钮：动作与菜单项同一份，菜单项不因置出消失。
+  Widget _pinnedButton(String action) {
+    return switch (action) {
+      'minimize' => _circleButton(
+          icon: Icons.horizontal_rule,
+          label: '最小化',
+          onPressed: widget.onMinimize ?? () => unawaited(_minimize()),
+        ),
+      'maximize' => _circleButton(
+          icon: _maximized ? Icons.filter_none : Icons.crop_square,
+          label: _maximized ? '还原' : '最大化',
+          onPressed:
+              widget.onToggleMaximize ?? () => unawaited(_toggleMaximize()),
+        ),
+      'close' => _circleButton(
+          icon: Icons.close,
+          label: '关闭窗口',
+          onPressed: widget.onClose ?? () => TrayBridge.hide(),
+        ),
+      _ => _circleButton(
+          icon: Icons.logout,
+          label: '退出应用',
+          danger: true,
+          onPressed: widget.onQuit ?? () => unawaited(_quitApp()),
+        ),
+    };
   }
 
   /// 圆形窗口按钮：主题暗灰底（Pal.bg3）、图标居中、悬浮底色浮起
@@ -669,21 +764,28 @@ class _TitleBarState extends State<TitleBar>
     required IconData icon,
     required String label,
     required VoidCallback onPressed,
+    bool danger = false,
   }) {
     return Tooltip(
       message: label,
       child: Semantics(
         button: true,
         label: label,
-        child: _CircleButtonFace(icon: icon, onPressed: onPressed),
+        child:
+            _CircleButtonFace(icon: icon, onPressed: onPressed, danger: danger),
       ),
     );
   }
 
-  /// 标题文字本身就是操作按钮（无箭头）：悬浮时底色浮起、文字变亮，
-  /// 点击在标题下方打开窗口操作菜单。
+  /// 标题文字本身就是操作按钮（无箭头）：悬浮时底色浮起、文字变亮。
+  /// 标题区域本身可拖拽（2027-01-01 业主定）：左键按下先记落点，
+  /// 位移超 [TitleBar.dragThreshold] 算拖窗（起拖后不再开菜单），
+  /// 位移内松手算单击、在标题下方开/关窗口操作菜单。开合延到帧后
+  /// （不在派发途中建/拆浮层，防 MouseTracker 毒化）。
   Widget _titleButton(MenuController controller, double titleX) {
     final active = _hover || controller.isOpen || _nativeMenuOpen;
+    Offset? downAt;
+    var dragging = false;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) {
@@ -692,13 +794,31 @@ class _TitleBarState extends State<TitleBar>
       onExit: (_) {
         if (mounted && _hover) setState(() => _hover = false);
       },
-      // 即时弹出（2026-12-29 业主定）：不用 InkWell.onTap——它要等
-      // 父级双击识别器超时（约 300ms）才确认单击，菜单就慢半拍。
-      // Listener 认指针按下，延到帧后开（不在派发途中建浮层，
-      // 防 MouseTracker 毒化），下一帧即出。
       child: Listener(
         onPointerDown: (event) {
           if (event.buttons != 1) return;
+          downAt = event.position;
+          dragging = false;
+        },
+        onPointerMove: (event) {
+          if (downAt == null || dragging) return;
+          if ((event.position - downAt!).distance <= TitleBar.dragThreshold) {
+            return;
+          }
+          dragging = true;
+          // 起拖归标题自己，父级 GestureDetector 已被 _downOnGroup
+          // 挡住不会重复起拖；按钮区不进这里，点击不被拖窗吞。
+          if (widget.onTitleDragStart != null) {
+            widget.onTitleDragStart!();
+          } else {
+            unawaited(_startDragging());
+          }
+        },
+        onPointerUp: (event) {
+          final wasDragging = dragging;
+          downAt = null;
+          dragging = false;
+          if (wasDragging) return;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             if (controller.isOpen) {
@@ -714,6 +834,10 @@ class _TitleBarState extends State<TitleBar>
             }
           });
           WidgetsBinding.instance.scheduleFrame();
+        },
+        onPointerCancel: (_) {
+          downAt = null;
+          dragging = false;
         },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
@@ -739,12 +863,13 @@ class _TitleBarState extends State<TitleBar>
   }
 }
 
-
 /// 圆形按钮面：悬浮态自持，setState 只重建这一颗圆，不连带标题栏。
 class _CircleButtonFace extends StatefulWidget {
-  const _CircleButtonFace({required this.icon, required this.onPressed});
+  const _CircleButtonFace(
+      {required this.icon, required this.onPressed, this.danger = false});
   final IconData icon;
   final VoidCallback onPressed;
+  final bool danger;
   @override
   State<_CircleButtonFace> createState() => _CircleButtonFaceState();
 }
@@ -779,7 +904,7 @@ class _CircleButtonFaceState extends State<_CircleButtonFace> {
           child: Icon(
             widget.icon,
             size: 13,
-            color: _hover ? Pal.text : Pal.text3,
+            color: widget.danger ? Pal.danger : (_hover ? Pal.text : Pal.text3),
           ),
         ),
       ),
