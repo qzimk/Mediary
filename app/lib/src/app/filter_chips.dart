@@ -460,19 +460,16 @@ class _AdvDropdown extends StatelessWidget {
                 width: Strokes.hairline),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            // 下拉文字与值框同口径：行盒 1.2em even + 墨迹上移，
-            // 不靠 body2 的 1.5 行高几何居中（字形贴下）。
-            Transform.translate(
-              offset: const Offset(0, kFieldInkShift),
-              child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Tx.body2.copyWith(
-                      color: Pal.text,
-                      height: kFieldLineHeight,
-                      leadingDistribution:
-                          TextLeadingDistribution.even)),
-            ),
+            // 下拉文字不套值框的墨迹上移：校正量按控件逐个量、
+            // 不许一刀切（2026-12-31 业主截图纠正「捡了芝麻丢了
+            // 西瓜」）。下拉是纯 Text + body2 的 1.5 行高，比例
+            // 行距已把墨迹托到居中，实机原本不贴下；上一批改
+            // 1.2em even 再叠 kFieldInkShift=-4，整行偏上。
+            // kFieldInkShift 只属于 FieldInput 的 1.2em 行盒。
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Tx.body2.copyWith(color: Pal.text)),
             const SizedBox(width: Insets.xs),
             Icon(Icons.expand_more_rounded, size: 14, color: Pal.text3),
           ]),

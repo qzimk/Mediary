@@ -7,6 +7,7 @@ import 'package:mediary/src/library.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/thumbs.dart';
+import 'package:mediary/src/ui/common.dart';
 
 MediaItem _item(
   String name, {
@@ -202,24 +203,32 @@ void main() {
         expect(r.bottom, rects.first.bottom, reason: '行$row 下缘对齐');
       }
     }
-    // 字体垂直居中（2026-12-31 业主纠正贴下）：值框文字行盒
-    // 中心 = 控件中心 + 墨迹上移校正 -4，下拉标签同口径。
+    // 字体垂直居中，校正量按控件逐个量、不许一刀切
+    // （2026-12-31 业主两度截图纠正）：值框走 FieldInput
+    // 1.2em 行盒，墨迹贴下，行盒中心 = 控件中心 +
+    // kFieldInkShift 上移后墨迹居中；下拉是纯 Text +
+    // body2 1.5 行高，比例行距已补偿墨迹，标签中心就该
+    // 落在控件中心，不许再套上移（套了整行偏上）。
+    // 三控件墨迹中心同一水平线 = 控件中心线。
     for (var row = 0; row < 2; row++) {
       final box = tester.getRect(find.byKey(ValueKey('adv-value-$row')));
       final text = tester.getRect(find.descendant(
           of: find.byKey(ValueKey('adv-value-$row')),
           matching: find.byType(EditableText)));
-      expect((text.center.dy - box.center.dy).abs(), lessThanOrEqualTo(4.5),
-          reason: '行$row 值框文字中心距控件中心须在墨迹校正内');
-      expect(text.center.dy, lessThan(box.center.dy),
-          reason: '行$row 文字往上调（贴下修法），不许贴下');
-      final fieldBox =
-          tester.getRect(find.byKey(ValueKey('adv-field-$row')));
-      final label = tester.getRect(find.descendant(
-          of: find.byKey(ValueKey('adv-field-$row')),
-          matching: find.byType(Text)));
-      expect(label.center.dy, lessThan(fieldBox.center.dy),
-          reason: '行$row 下拉文字同口径上移');
+      expect(text.center.dy, closeTo(box.center.dy + kFieldInkShift, 0.6),
+          reason: '行$row 值框行盒中心须上移墨迹校正量（贴下修法）');
+      for (final part in ['field', 'op']) {
+        final dropBox =
+            tester.getRect(find.byKey(ValueKey('adv-$part-$row')));
+        final label = tester.getRect(find.descendant(
+            of: find.byKey(ValueKey('adv-$part-$row')),
+            matching: find.byType(Text)));
+        expect(label.center.dy, closeTo(dropBox.center.dy, 0.6),
+            reason: '行$row $part 下拉标签中心落在控件中心，不套墨迹上移');
+        expect(label.center.dy,
+            closeTo(text.center.dy - kFieldInkShift, 0.6),
+            reason: '行$row 下拉与值框墨迹中心同一水平线');
+      }
     }
     // 清除筛选小占位靠右防误触，添加条件与条件行同高 32。
     final clear = tester.getRect(find.byKey(const ValueKey('clear-filters')));
