@@ -77,6 +77,33 @@ void main() {
     lib.dispose();
   });
 
+  test('分类内分组不再出现分类（嵌套矛盾），旧选择降级默认', () {
+    final lib = Library(ThumbEngine());
+    lib.page = 'center:visual';
+    // 菜单选项不含按分类，也不含与默认同结果的按类型。
+    expect(lib.groupModesForPage.map((g) => g.id),
+        isNot(contains(anyOf('center', 'type'))));
+    // 强选被拒，保持默认。
+    lib.setGroupMode('center');
+    expect(lib.centerGroupId, 'default');
+    lib.setGroupMode('type');
+    expect(lib.centerGroupId, 'default');
+    // 旧存档直写 center：生效值降级默认，分段走默认结构不崩。
+    lib.centerGroupId = 'center';
+    expect(lib.effectiveGroupId, 'default');
+    final items = [
+      item('a.jpg', MediaKind.image, DateTime(2026, 1, 2)),
+      item('b.mp4', MediaKind.video, DateTime(2026, 1, 1)),
+    ];
+    expect(lib.sections(items).length, greaterThanOrEqualTo(2));
+    // 普通页仍可按分类分。
+    lib.page = 'all';
+    expect(lib.groupModesForPage.map((g) => g.id), contains('center'));
+    lib.setGroupMode('center');
+    expect(lib.groupId, 'center');
+    lib.dispose();
+  });
+
   test('队列移除当前项之前的条目，当前位左移不错位', () {
     final q = PlayQueue.i;
     q.clear();

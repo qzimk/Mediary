@@ -284,11 +284,11 @@ class Toolbar extends StatelessWidget {
                   icon: Icons.dashboard_outlined,
                   label: '按类型（默认）',
                   subtitle: '分类内部按类型分段',
-                  checked: lib.centerGroupId == 'default',
+                  checked: lib.effectiveGroupId == 'default',
                   width: 272,
                   onPressed: () => lib.setGroupMode('default'),
                 ),
-              for (final g in kGroupModes)
+              for (final g in lib.groupModesForPage)
                 appMenuItem(
                   icon: switch (g.id) {
                     'day' => Icons.calendar_view_day_outlined,
@@ -307,7 +307,7 @@ class Toolbar extends StatelessWidget {
             ],
             builder: (context, controller, child) {
               final current = kGroupModes.firstWhere((g) => g.id == lib.effectiveGroupId, orElse: () => kGroupModes.first);
-              final isDefault = lib.page.startsWith('center:') && lib.centerGroupId == 'default';
+              final isDefault = lib.page.startsWith('center:') && lib.effectiveGroupId == 'default';
               return ToolButton(
                 icon: Icons.segment,
                 label: isDefault ? '按类型' : current.label,

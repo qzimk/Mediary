@@ -189,9 +189,24 @@ class Library extends ChangeNotifier {
   /// 分段（原结构）；选了具体方式就按那个分，不动普通页的 [groupId]。
   String centerGroupId = 'default';
 
+  /// 当前页可选的分组方式。已在默认分类里时不再给「按分类」——
+  /// 页内只有这一个分类，再按分类分是嵌套矛盾；「按类型」与默认的
+  /// 分类内按类型分段同结果，一并去掉，只留默认项表达它。
+  List<GroupOption> get groupModesForPage => page.startsWith('center:')
+      ? [
+          for (final g in kGroupModes)
+            if (g.id != 'center' && g.id != 'type') g
+        ]
+      : kGroupModes;
+
   /// 当前页实际生效的分组 id（分类页看 [centerGroupId]）。
-  String get effectiveGroupId =>
-      page.startsWith('center:') ? centerGroupId : groupId;
+  /// 旧存档在分类页选过「按分类/按类型」的降级回默认，不崩不嵌套。
+  String get effectiveGroupId {
+    if (!page.startsWith('center:')) return groupId;
+    return (centerGroupId == 'center' || centerGroupId == 'type')
+        ? 'default'
+        : centerGroupId;
+  }
 
   /// 首页的展示档：`modules` 智能模块墙 / `grid` 网格 / `list` 列表。
   ///
@@ -1317,7 +1332,9 @@ class Library extends ChangeNotifier {
         }
         final savedCenterGroup = map['centerGroupMode'] as String?;
         if (savedCenterGroup == 'default' ||
-            kGroupModes.any((g) => g.id == savedCenterGroup)) {
+            (savedCenterGroup != 'center' &&
+                savedCenterGroup != 'type' &&
+                kGroupModes.any((g) => g.id == savedCenterGroup))) {
           centerGroupId = savedCenterGroup!;
         }
         cropMode = CropMode.values.firstWhere(
@@ -3212,7 +3229,7 @@ class Library extends ChangeNotifier {
     // 默认分类页：没选分组时内部按类型分段（图片/视频/文档各自成段）；
     // 用户在顶部选了具体方式就按那个分（2026-12-30 业主定：分类板块
     // 也要有分组按钮，不能只有写死结构）。
-    if (page.startsWith('center:') && centerGroupId == 'default') {
+    if (page.startsWith('center:') && effectiveGroupId == 'default') {
       final center = _centerOfPage(page);
       if (center != null) return _groupSections(list, groupsOfCenter(center));
     }
@@ -4059,7 +4076,10 @@ class Library extends ChangeNotifier {
   /// 不污染普通页的 [groupId]，反之亦然。
   void setGroupMode(String id) {
     if (page.startsWith('center:')) {
-      if (id != 'default' && !kGroupModes.any((g) => g.id == id)) return;
+      // 分类内不接受「按分类/按类型」（嵌套矛盾，见 groupModesForPage）。
+      if (id != 'default' && !groupModesForPage.any((g) => g.id == id)) {
+        return;
+      }
       centerGroupId = id;
     } else {
       if (!kGroupModes.any((g) => g.id == id)) return;
