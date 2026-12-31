@@ -86,6 +86,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('HTML 骨架扩展名只出现一次，不左上中心冗余', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 200,
+          height: 240,
+          child: ContentThumb(
+              item: _item('页面.html', MediaKind.html),
+              thumbs: ThumbEngine(),
+              htmlRender: false),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('HTML'), findsOneWidget);
+    await expectLater(find.byType(ContentThumb),
+        matchesGoldenFile('goldens/html-skeleton-single-label.png'));
+  });
+
   test('decodeTextHead 认 UTF-16 log', () {
     final text = '第一行\n第二行 log';
     final le = BytesBuilder()

@@ -764,6 +764,10 @@ class _ContentThumbState extends State<ContentThumb> {
         child: _body(item),
       );
     }
+    // 左上扩展名只是文本透视的格式标签，无特殊含义。无 peek 时
+    // _body 是骨架/图标面，中心已有扩展名，再叠左上就是冗余
+    // （2026-12-31 业主定）：只在真有文本内容时才画左上标签。
+    final hasPeek = item.textPeek != null && item.textPeek!.trim().isNotEmpty;
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
       child: Stack(
@@ -771,25 +775,28 @@ class _ContentThumbState extends State<ContentThumb> {
         children: [
           Positioned.fill(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 22),
+              padding: EdgeInsets.fromLTRB(
+                  12, hasPeek ? (widget.dense ? 26 : 30) : 12, 12, 22),
               child: _body(item),
             ),
           ),
-          Positioned(
-            left: 10,
-            top: 8,
-            child: Row(
-              children: [
-                Text(item.ext.toUpperCase(),
-                    style: Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
-                const SizedBox(width: 5),
-                if (item.language != null)
-                  Text(item.language!,
+          if (hasPeek)
+            Positioned(
+              left: 10,
+              top: 8,
+              child: Row(
+                children: [
+                  Text(item.ext.toUpperCase(),
                       style:
-                          Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
-              ],
+                          Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
+                  const SizedBox(width: 5),
+                  if (item.language != null)
+                    Text(item.language!,
+                        style:
+                            Tx.faint.copyWith(fontSize: 8.5, color: Pal.text4)),
+                ],
+              ),
             ),
-          ),
           Positioned(
             right: 8,
             top: 8,
