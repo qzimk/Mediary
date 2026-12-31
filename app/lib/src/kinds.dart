@@ -96,6 +96,14 @@ const Map<String, MediaKind> extKindMap = {
   'pps': MediaKind.office, 'ppsx': MediaKind.office,
   'key': MediaKind.office, 'odp': MediaKind.office, 'odt': MediaKind.office,
   'ods': MediaKind.office,
+  // 书类（2026-12-31 业主定另归「电子书」栏）：kind 借 office，
+  // 分组按扩展名走 kEbookExts；影幕暂无阅读器，降级外部打开。
+  'mobi': MediaKind.office, 'azw': MediaKind.office, 'azw3': MediaKind.office,
+  'kfx': MediaKind.office, 'fb2': MediaKind.office,
+  'cbz': MediaKind.office, 'cbr': MediaKind.office, 'cb7': MediaKind.office,
+  'chm': MediaKind.office, 'djvu': MediaKind.office,
+  'xps': MediaKind.office, 'oxps': MediaKind.office,
+  'lit': MediaKind.office, 'pdb': MediaKind.office,
   'zip': MediaKind.archive, 'rar': MediaKind.archive, '7z': MediaKind.archive,
   'tar': MediaKind.archive, 'gz': MediaKind.archive,
   'glb': MediaKind.model, 'gltf': MediaKind.model, 'obj': MediaKind.model,

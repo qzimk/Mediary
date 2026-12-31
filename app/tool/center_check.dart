@@ -39,7 +39,7 @@ void main() {
 
   // ── other centre: code and reading docs never sit with media ──
   for (final n in ['m.dart', 'm.py', 'm.js', 'm.json', 'm.md', 'm.txt',
-      'm.csv', 'm.docx', 'm.xlsx', 'm.zip', 'm.ttf']) {
+      'm.csv', 'm.xlsx', 'm.zip', 'm.ttf', 'm.epub', 'm.psd']) {
     check('other: $n', centre(n) == MediaCenter.other);
   }
 
@@ -65,7 +65,8 @@ void main() {
   // ── description is the primary line for "other" ──
   check('code description',
       describeKind(MediaKind.code, 'dart', language: 'Dart', lineCount: 120) == 'Dart · 120 行');
-  check('reading doc description', describeKind(MediaKind.office, 'docx') == '文稿');
+  check('page doc description', describeKind(MediaKind.office, 'docx') == '展示文档');
+  check('ebook description', describeKind(MediaKind.office, 'epub') == '电子书');
   check('table description', describeKind(MediaKind.office, 'xlsx') == '表格');
 
   // ── audition: silence must never win ──
@@ -116,7 +117,23 @@ void main() {
       groupOfKind(kindForName('a.html'), 'html') == MediaGroup.webSource);
   check('model group', groupOfKind(kindForName('a.stl'), 'stl') == MediaGroup.model);
   check('code group', groupOfKind(kindForName('a.dart'), 'dart') == MediaGroup.code);
-  check('prose group', groupOfKind(kindForName('a.docx'), 'docx') == MediaGroup.prose);
+  // 2026-12-31：分页文档归视觉展示文档，epub 独立电子书栏，设计稿不进视觉。
+  check('docx showcase visual',
+      centre('a.docx') == MediaCenter.visual &&
+          groupOfKind(kindForName('a.docx'), 'docx') == MediaGroup.showcase);
+  check('doc/odt/rtf showcase',
+      ['doc', 'odt', 'rtf'].every((e) =>
+          groupOfKind(kindForName('a.$e'), e) == MediaGroup.showcase));
+  check('epub ebook group other',
+      centre('a.epub') == MediaCenter.other &&
+          groupOfKind(kindForName('a.epub'), 'epub') == MediaGroup.ebook);
+  check('book formats ebook group',
+      kEbookExts.every((e) =>
+          groupOfKind(kindForName('a.$e'), e) == MediaGroup.ebook &&
+          centre('a.$e') == MediaCenter.other));
+  check('psd design not visual',
+      centre('a.psd') == MediaCenter.other &&
+          groupOfKind(kindForName('a.psd'), 'psd') == MediaGroup.design);
   check('data group', groupOfKind(kindForName('a.xlsx'), 'xlsx') == MediaGroup.data);
   // 2026-12-28：文本从文稿分出独立栏位，设计稿/工程文件各有栏位。
   check('text group separate from prose',

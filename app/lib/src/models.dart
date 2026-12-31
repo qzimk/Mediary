@@ -425,14 +425,14 @@ late final String ext = extOf(name);
   bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
   /// Formats we can turn into a real picture: photos, SVG, a video frame, a
   /// rasterised 3D mesh, or a deck's embedded first-slide preview.
-  /// Reading documents (docx/xlsx) are excluded — we cannot render their pages,
-  /// so they belong to the description-led centre.
+  /// 分页文档（doc/docx/odt/rtf）有第一页排版图，与演示稿同列；
+  /// 表格/电子书没有页面图，不在此列。
   bool get hasFrameThumb =>
       kind == MediaKind.image ||
       kind == MediaKind.svg ||
       kind == MediaKind.video ||
       kind == MediaKind.model ||
-      (kind == MediaKind.office && kPresentationExts.contains(ext));
+      (kind == MediaKind.office && kShowcaseExts.contains(ext));
   bool get hasLocalBytes => file != null || demoBytes != null || absPath != null;
 
   /// True when the bytes live behind the local index service instead of a

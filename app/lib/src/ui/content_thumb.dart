@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../design/tokens.dart';
 import '../design/placeholder.dart';
 import '../imps/audition_player.dart';
+import '../centers.dart';
 import '../models.dart';
 import '../plat/dom.dart';
 import '../theme.dart';
@@ -679,9 +680,10 @@ class _ContentThumbState extends State<ContentThumb> {
       );
     }
     // 表格/文档内图：包内 preview 没有时，解析出的首表/首段内容图
-    // （xlsx/ods 首表、docx/odt 首段，见 thumbs._officePeek）铺卡面，
+    // （xlsx/ods 首表，见 thumbs._officePeek）铺卡面；分页文档看排版图不看文字，
     // 比软件图标信息量高；解析不出才落图标。
     if (item.kind == MediaKind.office &&
+        !kPageDocExts.contains(item.ext) &&
         item.textPeek != null &&
         item.textPeek!.trim().isNotEmpty) {
       return DecoratedBox(

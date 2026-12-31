@@ -26,11 +26,29 @@ const Set<String> kPresentationExts = {
   'ppt', 'pptx', 'pps', 'ppsx', 'key', 'odp',
 };
 
-/// Reading / editing documents. No page-faithful renderer, so they stay in the
-/// "other" centre where the description leads.
-const Set<String> kReadingExts = {
-  'doc', 'docx', 'rtf', 'odt', 'epub', 'xls', 'xlsx', 'ods',
+/// 分页文档（2026-12-31 业主定）：doc/docx 能出第一页排版图（内嵌首页
+/// 或 LibreOffice 转 PDF 首页），按「能不能一眼看到版面」归视觉展示文档，
+/// 不再留在文稿里看文字透视。odt/rtf 同为分页文档、同一条转换链，一并归入；
+/// 分类按能力上限，不按本机装没装 LibreOffice（没装回退应用图标）。
+const Set<String> kPageDocExts = {'doc', 'docx', 'odt', 'rtf'};
+
+/// 展示文档全集：演示稿 + 分页文档。
+const Set<String> kShowcaseExts = {...kPresentationExts, ...kPageDocExts};
+
+/// 电子书（2026-12-31 业主定）：需单独打开阅读，另归类，不进文稿。
+const Set<String> kEbookExts = {
+  'epub', // 开放电子书
+  'mobi', 'azw', 'azw3', 'kfx', // Kindle 系（kfx 多为 DRM 容器）
+  'fb2', // FictionBook
+  'cbz', 'cbr', 'cb7', // 漫画书（图片压缩包）
+  'chm', // 帮助文档书
+  'djvu', // 扫描书
+  'xps', 'oxps', // 微软分页文档书
+  'lit', 'pdb', // 老格式（Microsoft Reader / Palm）
 };
+
+/// Reading / editing documents without a page-faithful renderer.
+const Set<String> kReadingExts = {'xls', 'xlsx', 'ods'};
 
 /// Spreadsheets, described as tables rather than prose.
 const Set<String> kTableExts = {'xls', 'xlsx', 'ods'};
@@ -49,7 +67,7 @@ MediaCenter centerOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
     case MediaKind.audio:
       return MediaCenter.audio;
     case MediaKind.office:
-      return kPresentationExts.contains(ext)
+      return kShowcaseExts.contains(ext)
           ? MediaCenter.visual
           : MediaCenter.other;
     case MediaKind.html:
@@ -131,7 +149,11 @@ String describeKind(MediaKind kind, String ext, {String? language, int? lineCoun
     case MediaKind.office:
       parts.add(kTableExts.contains(ext)
           ? '表格'
-          : (kReadingExts.contains(ext) ? '文稿' : '文档'));
+          : kEbookExts.contains(ext)
+              ? '电子书'
+              : kShowcaseExts.contains(ext)
+                  ? '展示文档'
+                  : '文稿');
     default:
       parts.add(kind.label);
   }
@@ -156,6 +178,7 @@ enum MediaGroup {
   // 其它可打开（2026-12-28 业主定：文本从文稿里分出来独立栏位，
   // 设计稿、工程文件各有栏位，不用「其它文件」笼统概括）
   prose('prose', '文稿', MediaCenter.other),
+  ebook('ebook', '电子书', MediaCenter.other),
   text('text', '文本', MediaCenter.other),
   design('design', '设计稿', MediaCenter.other),
   project('project', '工程文件', MediaCenter.other),
@@ -192,7 +215,8 @@ MediaGroup groupOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
     case MediaKind.audio:
       return MediaGroup.audio;
     case MediaKind.office:
-      if (kPresentationExts.contains(ext)) return MediaGroup.showcase;
+      if (kShowcaseExts.contains(ext)) return MediaGroup.showcase;
+      if (kEbookExts.contains(ext)) return MediaGroup.ebook;
       return kTableExts.contains(ext) ? MediaGroup.data : MediaGroup.prose;
     case MediaKind.html:
       return htmlDisplayable == true ? MediaGroup.web : MediaGroup.webSource;

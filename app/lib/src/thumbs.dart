@@ -25,6 +25,7 @@ import 'perf.dart';
 import 'perf/frames.dart';
 import 'perf/tasks.dart';
 import 'plat/files.dart';
+import 'plat/office_convert.dart';
 import 'plat/shell_thumb.dart';
 import 'plat/thumb_cache.dart';
 import 'plat/thumbs.dart';
@@ -735,7 +736,7 @@ class ThumbEngine {
       case MediaKind.model:
         return true;
       case MediaKind.office:
-        return kPresentationExts.contains(item.ext) ||
+        return kShowcaseExts.contains(item.ext) ||
             kEmbeddedPreviewExts.contains(item.ext) ||
             item.isTextLike;
       default:
@@ -1000,6 +1001,9 @@ class ThumbEngine {
         case MediaKind.model:
           return await _modelThumb(item);
         case MediaKind.office:
+          if (kPageDocExts.contains(item.ext)) {
+            return await _pageDocThumb(item);
+          }
           if (kPresentationExts.contains(item.ext)) {
             return await _deckThumb(item, surface);
           }
@@ -1037,7 +1041,9 @@ class ThumbEngine {
       case MediaKind.video:
         return true;
       case MediaKind.office:
-        return kPresentationExts.contains(item.ext) ||
+        // 分页文档要起 LibreOffice 转换进程，按重型串行限流，
+        // 批量生成不卡主线程、不打满整机。
+        return kShowcaseExts.contains(item.ext) ||
             kEmbeddedPreviewExts.contains(item.ext);
       default:
         // 内嵌预览要读整包（zip 中央目录在尾部），按重型串行限流。
@@ -2075,6 +2081,38 @@ class ThumbEngine {
   /// We do not render slides; instead we read the preview the authoring tool
   /// already embedded in the package. When there is none, we fall back to a
   /// placeholder rather than pretending to show the deck.
+  /// 分页文档第一页排版图（2026-12-31 业主定）：展示排版不是文字。
+  /// 顺序与视觉类一致——Shell 缓存已在 _build 先行；这里内嵌首页图
+  /// （docx/odt 包内 thumbnail）→ LibreOffice 转 PDF 取首页渲染
+  /// （复用演示稿转换链+缓存，串行队列）→ 占位落应用图标。
+  /// 没装 LibreOffice 不做文字透视顶替。
+  Future<ThumbResult> _pageDocThumb(MediaItem item) async {
+    if (kEmbeddedPreviewExts.contains(item.ext) &&
+        item.size <= 48 * 1024 * 1024) {
+      final embedded = await _embeddedThumb(item);
+      if (embedded.bytes != null) return embedded;
+      item.textPeek = null; // 内嵌链顺带解析的首段文字不许上卡面
+    }
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return _placeholder(item);
+    final r = await convertOfficeToPdf(path,
+        size: item.size, mtimeMs: item.modified.millisecondsSinceEpoch);
+    if (r.pdfPath == null) return _placeholder(item);
+    try {
+      final page = await renderPdfPage(null, path: r.pdfPath);
+      if (page == null) return _placeholder(item);
+      return ThumbResult(
+        bytes: page.png,
+        aspect: page.height <= 0 ? 1.32 : (page.height / page.width).toDouble(),
+        color: '#181818',
+        width: page.width.toInt(),
+        height: page.height.toInt(),
+      );
+    } catch (_) {
+      return _placeholder(item);
+    }
+  }
+
   Future<ThumbResult> _deckThumb(MediaItem item, String surface) async {
     if (item.size > 48 * 1024 * 1024) return _placeholder(item);
     final bytes = await _bytesOf(item);

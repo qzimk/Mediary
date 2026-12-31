@@ -1178,8 +1178,11 @@ class PreviewStage extends StatelessWidget {
         // 统一控件，不把 pptx 内部 UI 嵌进来；自研 OOXML 渲染版式
         // 还原有天花板，只作没装 LibreOffice 时的兜底。等待靠转换
         // 缓存 + 预转下一份 + 真实阶段文案缓解。
-        if (const {'pptx', 'ppsx', 'ppt', 'pps', 'odp', 'key'}
-            .contains(item.ext)) {
+        if (const {
+          'pptx', 'ppsx', 'ppt', 'pps', 'odp', 'key',
+          // 分页文档同走转换链逐页阅读（2026-12-31 业主定归视觉展示文档）
+          'doc', 'docx', 'odt', 'rtf',
+        }.contains(item.ext)) {
           return _ConvertedDeckStage(
             item: item,
             selfRenderFallback: const {'pptx', 'ppsx'}.contains(item.ext),
@@ -5998,7 +6001,7 @@ class _DeckStageState extends State<_DeckStage> {
     if (fail != null) {
       return _DegradeStage(
         icon: Icons.slideshow,
-        title: '演示稿放映不了',
+        title: '文档呈现不了',
         note: '$fail。可以用系统程序打开。',
         actionLabel: '用系统程序打开',
         onAction: widget.item.absPath != null
@@ -6495,7 +6498,9 @@ class _MessageStage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final note = switch (item.kind) {
+    final note = kEbookExts.contains(item.ext)
+        ? '电子书暂无内置阅读器，不伪造呈现；用 Calibre / Kindle 等阅读软件打开。'
+        : switch (item.kind) {
       MediaKind.office =>
         'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造呈现；用 Word / Excel / PowerPoint 打开可保留完整排版。',
       MediaKind.model => '内置 3D 查看只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
@@ -6505,7 +6510,7 @@ class _MessageStage extends StatelessWidget {
       MediaKind.font => '字体文件已记录格式。呈现会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
       MediaKind.binary => '可执行文件与磁盘镜像只做索引，不运行、不解析。',
       _ => '这个格式还没有可用的渲染器。文件已经被索引与归类，可以复制路径用熟悉的软件打开。',
-    };
+          };
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 40),
@@ -6567,6 +6572,14 @@ class _MessageStage extends StatelessWidget {
             Text(item.displayPath,
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 10, color: Pal.text4)),
+            if (item.absPath != null) ...[
+              const SizedBox(height: 16),
+              TextButton(
+                onPressed: () => openItemExternally(item.absPath),
+                child: const Text('用系统程序打开',
+                    style: TextStyle(fontSize: 12)),
+              ),
+            ],
           ],
         ),
       ),
