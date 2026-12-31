@@ -16,7 +16,7 @@
 
 [下载](#下载) · [核心特性](#核心特性) · [界面一览](#界面一览) · [快速开始](#快速开始) · [文档](#文档) · [协议](#协议)
 
-<img src="docs/assets/readme/overview.webp" alt="Mediary 概览：一个入口收纳全部媒体" width="100%" />
+<img src="docs/assets/readme/stage.webp" alt="Mediary 影幕：所有格式在同一个窗口里打开" width="100%" />
 
 </div>
 
@@ -78,19 +78,11 @@ Mediary 把顺序倒过来：**先把全部内容索引成一个库，再按内�
 
 ## 界面一览
 
-| ![相册流](docs/assets/readme/gallery.webp) | ![选中与信息面板](docs/assets/readme/info-panel.webp) |
+| ![影幕](docs/assets/readme/stage.webp) | ![设置](docs/assets/readme/settings.webp) |
 | --- | --- |
-| 相册流 · 时间轴浏览 | 选中与信息面板 · 元数据与相似文件 |
+| 影幕 · 放映/阅读/关联/推荐 | 设置 · 存储与索引、外观与展示 |
 
-| ![视频影幕](docs/assets/readme/video-stage.webp) | ![音频影幕](docs/assets/readme/audio-stage.webp) |
-| --- | --- |
-| 视频影幕 · 播放队列同步 | 音频影幕 · 波形与封面 |
-
-| ![列表视图](docs/assets/readme/list-view.webp) | ![智能集合](docs/assets/readme/smart-collections.webp) |
-| --- | --- |
-| 列表视图 · 表格与元数据编辑 | 智能集合 · 规则自动收录 |
-
-截图为真实界面（示例库数据）。
+截图为当前代码云端合成渲染（示例数据），实机截图待补；旧版界面图已撤下，不拿老图冒充现版。
 
 ## 平台支持
 
