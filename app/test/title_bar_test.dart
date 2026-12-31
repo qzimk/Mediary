@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
+import 'package:mediary/src/plat/dom.dart';
 import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/ui/common.dart';
 
@@ -153,6 +154,7 @@ void main() {
     setUpAll(loadTestFonts);
 
     Future<Map<String, int>> pumpBar(WidgetTester tester) async {
+      lsSet('mediary.titleButtons.v1', '0');
       final hits = <String, int>{'min': 0, 'max': 0, 'close': 0};
       tester.view.physicalSize = const Size(900, 200);
       tester.view.devicePixelRatio = 1;
@@ -172,8 +174,18 @@ void main() {
       return hits;
     }
 
-    testWidgets('最小化+最大化在标题左、关闭在右，圆形暗灰', (tester) async {
+    Future<void> showButtons(WidgetTester tester) async {
+      await tester.tap(find.text('Mediary'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('放出窗口按钮'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('默认不放出，菜单放出后最小化+最大化在左、关闭在右', (tester) async {
       await pumpBar(tester);
+      expect(find.byIcon(Icons.horizontal_rule), findsNothing);
+      expect(find.byIcon(Icons.close), findsNothing);
+      await showButtons(tester);
       final title = tester.getCenter(find.text('Mediary'));
       final min = tester.getCenter(find.byIcon(Icons.horizontal_rule));
       final max = tester.getCenter(find.byIcon(Icons.crop_square));
@@ -203,6 +215,7 @@ void main() {
 
     testWidgets('三钮可点，菜单里四项仍保留不消失', (tester) async {
       final hits = await pumpBar(tester);
+      await showButtons(tester);
       await tester.tap(find.byIcon(Icons.horizontal_rule));
       await tester.tap(find.byIcon(Icons.crop_square));
       await tester.tap(find.byIcon(Icons.close));
@@ -214,6 +227,7 @@ void main() {
       expect(find.text('最小化'), findsOneWidget);
       expect(find.text('关闭窗口'), findsOneWidget);
       expect(find.text('退出应用'), findsOneWidget);
+      expect(find.text('收起窗口按钮'), findsOneWidget);
     });
   });
 }

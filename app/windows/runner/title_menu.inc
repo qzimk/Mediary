@@ -10,7 +10,7 @@ struct TitleMenuItem {
   UINT id;
   const wchar_t* label;
   const wchar_t* hint;
-  int icon;  // 0 最大化 1 还原 2 最小化 3 关闭 4 退出 -1 分隔线
+  int icon;  // 0 最大化 1 还原 2 最小化 3 关闭 4 退出 5 放出 6 收起 -1 分隔线
   bool danger;
 };
 struct TitleMenuState {
@@ -22,7 +22,7 @@ struct TitleMenuState {
            icon = RGB(140, 148, 160),
            danger = RGB(240, 110, 110), line = RGB(60, 66, 78);
   HFONT font = nullptr, hint_font = nullptr;
-  TitleMenuItem items[5] = {};
+  TitleMenuItem items[7] = {};
 };
 TitleMenuState g_title_menu;
 
@@ -67,6 +67,16 @@ void DrawTitleMenuIcon(HDC dc, int icon, int cx, int cy, COLORREF color) {
       LineTo(dc, cx + s, cy);
       LineTo(dc, cx + Scaled(2), cy + Scaled(4));
       break;
+    case 5:  // 放出窗口按钮：眼睛
+    case 6:  // 收起窗口按钮：眼睛+斜线
+      Ellipse(dc, cx - s, cy - Scaled(4), cx + s, cy + Scaled(4));
+      Ellipse(dc, cx - Scaled(2), cy - Scaled(2), cx + Scaled(2),
+              cy + Scaled(2));
+      if (icon == 6) {
+        MoveToEx(dc, cx - s, cy + s, nullptr);
+        LineTo(dc, cx + s, cy - s);
+      }
+      break;
     default:
       break;
   }
@@ -81,7 +91,7 @@ bool MeasureTitleMenuItem(MEASUREITEMSTRUCT* mis) {
   // 216 内容宽 + 左右各 6 菜单内边距（appMenuStyle padding 6）。
   mis->itemWidth = Scaled(228);
   // 首/末项多担 6 上下内边距，项高本体恒 38；分隔 11（5+1+5）。
-  const bool edge = mis->itemData == 1 || mis->itemData == 5;
+  const bool edge = mis->itemData == 1 || mis->itemData == 7;
   mis->itemHeight = Scaled(item.icon < 0 ? 11 : (edge ? 44 : 38));
   return true;
 }
@@ -94,7 +104,7 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
   // 首/末项的 6 内边距不进内容区，悬停面与底块按 38 项高排。
   RECT content = rc;
   if (dis->itemData == 1) content.top += Scaled(6);
-  if (dis->itemData == 5) content.bottom -= Scaled(6);
+  if (dis->itemData == 7) content.bottom -= Scaled(6);
   HBRUSH bg_brush = CreateSolidBrush(g_title_menu.bg);
   FillRect(dc, &rc, bg_brush);
   DeleteObject(bg_brush);
@@ -220,7 +230,8 @@ DWORD WINAPI TitleMenuDwmThread(LPVOID param) {
 // 在客户区物理坐标 (x, y) 处弹原生菜单（可为负、可超出窗口），
 // 返回选中的动作名；没选返回空串。模态循环期间 WM_MEASUREITEM /
 // WM_DRAWITEM 回到主窗口 MessageHandler 里画。
-std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized) {
+std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
+                          bool buttons_shown) {
   auto& st = g_title_menu;
   st.scale = GetDpiForWindow(owner) / 96.0;
   if (st.scale <= 0) st.scale = 1.0;
@@ -228,8 +239,11 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized) {
                  maximized ? 1 : 0, false};
   st.items[1] = {2002, L"最小化", nullptr, 2, false};
   st.items[2] = {0, nullptr, nullptr, -1, false};
-  st.items[3] = {2003, L"关闭窗口", L"收进托盘", 3, false};
-  st.items[4] = {2004, L"退出应用", L"关服务与托盘", 4, true};
+  st.items[3] = {2005, buttons_shown ? L"收起窗口按钮" : L"放出窗口按钮",
+                 L"标题两侧", buttons_shown ? 6 : 5, false};
+  st.items[4] = {0, nullptr, nullptr, -1, false};
+  st.items[5] = {2003, L"关闭窗口", L"收进托盘", 3, false};
+  st.items[6] = {2004, L"退出应用", L"关服务与托盘", 4, true};
   st.font = CreateFontW(-Scaled(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -239,7 +253,7 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized) {
                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                              DEFAULT_PITCH, L"Microsoft YaHei UI");
   HMENU menu = CreatePopupMenu();
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 7; i++) {
     MENUITEMINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA;
@@ -289,6 +303,8 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized) {
       return "close";
     case 2004:
       return "quit";
+    case 2005:
+      return "toggleButtons";
     default:
       return "";
   }

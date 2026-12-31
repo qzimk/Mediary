@@ -8,6 +8,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../imps/local_service.dart';
+import '../plat/dom.dart';
 import '../plat/tray.dart';
 import '../theme.dart';
 import '../ui/common.dart';
@@ -146,6 +147,11 @@ class _TitleBarState extends State<TitleBar>
   double? _visibleRight;
   static const double menuWidth = 216;
   bool _maximized = false;
+  // 2027-01-01 业主定：圆形窗口按钮默认不放出来，标题菜单里开关
+  // 放出/收起，选择持久化；菜单四项无论放不放都在。
+  bool _showButtons = lsGet('mediary.titleButtons.v1') == '1';
+  double get _groupWidth =>
+      _showButtons ? TitleBar.groupWidth : TitleBar.titleWidth;
   bool _hover = false;
   bool _nativeMenuOpen = false;
 
@@ -154,6 +160,7 @@ class _TitleBarState extends State<TitleBar>
 
   /// 最近一次布局的标题横坐标（左键点别处关菜单时判断点没点在标题上）。
   double _titleLeft = 0;
+  bool _downOnGroup = false;
   bool _refreshing = false;
   bool _refreshQueued = false;
   bool _refreshScheduled = false;
@@ -308,7 +315,7 @@ class _TitleBarState extends State<TitleBar>
           visibleLeftPhysical: bestLeftP,
           visibleRightPhysical: bestRightP,
           windowScale: dpr,
-          titleWidth: TitleBar.groupWidth,
+          titleWidth: _groupWidth,
           margin: TitleBar.titleLeftMargin,
         );
       }
@@ -385,6 +392,7 @@ class _TitleBarState extends State<TitleBar>
         'x': anchor.dx * uiScale * dpr,
         'y': anchor.dy * uiScale * dpr,
         'maximized': _maximized,
+        'buttonsShown': _showButtons,
         'bg': argb(Pal.bg3),
         'hover': argb(Color.alphaBlend(Pal.veilHover, Pal.bg3)),
         'chip': argb(Pal.bg2),
@@ -404,7 +412,9 @@ class _TitleBarState extends State<TitleBar>
         case 'toggleMaximize':
           await _toggleMaximize();
         case 'minimize':
-          await windowManager.minimize();
+          await _minimize();
+        case 'toggleButtons':
+          _toggleButtons();
         case 'close':
           await TrayBridge.hide();
         case 'quit':
@@ -428,6 +438,18 @@ class _TitleBarState extends State<TitleBar>
     }
   }
 
+  void _toggleButtons() {
+    setState(() => _showButtons = !_showButtons);
+    lsSet('mediary.titleButtons.v1', _showButtons ? '1' : '0');
+    _scheduleRefresh();
+  }
+
+  Future<void> _minimize() async {
+    try {
+      await windowManager.minimize();
+    } catch (_) {}
+  }
+
   Future<void> _quitApp() async {
     // 退出应用顺手关服务与托盘：先让索引服务自己收尾退出，
     // 再走托盘的 quit（销毁托盘图标、解除关窗拦截、销毁窗口）。
@@ -444,11 +466,17 @@ class _TitleBarState extends State<TitleBar>
   }
 
   Future<void> _toggleMaximize() async {
-    if (await windowManager.isMaximized()) {
-      await windowManager.unmaximize();
-    } else {
-      await windowManager.maximize();
-    }
+    // 维修（2027-01-01）：动作后主动刷新最大化态——个别平台
+    // onWindowMaximize/Unmaximize 不发，图标与菜单文案会停在旧态，
+    // 看起来像还原没生效。异常安静吞，不冒泡成未处理异步错误。
+    try {
+      if (await windowManager.isMaximized()) {
+        await windowManager.unmaximize();
+      } else {
+        await windowManager.maximize();
+      }
+    } catch (_) {}
+    _scheduleRefresh();
   }
 
   @override
@@ -481,11 +509,16 @@ class _TitleBarState extends State<TitleBar>
         // 免得关了又被它重新打开。
         return Listener(
           onPointerDown: (event) {
-            if (!controller.isOpen) return;
-            if (event.buttons != 1) return; // 只认左键
             final x = event.localPosition.dx;
             final onTitle =
-                x >= _titleLeft && x <= _titleLeft + TitleBar.groupWidth;
+                x >= _titleLeft && x <= _titleLeft + _groupWidth;
+            // 维修（2027-01-01）：按钮/标题在拖动手势子树内，点击带
+            // 一点位移就触发 onPanStart→startDragging，原生拖窗把
+            // 刚最大化的窗口拖回还原、最小化也被拖动吞掉。按下点在
+            // 标题组内就不许起拖/双击切换，动作只归按钮自己。
+            _downOnGroup = onTitle;
+            if (!controller.isOpen) return;
+            if (event.buttons != 1) return; // 只认左键
             if (!onTitle) {
               // 延到帧后关：指针按下派发途中同步拆浮层，命中测试/
               // 悬浮更新正在进行，异常一次就毒化 MouseTracker。
@@ -497,8 +530,8 @@ class _TitleBarState extends State<TitleBar>
           },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => unawaited(_startDragging()),
-            onDoubleTap: _toggleMaximize,
+            onPanStart: (_) { if (!_downOnGroup) unawaited(_startDragging()); },
+            onDoubleTap: () { if (!_downOnGroup) unawaited(_toggleMaximize()); },
             // 整个标题栏右键呼出同一菜单，菜单落在右键处。同样延到
             // 帧后开，不在指针派发途中建浮层。
             onSecondaryTapDown: (details) {
@@ -517,7 +550,7 @@ class _TitleBarState extends State<TitleBar>
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final centered =
-                      (constraints.maxWidth - TitleBar.groupWidth) / 2;
+                      (constraints.maxWidth - _groupWidth) / 2;
                   // 界面比例缩放时布局坐标是窗口逻辑坐标除以倍率，
                   // _titleX 按窗口坐标算的，要除回来（倍率 = MediaQuery
                   // dpr / View dpr，main builder 统一缩放留下的比值）。
@@ -526,8 +559,9 @@ class _TitleBarState extends State<TitleBar>
                   final groupX =
                       _titleX == null ? centered : _titleX! / uiScale;
                   final titleX = groupX +
-                      TitleBar.leftButtonsWidth +
-                      TitleBar.groupGap;
+                      (_showButtons
+                          ? TitleBar.leftButtonsWidth + TitleBar.groupGap
+                          : 0);
                   _titleLeft = groupX;
                   return Stack(
                     children: [
@@ -535,14 +569,15 @@ class _TitleBarState extends State<TitleBar>
                         left: groupX,
                         top: 0,
                         bottom: 0,
-                        width: TitleBar.groupWidth,
+                        width: _groupWidth,
                         child: Row(
                           children: [
+                            if (_showButtons) ...[
                             _circleButton(
                               icon: Icons.horizontal_rule,
                               label: '最小化',
                               onPressed: widget.onMinimize ??
-                                  () => windowManager.minimize(),
+                                  () => unawaited(_minimize()),
                             ),
                             const SizedBox(width: TitleBar.buttonGap),
                             _circleButton(
@@ -554,7 +589,9 @@ class _TitleBarState extends State<TitleBar>
                                   () => unawaited(_toggleMaximize()),
                             ),
                             const SizedBox(width: TitleBar.groupGap),
+                            ],
                             _titleButton(controller, titleX),
+                            if (_showButtons) ...[
                             const SizedBox(width: TitleBar.groupGap),
                             _circleButton(
                               icon: Icons.close,
@@ -562,6 +599,7 @@ class _TitleBarState extends State<TitleBar>
                               onPressed:
                                   widget.onClose ?? () => TrayBridge.hide(),
                             ),
+                            ],
                           ],
                         ),
                       ),
@@ -593,7 +631,15 @@ class _TitleBarState extends State<TitleBar>
         icon: Icons.horizontal_rule,
         label: '最小化',
         width: 204,
-        onPressed: () => windowManager.minimize(),
+        onPressed: () => unawaited(_minimize()),
+      ),
+      appMenuDivider(),
+      appMenuItem(
+        icon: _showButtons ? Icons.visibility_off : Icons.visibility,
+        label: _showButtons ? '收起窗口按钮' : '放出窗口按钮',
+        hint: '标题两侧',
+        width: 204,
+        onPressed: _toggleButtons,
       ),
       appMenuDivider(),
       appMenuItem(

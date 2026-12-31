@@ -120,10 +120,16 @@ bool FlutterWindow::OnCreate() {
         if (it != args->end()) {
           if (const auto* b = std::get_if<bool>(&it->second)) maximized = *b;
         }
+        bool buttons_shown = false;
+        auto bit = args->find(flutter::EncodableValue("buttonsShown"));
+        if (bit != args->end()) {
+          if (const auto* b = std::get_if<bool>(&bit->second))
+            buttons_shown = *b;
+        }
         const std::string action = ShowTitleMenu(
             GetHandle(), static_cast<int>(num("x") + (num("x") >= 0 ? 0.5 : -0.5)),
             static_cast<int>(num("y") + (num("y") >= 0 ? 0.5 : -0.5)),
-            maximized);
+            maximized, buttons_shown);
         if (action.empty()) {
           result->Success();
         } else {
