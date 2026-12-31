@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../design/tokens.dart';
 import '../theme.dart';
+import 'page_zoom.dart';
 
 /// 缩放档位。
 enum ViewFit {
@@ -91,7 +92,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
 
   double _scaleFor(ViewFit f) {
     final v = _viewport, c = _content;
-    if (c.width <= 0 || c.height <= 0 || v.width <= 0 || v.height <= 0) return 1;
+    if (c.width <= 0 || c.height <= 0 || v.width <= 0 || v.height <= 0)
+      return 1;
     switch (f) {
       case ViewFit.fit:
         return math.min(v.width / c.width, v.height / c.height);
@@ -143,11 +145,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     final s2 = ns.clamp(widget.minScale, widget.maxScale);
     if ((s2 - _s).abs() < 1e-6) return;
     final k = s2 / _s;
-    // 锚点在内容坐标系里的位置缩放前后保持一致。
-    _o = Offset(
-      anchor.dx - (anchor.dx - _o.dx) * k,
-      anchor.dy - (anchor.dy - _o.dy) * k,
-    );
+    // 锚点下的内容点缩放前后钉在同一视口坐标（page_zoom 纯函数）。
+    _o = zoomAnchorOffset(offset: _o, anchor: anchor, k: k);
     _s = s2;
     _fit = null;
     _clampOffset();
@@ -157,7 +156,7 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
   void _onSignal(PointerSignalEvent e) {
     if (e is! PointerScrollEvent) return;
     // 不同鼠标一格滚 53 或 120 单位，线性步进会一格跳太狠，用指数曲线。
-    final factor = math.exp(-e.scrollDelta.dy * 0.0022).clamp(0.5, 2.0);
+    final factor = wheelZoomFactor(e.scrollDelta.dy);
     _scaleTo(_s * factor, e.localPosition);
   }
 
@@ -224,7 +223,9 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
             Positioned.fill(
               child: ClipRect(
                 child: MouseRegion(
-                  cursor: _dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                  cursor: _dragging
+                      ? SystemMouseCursors.grabbing
+                      : SystemMouseCursors.grab,
                   child: Listener(
                     onPointerSignal: _onSignal,
                     child: GestureDetector(
@@ -274,11 +275,20 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     final pct = (_pct * 100).round();
     return Row(
       children: [
-        _VChip(label: '适应', active: _fit == ViewFit.fit, onTap: () => _apply(ViewFit.fit)),
+        _VChip(
+            label: '适应',
+            active: _fit == ViewFit.fit,
+            onTap: () => _apply(ViewFit.fit)),
         const SizedBox(width: 4),
-        _VChip(label: '1:1', active: _fit == ViewFit.actual, onTap: () => _apply(ViewFit.actual)),
+        _VChip(
+            label: '1:1',
+            active: _fit == ViewFit.actual,
+            onTap: () => _apply(ViewFit.actual)),
         const SizedBox(width: 4),
-        _VChip(label: '填充', active: _fit == ViewFit.fill, onTap: () => _apply(ViewFit.fill)),
+        _VChip(
+            label: '填充',
+            active: _fit == ViewFit.fill,
+            onTap: () => _apply(ViewFit.fill)),
         const SizedBox(width: 8),
         Container(
           height: 30,
@@ -291,7 +301,10 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
           ),
           child: Text(
             '$pct%',
-            style: TextStyle(fontSize: 12, color: Pal.text, fontFeatures: [FontFeature.tabularFigures()]),
+            style: TextStyle(
+                fontSize: 12,
+                color: Pal.text,
+                fontFeatures: [FontFeature.tabularFigures()]),
           ),
         ),
       ],
@@ -300,7 +313,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
 }
 
 class _VChip extends StatelessWidget {
-  const _VChip({required this.label, required this.active, required this.onTap});
+  const _VChip(
+      {required this.label, required this.active, required this.onTap});
   final String label;
   final bool active;
   final VoidCallback onTap;
@@ -320,7 +334,8 @@ class _VChip extends StatelessWidget {
         ),
         child: Text(
           label,
-          style: TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text),
+          style:
+              TextStyle(fontSize: 12, color: active ? Pal.accent2 : Pal.text),
         ),
       ),
     );

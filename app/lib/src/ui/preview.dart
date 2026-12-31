@@ -52,6 +52,7 @@ import 'preview_3d.dart';
 import 'resizable_pane.dart';
 import 'scroll_memory.dart';
 import 'thumb_pace.dart';
+import 'page_zoom.dart';
 import 'viewer_surface.dart';
 
 /// ------------------------------------------------------------
@@ -98,6 +99,11 @@ class PreviewOverlay extends StatefulWidget {
   /// Esc 优先退出应用内全屏：全屏中返回 true（已处理），否则 false，
   /// 由 shell 继续走关闭影幕。影幕关着时为 null。
   static bool Function()? onEscapeKey;
+
+  /// 文档放映翻页键优先于影幕切文件：放映中的方向键/空格/PageUp/
+  /// PageDown/Home/End 先给当前文档翻页（PowerPoint 放映口径），
+  /// 返回 true 表示已处理；无文档放映时为 null，方向键照常切文件。
+  static bool Function(LogicalKeyboardKey key)? onPageKey;
 
   @override
   State<PreviewOverlay> createState() => _PreviewOverlayState();
@@ -1083,6 +1089,9 @@ class _NavButton extends StatelessWidget {
 /// stage dispatch
 /// ------------------------------------------------------------
 class PreviewStage extends StatelessWidget {
+  /// 取证/测试通道：注入假 PdfDoc 验放映 UI（云端无 pdfium 时
+  /// 真文档进不了影幕）。只在测试里赋值，正式路径为 null。
+  static PdfDoc? debugPdfDoc;
   const PreviewStage({
     super.key,
     required this.lib,
@@ -3106,6 +3115,15 @@ class _PdfStageState extends State<_PdfStage> {
   final Set<int> _builtLogged = <int>{};
 
   double _zoom = 1;
+
+  /// 放映模式（2026-12-31 业主定）：PDF/PPT/DOC 系列统一一页一页
+  /// 呈现、整页适配窗口、翻页按钮+键盘翻页；关掉回连续滚动阅读。
+  bool _slideshow = true;
+
+  /// 放映页内缩放（相对整页适配，1 = 适配）与页左上角视口坐标。
+  double _slideZoom = 1;
+  Offset _slideOffset = Offset.zero;
+  Offset? _doubleTapAt;
   double _pageW = 480;
   double _fitW = 480;
   Size _boxSize = Size.zero;
@@ -3138,10 +3156,89 @@ class _PdfStageState extends State<_PdfStage> {
   @override
   void initState() {
     super.initState();
+    PreviewOverlay.onPageKey = _onPageKey;
     _init();
   }
 
+  /// 放映翻页键。页码输入聚焦时不抢键（方向键要改数字）。
+  bool _onPageKey(LogicalKeyboardKey key) {
+    if (!_slideshow || _doc == null || _pageFocus.hasFocus) return false;
+    final count = _doc!.info.pageCount;
+    switch (key) {
+      case LogicalKeyboardKey.arrowRight:
+      case LogicalKeyboardKey.arrowDown:
+      case LogicalKeyboardKey.pageDown:
+      case LogicalKeyboardKey.space:
+        _goPage(_current + 1);
+        return true;
+      case LogicalKeyboardKey.arrowLeft:
+      case LogicalKeyboardKey.arrowUp:
+      case LogicalKeyboardKey.pageUp:
+        _goPage(_current - 1);
+        return true;
+      case LogicalKeyboardKey.home:
+        _goPage(0);
+        return true;
+      case LogicalKeyboardKey.end:
+        _goPage(count - 1);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// 放映翻页：钳制、回整页适配、排当前页渲染。
+  void _goPage(int index) {
+    final doc = _doc;
+    if (doc == null) return;
+    final next = index.clamp(0, doc.info.pageCount - 1);
+    setState(() {
+      _current = next;
+      _slideZoom = 1;
+      _zoom = 1;
+    });
+    if (!_pageFocus.hasFocus) _pageCtl.text = '${next + 1}';
+    if (!_slideshow) {
+      final v = _scroll;
+      if (v != null && v.hasClients) {
+        v.jumpTo(pdfPageOffset(ratios: [
+          for (var i = 0; i < doc.info.pageCount; i++) doc.info.sizeOf(i).ratio
+        ], pageW: _pageW, index: next, gap: _gap)
+            .clamp(0.0, v.position.maxScrollExtent));
+      }
+    }
+    _requestPage(next);
+    _pump();
+  }
+
+  /// 放映页内缩放：锚点下内容点不动（page_zoom 公式），
+  /// 平移严格夹取不飞出；缩回适配档自动居中。
+  void _slideZoomTo(double z,
+      {Offset? anchor, required Size viewport, required Size fit}) {
+    final next = z.clamp(0.5, 4.0);
+    if ((next - _slideZoom).abs() < 0.001) return;
+    final point = anchor ?? Offset(viewport.width / 2, viewport.height / 2);
+    final k = next / _slideZoom;
+    final scaled = Size(fit.width * next, fit.height * next);
+    setState(() {
+      _slideOffset = clampPageOffset(
+        offset: zoomAnchorOffset(offset: _slideOffset, anchor: point, k: k),
+        viewport: viewport,
+        scaled: scaled,
+      );
+      _slideZoom = next;
+      _zoom = next;
+    });
+    _scheduleRerender();
+  }
+
   Future<void> _init() async {
+    final debugDoc = PreviewStage.debugPdfDoc;
+    if (debugDoc != null) {
+      _doc = debugDoc;
+      _scroll = ScrollController()..addListener(_onScroll);
+      return;
+    }
     // 浏览器：系统自带阅读器最省事，也不需要往包里塞渲染引擎。
     if (!pdfAvailable) {
       if (supportsEmbeddedViews) {
@@ -3221,6 +3318,9 @@ class _PdfStageState extends State<_PdfStage> {
   @override
   void dispose() {
     _gone = true;
+    if (PreviewOverlay.onPageKey == _onPageKey) {
+      PreviewOverlay.onPageKey = null;
+    }
     _rerenderTimer?.cancel();
     _scroll?.dispose();
     _hScroll.dispose();
@@ -3424,6 +3524,10 @@ class _PdfStageState extends State<_PdfStage> {
     }
     final idx = (n - 1).clamp(0, doc.info.pageCount - 1);
     _pageCtl.text = '${idx + 1}';
+    if (_slideshow) {
+      _goPage(idx);
+      return;
+    }
     if (v != null && v.hasClients) {
       final off = pdfPageOffset(
         ratios: [
@@ -3550,6 +3654,7 @@ class _PdfStageState extends State<_PdfStage> {
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints box) {
+        if (_slideshow) return _slideshowLayout(context, doc, box);
         const padH = 32.0;
         // 右侧 24 滑轨 + 2 右缘在视口外（与文稿影幕同一口径），
         // 内容视口不含轨道，页宽/锚点都按内容宽算。
@@ -3605,9 +3710,7 @@ class _PdfStageState extends State<_PdfStage> {
                           }
                           return;
                         }
-                        final factor = math
-                            .exp(-e.scrollDelta.dy * 0.0022)
-                            .clamp(0.5, 2.0);
+                        final factor = wheelZoomFactor(e.scrollDelta.dy);
                         _setZoom(_zoom * factor, anchor: e.localPosition);
                       },
                       child: GestureDetector(
@@ -3678,6 +3781,111 @@ class _PdfStageState extends State<_PdfStage> {
     );
   }
 
+  /// 放映：一页完整适配窗口，翻页按钮/键盘/单击下一页，
+  /// 滚轮锚光标缩放、双击适配↔200%、拖动平移严格夹取。
+  Widget _slideshowLayout(
+      BuildContext context, PdfDoc doc, BoxConstraints box) {
+    const barH = 64.0;
+    final viewport = Size(box.maxWidth, math.max(160.0, box.maxHeight - barH));
+    final ratio = doc.info.sizeOf(_current).ratio;
+    final fit = fitPageSize(viewport: viewport, ratio: ratio);
+    _fitW = fit.width;
+    _pageW = fit.width * _slideZoom;
+    _zoom = _slideZoom;
+    _boxSize = viewport;
+    _dpr = MediaQuery.devicePixelRatioOf(context);
+    final wantPx = _wantRenderPx();
+    if (_renderW == 0) {
+      _renderW = wantPx;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _markPagesStale();
+      });
+    }
+    final scaled = Size(fit.width * _slideZoom, fit.height * _slideZoom);
+    // 适配及以下居中；放大后夹回合法范围（窗口变尺寸也不飞出）。
+    _slideOffset = clampPageOffset(
+        offset: _slideZoom <= 1
+            ? Offset((viewport.width - scaled.width) / 2,
+                (viewport.height - scaled.height) / 2)
+            : _slideOffset,
+        viewport: viewport,
+        scaled: scaled);
+    _requestPage(_current);
+    _pump();
+    final img = _pages[_current];
+    final page = img == null
+        ? _PdfPageBox(
+            width: fit.width,
+            height: fit.height,
+            index: _current + 1,
+            total: doc.info.pageCount)
+        : Container(
+            width: fit.width,
+            height: fit.height,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: Pal.paper,
+              borderRadius: BorderRadius.circular(Radii.card),
+              boxShadow: [
+                BoxShadow(
+                    color: Pal.shadow, blurRadius: 14, offset: Offset(0, 4))
+              ],
+            ),
+            child: RawImage(
+                image: img,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.medium),
+          );
+    return Column(
+      children: [
+        SizedBox(
+          height: viewport.height,
+          child: ClipRect(
+            child: Listener(
+              onPointerSignal: (e) {
+                if (e is! PointerScrollEvent) return;
+                _slideZoomTo(_slideZoom * wheelZoomFactor(e.scrollDelta.dy),
+                    anchor: e.localPosition, viewport: viewport, fit: fit);
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (_slideZoom <= 1) _goPage(_current + 1);
+                },
+                onDoubleTapDown: (d) => _doubleTapAt = d.localPosition,
+                onDoubleTap: () => _slideZoomTo(_slideZoom > 1 ? 1 : 2,
+                    anchor: _doubleTapAt, viewport: viewport, fit: fit),
+                onPanUpdate: (d) {
+                  if (_slideZoom <= 1) return;
+                  setState(() {
+                    _slideOffset = clampPageOffset(
+                        offset: _slideOffset + d.delta,
+                        viewport: viewport,
+                        scaled: scaled);
+                  });
+                },
+                child: Stack(
+                  children: [
+                    Positioned(
+                      left: _slideOffset.dx,
+                      top: _slideOffset.dy,
+                      child: Transform.scale(
+                        scale: _slideZoom,
+                        alignment: Alignment.topLeft,
+                        child: page,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        _bar(doc, viewport: viewport, fit: fit),
+      ],
+    );
+  }
+
   Widget _pageItem(PdfDoc doc, int i) {
     final size = doc.info.sizeOf(i);
     final h = _pageW * size.ratio;
@@ -3730,11 +3938,21 @@ class _PdfStageState extends State<_PdfStage> {
     );
   }
 
-  Widget _bar(PdfDoc doc) {
+  Widget _bar(PdfDoc doc, {Size? viewport, Size? fit}) {
     return Container(
       padding: const EdgeInsets.fromLTRB(32, 6, 26, 10),
       child: Row(
         children: [
+          _iconBtn(Icons.chevron_left, '上一页',
+              _current > 0 ? () => _goPage(_current - 1) : null),
+          const SizedBox(width: 2),
+          _iconBtn(
+              Icons.chevron_right,
+              '下一页',
+              _current < doc.info.pageCount - 1
+                  ? () => _goPage(_current + 1)
+                  : null),
+          const SizedBox(width: 8),
           // 左下页码可直接输入跳转（回车生效、超限钳制），
           // 后面跟总页数；聚焦全选方便覆盖重打。
           SizedBox(
@@ -3789,10 +4007,47 @@ class _PdfStageState extends State<_PdfStage> {
           const SizedBox(width: 10),
           Text('${(_zoom * 100).round()}%',
               style: TextStyle(fontSize: 10, color: Pal.text4)),
+          const SizedBox(width: 10),
+          Text(_slideshow ? '单击/方向键下一页 · 滚轮缩放 · 双击适配' : '滚轮缩放 · Shift+滚轮翻页',
+              style: TextStyle(fontSize: 10, color: Pal.text4)),
           const Spacer(),
-          _iconBtn(Icons.remove, '缩小', () => _setZoom(_zoom / 1.25)),
+          _modeChip('放映', _slideshow, () {
+            setState(() {
+              _slideshow = true;
+              _slideZoom = 1;
+              _zoom = 1;
+            });
+          }),
+          const SizedBox(width: 4),
+          _modeChip('阅读', !_slideshow, () {
+            setState(() => _slideshow = false);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final v = _scroll;
+              if (v != null && v.hasClients) {
+                v.jumpTo(pdfPageOffset(ratios: [
+                  for (var i = 0; i < doc.info.pageCount; i++)
+                    doc.info.sizeOf(i).ratio
+                ], pageW: _pageW, index: _current, gap: _gap)
+                    .clamp(0.0, v.position.maxScrollExtent));
+              }
+            });
+          }),
+          const SizedBox(width: 10),
+          _iconBtn(
+              Icons.remove,
+              '缩小',
+              () => _slideshow && viewport != null && fit != null
+                  ? _slideZoomTo(_slideZoom / 1.25,
+                      viewport: viewport, fit: fit)
+                  : _setZoom(_zoom / 1.25)),
           const SizedBox(width: 2),
-          _iconBtn(Icons.add, '放大', () => _setZoom(_zoom * 1.25)),
+          _iconBtn(
+              Icons.add,
+              '放大',
+              () => _slideshow && viewport != null && fit != null
+                  ? _slideZoomTo(_slideZoom * 1.25,
+                      viewport: viewport, fit: fit)
+                  : _setZoom(_zoom * 1.25)),
           if (widget.item.absPath != null) ...[
             const SizedBox(width: 10),
             TextButton(
@@ -3805,7 +4060,7 @@ class _PdfStageState extends State<_PdfStage> {
     );
   }
 
-  Widget _iconBtn(IconData icon, String tip, VoidCallback onTap) {
+  Widget _iconBtn(IconData icon, String tip, VoidCallback? onTap) {
     return Tooltip(
       message: tip,
       child: InkWell(
@@ -3814,8 +4069,28 @@ class _PdfStageState extends State<_PdfStage> {
         child: SizedBox(
           width: 26,
           height: 26,
-          child: Icon(icon, size: 15, color: Pal.text2),
+          child: Icon(icon,
+              size: 15, color: onTap == null ? Pal.text4 : Pal.text2),
         ),
+      ),
+    );
+  }
+
+  Widget _modeChip(String label, bool active, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? Pal.outline : Pal.veilStrong,
+          borderRadius: BorderRadius.circular(Radii.control),
+          border: Border.all(color: active ? Pal.accentLine : Pal.veilPress),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 11, color: active ? Pal.accent2 : Pal.text2)),
       ),
     );
   }
@@ -5947,7 +6222,42 @@ class _DeckStageState extends State<_DeckStage> {
   @override
   void initState() {
     super.initState();
+    PreviewOverlay.onPageKey = _onPageKey;
     _load();
+  }
+
+  bool _onPageKey(LogicalKeyboardKey key) {
+    final deck = _deck;
+    if (deck == null) return false;
+    switch (key) {
+      case LogicalKeyboardKey.arrowRight:
+      case LogicalKeyboardKey.arrowDown:
+      case LogicalKeyboardKey.pageDown:
+      case LogicalKeyboardKey.space:
+        _go(_page + 1);
+        return true;
+      case LogicalKeyboardKey.arrowLeft:
+      case LogicalKeyboardKey.arrowUp:
+      case LogicalKeyboardKey.pageUp:
+        _go(_page - 1);
+        return true;
+      case LogicalKeyboardKey.home:
+        _go(0);
+        return true;
+      case LogicalKeyboardKey.end:
+        _go(deck.slides.length - 1);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (PreviewOverlay.onPageKey == _onPageKey) {
+      PreviewOverlay.onPageKey = null;
+    }
+    super.dispose();
   }
 
   @override
@@ -6501,15 +6811,15 @@ class _MessageStage extends StatelessWidget {
     final note = kEbookExts.contains(item.ext)
         ? '电子书暂无内置阅读器，不伪造呈现；用 Calibre / Kindle 等阅读软件打开。'
         : switch (item.kind) {
-      MediaKind.office =>
-        'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造呈现；用 Word / Excel / PowerPoint 打开可保留完整排版。',
-      MediaKind.model => '内置 3D 查看只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
-      MediaKind.design =>
-        'PSD / AI / Figma 是分层源文件，需要对应的设计工具打开。Mediary 只保留索引、标签与所在集合。',
-      MediaKind.archive => '压缩包只索引外层信息，不展开内部文件，以免在你不知情时解压写入磁盘。',
-      MediaKind.font => '字体文件已记录格式。呈现会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
-      MediaKind.binary => '可执行文件与磁盘镜像只做索引，不运行、不解析。',
-      _ => '这个格式还没有可用的渲染器。文件已经被索引与归类，可以复制路径用熟悉的软件打开。',
+            MediaKind.office =>
+              'Office 文档已完成索引与元数据读取。浏览器不能稳定渲染分页版式，因此这里不伪造呈现；用 Word / Excel / PowerPoint 打开可保留完整排版。',
+            MediaKind.model => '内置 3D 查看只解析 stl / obj / glb；这个格式需要对应的三维软件打开。',
+            MediaKind.design =>
+              'PSD / AI / Figma 是分层源文件，需要对应的设计工具打开。Mediary 只保留索引、标签与所在集合。',
+            MediaKind.archive => '压缩包只索引外层信息，不展开内部文件，以免在你不知情时解压写入磁盘。',
+            MediaKind.font => '字体文件已记录格式。呈现会加载可执行字体资源，MVP 暂不自动执行，避免不必要的代码执行面。',
+            MediaKind.binary => '可执行文件与磁盘镜像只做索引，不运行、不解析。',
+            _ => '这个格式还没有可用的渲染器。文件已经被索引与归类，可以复制路径用熟悉的软件打开。',
           };
     return Center(
       child: Padding(
@@ -6576,8 +6886,7 @@ class _MessageStage extends StatelessWidget {
               const SizedBox(height: 16),
               TextButton(
                 onPressed: () => openItemExternally(item.absPath),
-                child: const Text('用系统程序打开',
-                    style: TextStyle(fontSize: 12)),
+                child: const Text('用系统程序打开', style: TextStyle(fontSize: 12)),
               ),
             ],
           ],
