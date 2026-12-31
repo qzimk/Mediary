@@ -4813,7 +4813,7 @@ class _AudioStageState extends State<_AudioStage> {
   }
 
   /// 三点菜单围绕播放队列（2026-12-28 用户定）：下一首 / 加入队列 /
-  /// 加入命名队列 / 推荐加入 / 查看队列。文件类动作不在这里。
+  /// 加入已有队列 / 推荐加入 / 查看队列。文件类动作不在这里。
   Widget _moreButton() {
     PlayQueueStore.i.load();
     final named = PlayQueueStore.i.queues;
@@ -4835,7 +4835,7 @@ class _AudioStageState extends State<_AudioStage> {
         SubmenuButton(
           style: menuItemStyle().copyWith(
             padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+                EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
             minimumSize: const WidgetStatePropertyAll(Size(228, 38)),
             textStyle: WidgetStatePropertyAll(
                 TextStyle(fontSize: 13, color: Pal.text2)),
@@ -4858,7 +4858,8 @@ class _AudioStageState extends State<_AudioStage> {
               }),
             item(Icons.add_rounded, '新建队列并加入', _createNamedWithItem),
           ],
-          child: Text('加入命名队列', style: Tx.body2),
+          child: Text('加入已有队列',
+              style: TextStyle(fontSize: 13, color: Pal.text2)),
         ),
         item(Icons.auto_awesome_outlined, '推荐相关加入队列', _recommendDialog),
         appMenuDivider(),
