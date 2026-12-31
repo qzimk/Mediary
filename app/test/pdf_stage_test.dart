@@ -32,7 +32,8 @@ MediaItem _pdfItem(String absPath) => MediaItem(
       absPath: absPath,
     );
 
-Future<void> _pump(WidgetTester tester, MediaItem item) async {
+Future<void> _pump(WidgetTester tester, MediaItem item,
+    {bool slideshow = true}) async {
   await tester.pumpWidget(
     MaterialApp(
       theme: mediaryTheme(),
@@ -41,6 +42,7 @@ Future<void> _pump(WidgetTester tester, MediaItem item) async {
           width: 1000,
           height: 640,
           child: PreviewStage(
+            docSlideshow: slideshow,
             lib: Library(ThumbEngine()),
             item: item,
             thumbs: ThumbEngine(),
@@ -186,9 +188,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    // 放映底栏：翻页按钮 + 页码 + 模式切换都在。
+    // 放映底栏：翻页按钮 + 页码都在（模式 Tab 已上移影幕顶层）。
     expect(find.byIcon(Icons.chevron_right), findsOneWidget);
-    expect(find.text('放映'), findsOneWidget);
+    expect(find.text('放映'), findsNothing);
     expect(find.text('/ 3'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
 
@@ -221,7 +223,7 @@ void main() {
     await tester.pump(const Duration(seconds: 9));
   });
 
-  testWidgets('双模式 Tab：阅读连续滚动、切换保页保缩放、模式记住（截图）', (tester) async {
+  testWidgets('顶层模式下传：阅读连续滚动、切换保页（截图）', (tester) async {
     lsSet('mediary.doc.mode.v1', 'slideshow');
     PreviewStage.debugPdfDoc = _FakeDoc();
     addTearDown(() => PreviewStage.debugPdfDoc = null);
@@ -231,20 +233,18 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 300)));
     await tester.pump();
 
-    // 顶部双 Tab 与外层页签分层：放映/阅读都在文档区。
-    expect(find.byKey(const ValueKey('docMode-放映')), findsOneWidget);
-    expect(find.byKey(const ValueKey('docMode-阅读')), findsOneWidget);
+    // 文档区不再有内部双 Tab，模式由顶层影幕 Tab 下传。
+    expect(find.text('阅读'), findsNothing);
     expect(find.byType(ListView), findsNothing);
 
-    // 翻到第 2 页后切阅读：连续滚动叠页、页码保留、模式落盘。
+    // 翻到第 2 页后切阅读（重建同舞台、模式变）：连续滚动、页码保留。
     await tester.tap(find.byIcon(Icons.chevron_right));
     await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('docMode-阅读')));
+    await _pump(tester, _pdfItem(r'C:\nope\deck.pdf'), slideshow: false);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byType(ListView), findsOneWidget);
     expect(find.text('/ 3'), findsOneWidget);
-    expect(lsGet('mediary.doc.mode.v1'), 'reading');
 
     await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 300)));
@@ -257,11 +257,10 @@ void main() {
         isTrue);
     await tester.pump();
 
-    // 切回放映：一页呈现、模式落盘。
-    await tester.tap(find.byKey(const ValueKey('docMode-放映')));
+    // 切回放映：一页呈现。
+    await _pump(tester, _pdfItem(r'C:\nope\deck.pdf'), slideshow: true);
     await tester.pump();
     expect(find.byType(ListView), findsNothing);
-    expect(lsGet('mediary.doc.mode.v1'), 'slideshow');
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 9));

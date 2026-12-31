@@ -161,6 +161,15 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
       item.ext == 'md' ||
       item.ext == 'markdown';
 
+  /// 分页文档（PDF + 演示稿/分页文档转换链）：顶层 Tab 用
+  /// 「放映/阅读」替换「呈现」，共四 Tab，不再双层 Tab。
+  static bool _isPagedDoc(MediaItem item) =>
+      item.kind == MediaKind.pdf ||
+      (item.kind == MediaKind.office && kShowcaseExts.contains(item.ext));
+
+  /// 文档模式由顶层 Tab 决定（放映=true），全局记住。
+  bool _docSlideshow = lsGet('mediary.doc.mode.v1') != 'reading';
+
   @override
   void initState() {
     super.initState();
@@ -179,6 +188,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     if (savedW != null && savedW.isFinite) {
       _railW = savedW.clamp(_railMinW, _railMaxW);
     }
+    if (_isPagedDoc(_item) && !_docSlideshow) _tab = 4;
     _scheduleCenter();
     _stageNext();
     _checkMissing(_item);
@@ -215,6 +225,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
       _checkMissing(_item);
       _scheduleCenter();
       if (_tab == 3 && !_isMd(_item)) _tab = 0;
+      if (_tab == 4 && !_isPagedDoc(_item)) _tab = 0;
     }
   }
 
@@ -237,6 +248,10 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
     setState(() {
       _tab = tab;
       if (tab == 1) _infoBuilt = true;
+      if (tab == 0 || tab == 4) {
+        _docSlideshow = tab == 0;
+        lsSet('mediary.doc.mode.v1', _docSlideshow ? 'slideshow' : 'reading');
+      }
     });
   }
 
@@ -373,19 +388,26 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // .md：渲染/源码挂最上面标签页，与关联同级，
-                      // 删内部切换（2026-12-28 业主定）。
-                      _tabButton(_isMd(item) ? '渲染' : '呈现', 0),
-                      if (_isMd(item)) ...[
+                      // 分页文档：放映/阅读替换呈现，共四 Tab（不双层）。
+                      // .md：渲染/源码挂最上面标签页，与关联同级。
+                      // 其余文件：呈现/关联/推荐。
+                      if (_isPagedDoc(item)) ...[
+                        _tabButton('放映', 0),
                         const SizedBox(width: 2),
-                        _tabButton('源码', 3),
+                        _tabButton('阅读', 4),
+                      ] else ...[
+                        _tabButton(_isMd(item) ? '渲染' : '呈现', 0),
+                        if (_isMd(item)) ...[
+                          const SizedBox(width: 2),
+                          _tabButton('源码', 3),
+                        ],
                       ],
                       const SizedBox(width: 2),
                       _tabButton('关联', 1),
                       const SizedBox(width: 2),
-                      // 推荐 Tab 前瞻（0.4→0.5）：Tab 本身显式存在带徽标，
-                      // 点开讲清首版源与署名纪律，不是死控件。
-                      _tabButton('推荐', 2, badge: recommendPreview.badge),
+                      // 推荐 Tab 前瞻：Tab 不带徽标（撑宽破坏统一性，
+                      // 见设计系统版本前瞻），徽标在页内标题旁。
+                      _tabButton('推荐', 2),
                     ],
                   ),
                 ),
@@ -393,7 +415,8 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
               Expanded(
                 key: const ValueKey('stageExpanded'),
                 child: IndexedStack(
-                  index: _tab,
+                  // 放映(0)/阅读(4) 共用同一舞台实例，只换模式。
+                  index: _tab == 4 ? 0 : _tab,
                   sizing: StackFit.expand,
                   children: [
                     Stack(
@@ -404,6 +427,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
                               : const EdgeInsets.fromLTRB(56, 14, 56, 18),
                           child: PreviewStage(
                             key: ValueKey(item.id),
+                            docSlideshow: _docSlideshow,
                             lib: widget.lib,
                             item: item,
                             thumbs: widget.thumbs,
@@ -619,7 +643,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   ///
   /// 不用 TabBar：那是 Material 的页签，自带 48 的分割与一整套主题色，
   /// 放进灯箱这块黑底上会多出一条谁也没要的横线。这里只要两颗字。
-  Widget _tabButton(String label, int index, {String? badge}) {
+  Widget _tabButton(String label, int index) {
     final active = _tab == index;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -631,23 +655,14 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.2,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                      color: active ? Pal.text : Pal.text3,
-                    ),
-                  ),
-                  if (badge != null) ...[
-                    const SizedBox(width: 5),
-                    PreviewBadge(label: badge),
-                  ],
-                ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.2,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  color: active ? Pal.text : Pal.text3,
+                ),
               ),
               const SizedBox(height: 6),
               AnimatedContainer(
@@ -1165,11 +1180,15 @@ class PreviewStage extends StatelessWidget {
     required this.onIndex,
     required this.onOpenExternal,
     this.docSource = false,
+    this.docSlideshow = true,
   });
   final Library lib;
 
   /// .md 源码标签页：文稿舞台直接显源码（顶层标签控制，无内部切换）。
   final bool docSource;
+
+  /// 分页文档模式（顶层放映/阅读 Tab 决定）：true 一页一页，false 连续滚动。
+  final bool docSlideshow;
   final MediaItem item;
   final ThumbEngine thumbs;
 
@@ -1231,7 +1250,7 @@ class PreviewStage extends StatelessWidget {
           onIndex: onIndex,
         );
       case MediaKind.pdf:
-        return _PdfStage(item: item);
+        return _PdfStage(item: item, slideshow: docSlideshow);
       case MediaKind.html:
         return _HtmlStage(item: item);
       case MediaKind.model:
@@ -1258,6 +1277,7 @@ class PreviewStage extends StatelessWidget {
         }.contains(item.ext)) {
           return _ConvertedDeckStage(
             item: item,
+            slideshow: docSlideshow,
             selfRenderFallback: const {'pptx', 'ppsx'}.contains(item.ext),
             prewarmNext: _nextDeckAfter(item),
           );
@@ -3146,8 +3166,11 @@ double pdfPageOffset({
 /// 这里不做「整份文档一次画完」：页面按需渲染、可见的几张优先，其余保持
 /// 与真实页面同形的占位——占位上写第几页、等了多久，不写「请稍候」。
 class _PdfStage extends StatefulWidget {
-  const _PdfStage({required this.item});
+  const _PdfStage({required this.item, this.slideshow = true});
   final MediaItem item;
+
+  /// 顶层放映/阅读 Tab 决定，不再有文档区内部双 Tab。
+  final bool slideshow;
   @override
   State<_PdfStage> createState() => _PdfStageState();
 }
@@ -3180,11 +3203,8 @@ class _PdfStageState extends State<_PdfStage> {
 
   double _zoom = 1;
 
-  /// 文档双模式 Tab（2026-12-31 业主定）：「放映」一页一页翻页，
-  /// 「阅读」竖向连续滚动叠页。模式全局记住（lsGet/lsSet），
-  /// 切换保留当前页与缩放。外层影幕 Tab（呈现/关联/推荐）不动，
-  /// 这组只在文档呈现区顶部，与之分层不打架。
-  bool _slideshow = lsGet('mediary.doc.mode.v1') != 'reading';
+  /// 文档模式由顶层影幕 Tab（放映/阅读）决定，切换保留当前页与缩放。
+  late bool _slideshow = widget.slideshow;
 
   /// 放映页内缩放（相对整页适配，1 = 适配）与页左上角视口坐标。
   double _slideZoom = 1;
@@ -3226,10 +3246,15 @@ class _PdfStageState extends State<_PdfStage> {
     _init();
   }
 
-  /// 模式 Tab 切换：保当前页与缩放，模式全局记住。
-  void _setMode(bool slideshow, PdfDoc doc) {
+  @override
+  void didUpdateWidget(covariant _PdfStage old) {
+    super.didUpdateWidget(old);
+    if (old.slideshow != widget.slideshow) _setMode(widget.slideshow, _doc);
+  }
+
+  /// 顶层 Tab 切换模式：保当前页与缩放（落盘在外层 Tab 处）。
+  void _setMode(bool slideshow, PdfDoc? doc) {
     if (_slideshow == slideshow) return;
-    lsSet('mediary.doc.mode.v1', slideshow ? 'slideshow' : 'reading');
     setState(() {
       _slideshow = slideshow;
       if (slideshow) {
@@ -3240,7 +3265,7 @@ class _PdfStageState extends State<_PdfStage> {
         _zoom = _slideZoom.clamp(0.6, 3.0);
       }
     });
-    if (!slideshow) {
+    if (!slideshow && doc != null) {
       // 阅读布局落地后滚到当前页顶（_pageW 已按新缩放重算）。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final v = _scroll;
@@ -3253,52 +3278,6 @@ class _PdfStageState extends State<_PdfStage> {
     }
     _requestPage(_current);
     _pump();
-  }
-
-  /// 文档区顶部双模式 Tab：字 + 2px 指示条，与外层影幕页签同口径。
-  Widget _modeTabs(PdfDoc doc) {
-    Widget tab(String label, bool active, VoidCallback onTap) {
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          key: ValueKey('docMode-$label'),
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(label,
-                  style: TextStyle(
-                      fontSize: 12,
-                      height: 1.2,
-                      fontWeight:
-                          active ? FontWeight.w600 : FontWeight.w400,
-                      color: active ? Pal.text : Pal.text3)),
-              const SizedBox(height: 6),
-              AnimatedContainer(
-                duration: Motion.tap,
-                curve: Motion.standard,
-                width: 18,
-                height: 2,
-                decoration: BoxDecoration(
-                  color: active ? Pal.accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(1),
-                ),
-              ),
-            ]),
-          ),
-        ),
-      );
-    }
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 2, 22, 0),
-      child: Row(children: [
-        tab('放映', _slideshow, () => _setMode(true, doc)),
-        const SizedBox(width: 2),
-        tab('阅读', !_slideshow, () => _setMode(false, doc)),
-      ]),
-    );
   }
 
   /// 键盘：放映翻页、阅读滚动（不抢翻页）。页码聚焦时不抢键。
@@ -3848,7 +3827,6 @@ class _PdfStageState extends State<_PdfStage> {
         }
         return Column(
           children: [
-            _modeTabs(doc),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3999,7 +3977,6 @@ class _PdfStageState extends State<_PdfStage> {
           );
     return Column(
       children: [
-        _modeTabs(doc),
         SizedBox(
           height: viewport.height,
           child: ClipRect(
@@ -6756,8 +6733,12 @@ class _DeckStageState extends State<_DeckStage> {
 /// （[_DeckStage]）；旧格式没得兜底，给明确降级卡不转圈。
 class _ConvertedDeckStage extends StatefulWidget {
   const _ConvertedDeckStage(
-      {required this.item, this.selfRenderFallback = false, this.prewarmNext});
+      {required this.item,
+      this.selfRenderFallback = false,
+      this.prewarmNext,
+      this.slideshow = true});
   final MediaItem item;
+  final bool slideshow;
   final bool selfRenderFallback;
   final MediaItem? prewarmNext;
   @override
@@ -6880,6 +6861,7 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
     // 合成 PDF 条目复用 PDF 影幕（滚动/缩放/页码全套现成）。
     final item = widget.item;
     return _PdfStage(
+      slideshow: widget.slideshow,
       item: MediaItem(
         sourceId: item.sourceId,
         rel: item.rel,

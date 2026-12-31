@@ -163,8 +163,8 @@ class Toolbar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // AI 搜索前瞻入口（0.4→0.5）：搜索区相关位置，徽标+详情+
-          // 提醒，复用统一前瞻组件；关闭后不再出现。
+          // AI 搜索前瞻入口（0.4→0.5）：搜索区相关位置，可点详情+
+          // 提醒；工具栏不带徽标（撑宽破坏统一性），徽标在详情内。
           if (!aiSearchPreview.dismissed)
             Tooltip(
               message: 'AI 搜索（即将接入）',
@@ -183,8 +183,6 @@ class Toolbar extends StatelessWidget {
                       const SizedBox(width: 5),
                       Text('AI 搜索',
                           style: TextStyle(fontSize: 12, color: Pal.text2)),
-                      const SizedBox(width: 5),
-                      const PreviewBadge(label: '0.5'),
                     ],
                   ),
                 ),
