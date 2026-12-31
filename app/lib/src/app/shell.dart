@@ -976,7 +976,10 @@ class _ShellState extends State<Shell> {
     final autoCollapseSidebar = !isWide;
     final sidebarCollapsed = _sidebarCollapsed || autoCollapseSidebar;
     final sidebarW = sidebarCollapsed ? 56.0 : _sidebarWidth;
+    // 信息栏双形态（2026-12-31 业主定，与左栏一致）：宽窗挤占并排，
+    // 窄窗覆盖抽屉。旧逻辑窄窗直接不建面板——按钮点了没反应、呼不出。
     final showInspector = _showInspector && isWide;
+    final inspectorOverlay = _showInspector && !isWide;
     // 只有真的创建 TableView 时才使用外部固定 Dock。空结果与专属页面仍走原选择条。
     final tableMode = items.isNotEmpty &&
         lib.view == LibraryView.table &&
@@ -1067,7 +1070,7 @@ class _ShellState extends State<Shell> {
                                             lib: lib,
                                             searchCtrl: _searchCtrl,
                                             searchFocus: _searchFocus,
-                                            showInspector: showInspector,
+                                            showInspector: _showInspector,
                                             onToggleInspector: () =>
                                                 setState(() {
                                               _showInspector = !_showInspector;
@@ -1210,6 +1213,63 @@ class _ShellState extends State<Shell> {
                                       onAddStorageSource:
                                           _addStorageSourceDialog,
                                       onOpenItem: _openPreview,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (inspectorOverlay) ...[
+                                Positioned.fill(
+                                  child: GestureDetector(
+                                    onTap: () => setState(() {
+                                      _showInspector = false;
+                                      lsSet('mediary.ui.inspector',
+                                          'closed');
+                                    }),
+                                    child: ColoredBox(color: Pal.shadow),
+                                  ),
+                                ),
+                                Positioned(
+                                  right: 0,
+                                  top: 0,
+                                  bottom: 0,
+                                  width: _inspectorW.clamp(
+                                      kInspectorMinW,
+                                      size.width > 320
+                                          ? size.width - 56
+                                          : size.width),
+                                  child: TweenAnimationBuilder<double>(
+                                    tween: Tween(begin: 1, end: 0),
+                                    duration: Motion.layout,
+                                    curve: Motion.standard,
+                                    builder: (context, t, child) =>
+                                        Transform.translate(
+                                      offset: Offset(
+                                          t *
+                                              _inspectorW.clamp(
+                                                  kInspectorMinW,
+                                                  size.width > 320
+                                                      ? size.width - 56
+                                                      : size.width),
+                                          0),
+                                      child: child,
+                                    ),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: Pal.bg,
+                                        border: Border(
+                                            left:
+                                                BorderSide(color: Pal.line)),
+                                      ),
+                                      child: InspectorPanel(
+                                        lib: lib,
+                                        thumbs: widget.thumbs,
+                                        onOpen: _openPreview,
+                                        onClose: () => setState(() {
+                                          _showInspector = false;
+                                          lsSet('mediary.ui.inspector',
+                                              'closed');
+                                        }),
+                                      ),
                                     ),
                                   ),
                                 ),
