@@ -46,14 +46,19 @@ class MediaPlaceholder extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(item!.kind.icon,
-                          size: small ? 16 : 34, color: Pal.text4),
-                      if (!small && item!.ext.isNotEmpty) ...[
-                        const SizedBox(height: 6),
+                          size: small ? 14 : 34, color: Pal.text4),
+                      // 类型文字大卡小卡都有（2026-12-31 业主定）：小卡
+                      // 字号与 AppIconFace 小卡条带同档 9，不再只画图标。
+                      if (item!.ext.isNotEmpty) ...[
+                        SizedBox(height: small ? 3 : 6),
                         Text(item!.ext.toUpperCase(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                                fontSize: 10,
+                                fontSize: small ? 9 : 10,
+                                height: 1,
                                 color: Pal.text3,
-                                letterSpacing: 1.2)),
+                                letterSpacing: small ? 0.8 : 1.2)),
                       ],
                     ],
                   ),

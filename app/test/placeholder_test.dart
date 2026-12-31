@@ -29,16 +29,24 @@ void main() {
     // 标签中心在上 2/3，底部 48px 让给卡片信息层
     expect(tester.getCenter(find.text('MP4')).dy, lessThan(240 - 48));
   });
-  testWidgets('小槽占位只画图标不挤文字', (tester) async {
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-            body: SizedBox(
-                width: 40,
-                height: 40,
-                child:
-                    MediaPlaceholder(item: _item('a.png', MediaKind.image))))));
-    expect(find.text('PNG'), findsNothing);
-    expect(find.byIcon(MediaKind.image.icon), findsOneWidget);
+  testWidgets('小卡骨架图标下也有类型文字', (tester) async {
+    for (final (w, h) in [(58.0, 58.0), (58.0, 44.0), (40.0, 40.0)]) {
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                      width: w,
+                      height: h,
+                      child: MediaPlaceholder(
+                          item: _item('a.png', MediaKind.image)))))));
+      expect(find.text('PNG'), findsOneWidget, reason: '${w}x$h');
+      final icon = tester.getRect(find.byIcon(MediaKind.image.icon));
+      final text = tester.getRect(find.text('PNG'));
+      expect(text.top, greaterThanOrEqualTo(icon.bottom),
+          reason: '${w}x$h 类型文字不在图标下方');
+      expect(text.bottom, lessThanOrEqualTo(h), reason: '${w}x$h 文字溢出');
+    }
   });
 
   testWidgets('应用图标面分界：多尺寸长扩展名文字与图标零重合', (tester) async {
