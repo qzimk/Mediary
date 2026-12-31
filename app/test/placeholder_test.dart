@@ -26,6 +26,34 @@ void main() {
     expect(find.byIcon(MediaKind.image.icon), findsOneWidget);
   });
 
+  testWidgets('应用图标面分界：多尺寸长扩展名文字与图标零重合', (tester) async {
+    for (final (w, h) in [
+      (58.0, 58.0), (58.0, 44.0), (90.0, 90.0), (160.0, 64.0), (200.0, 240.0)
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: w,
+              height: h,
+              child: AppIconFace(
+                ext: 'afdesign',
+                icon: Container(key: const Key('icon'), color: Colors.orange),
+              ),
+            ),
+          ),
+        ),
+      ));
+      final text = tester.getRect(find.text('AFDESIGN'));
+      final icon = tester.getRect(find.byKey(const Key('icon')));
+      expect(text.overlaps(icon), isFalse, reason: '${w}x$h 文字压图标');
+      expect(icon.top, greaterThan(text.bottom + 4),
+          reason: '${w}x$h 分界净距不足');
+      expect(text.right, lessThanOrEqualTo(w), reason: '${w}x$h 长扩展名溢出');
+    }
+  });
+
   test('内置图标映射不错配：fontview 只给字体，Affinity 只给自家格式', () {
     // 2026-12-28 事故：51 个扩展名误映射 fontview（Font Book 的 a 标），
     // mp3/mp4 在胶片序列里显示成 a。2026-12-29 起音频波形/封面与

@@ -108,11 +108,13 @@ Color placeholderTone(MediaItem? item) {
 }
 
 
-/// 应用图标面：居中图标 + 左上角扩展名。小卡统一走这里（内置图标与
-/// 本机抽取图标同版式），改一次处处跟随。
+/// 应用图标面：顶部扩展名条带 + 分界线 + 下方居中图标。小卡统一走
+/// 这里（内置图标与本机抽取图标同版式），改一次处处跟随。
 ///
-/// 小槽（胶片栏 58px 格）图标 46% 时左上角与扩展名文字重合：槽越小
-/// 图标占比越收、文字越小并贴边退让，保证两者净距为正；大卡维持原样。
+/// 文字与图标硬分界（2026-12-31 业主定）：旧版同层叠放靠缩放避让，
+/// 58px 方格净距只剩 2.6px、矮槽直接重合、大图标视觉上压字。现文字
+/// 独占顶部条带、图标只在分界线以下的剩余区居中缩放，布局上不可能
+/// 侵入文字区，与图标大小、界面比例无关。
 class AppIconFace extends StatelessWidget {
   const AppIconFace({super.key, required this.ext, required this.icon});
   final String ext;
@@ -124,26 +126,44 @@ class AppIconFace extends StatelessWidget {
       decoration: BoxDecoration(color: Pal.bg2),
       child: LayoutBuilder(builder: (context, c) {
         final small = c.maxWidth < 96 || c.maxHeight < 96;
-        return Stack(
-          fit: StackFit.expand,
+        final headerH = small ? 16.0 : 20.0;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: FractionallySizedBox(
-                widthFactor: small ? 0.36 : 0.46,
-                heightFactor: small ? 0.36 : 0.46,
-                child: icon,
+            if (ext.isNotEmpty) ...[
+              SizedBox(
+                height: headerH,
+                child: Padding(
+                  padding: EdgeInsets.only(left: small ? 6 : 8, right: 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(ext.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: small ? 7.5 : 8.5,
+                            height: 1,
+                            color: Pal.text4,
+                            letterSpacing: 1)),
+                  ),
+                ),
               ),
+              Container(height: 1, color: Pal.line),
+            ],
+            Expanded(
+              child: LayoutBuilder(builder: (context, ic) {
+                final side = (ic.maxWidth < ic.maxHeight
+                        ? ic.maxWidth
+                        : ic.maxHeight) *
+                    (small ? 0.58 : 0.52);
+                return Center(
+                  child: SizedBox.square(
+                    dimension: side < 0 ? 0 : side,
+                    child: icon,
+                  ),
+                );
+              }),
             ),
-            if (ext.isNotEmpty)
-              Positioned(
-                left: small ? 6 : 8,
-                top: small ? 5 : 8,
-                child: Text(ext.toUpperCase(),
-                    style: TextStyle(
-                        fontSize: small ? 7.5 : 8.5,
-                        color: Pal.text4,
-                        letterSpacing: 1)),
-              ),
           ],
         );
       }),

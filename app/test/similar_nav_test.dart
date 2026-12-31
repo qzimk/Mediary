@@ -120,7 +120,8 @@ void main() {
     await tester.pump();
     final cellRect = tester.getRect(find.byType(BundledAppIcon));
     final textRect = tester.getRect(find.text('PPTX').first).shift(-cellRect.topLeft);
-    // 图标区：58 格内 36% 居中 → 左/上约 18.6，文字底边必须在其上。
+    // 分界版式：文字独占顶部 16px 条带，图标在分界线以下，文字底边
+    // 必须在条带内（细则见 placeholder_test 多尺寸零重合）。
     expect(textRect.bottom, lessThan(58 * 0.32),
         reason: '左上文字底边压进图标区: $textRect');
     expect(textRect.left, lessThan(58 * 0.32));

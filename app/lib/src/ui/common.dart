@@ -862,20 +862,14 @@ class _MiniThumbState extends State<MiniThumb>
             }),
           )
         else if (_iconBytes != null)
-          // 软件图标居中陈列不铺满（图标不是画面），与 ContentThumb 同口径。
-          DecoratedBox(
-            decoration: BoxDecoration(color: Pal.bg2),
-            child: Center(
-              child: FractionallySizedBox(
-                widthFactor: 0.46,
-                heightFactor: 0.46,
-                child: Image.memory(
-                  _iconBytes!,
-                  fit: BoxFit.contain,
-                  gaplessPlayback: true,
-                  cacheWidth: 256,
-                ),
-              ),
+          // 与 ContentThumb 同口径走 AppIconFace：扩展名条带与图标硬分界。
+          AppIconFace(
+            ext: widget.item.ext,
+            icon: Image.memory(
+              _iconBytes!,
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+              cacheWidth: 256,
             ),
           )
         else if (_waiting)
