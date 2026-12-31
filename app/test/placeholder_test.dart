@@ -69,6 +69,11 @@ void main() {
       expect(text.overlaps(icon), isFalse, reason: '${w}x$h 文字压图标');
       expect(icon.top, greaterThan(text.bottom + 4), reason: '${w}x$h 分界净距不足');
       expect(text.right, lessThanOrEqualTo(w), reason: '${w}x$h 长扩展名溢出');
+      // 格式文字水平居中与图标同轴（2026-12-31 业主定），截断也居中。
+      expect((text.center.dx - w / 2).abs(), lessThan(1.5),
+          reason: '${w}x$h 格式文字未居中 center=${text.center.dx}');
+      expect((icon.center.dx - w / 2).abs(), lessThan(1.5),
+          reason: '${w}x$h 图标未居中');
     }
   });
 
@@ -145,5 +150,40 @@ void main() {
     expect(styles.every((f) => f >= 9), isTrue, reason: '小卡文字仍太小 $styles');
     await expectLater(find.byType(Row).first,
         matchesGoldenFile('goldens/smallcard-divider2.png'));
+  });
+
+  testWidgets('应用图标面格式文字居中：多尺寸截图验平衡', (tester) async {
+    Widget cell(double w, double h, String name) => SizedBox(
+          width: w,
+          height: h,
+          child: BundledAppIcon(item: _item(name, MediaKind.office)),
+        );
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              cell(58, 58, 'a.docx'),
+              const SizedBox(width: 12),
+              cell(58, 44, 'b.afdesign'),
+              const SizedBox(width: 12),
+              cell(90, 90, 'c.pptx'),
+              const SizedBox(width: 12),
+              cell(160, 64, 'd.psd'),
+              const SizedBox(width: 12),
+              cell(200, 240, 'e.docx'),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    await expectLater(find.byType(Row).first,
+        matchesGoldenFile('goldens/smallcard-center.png'));
   });
 }

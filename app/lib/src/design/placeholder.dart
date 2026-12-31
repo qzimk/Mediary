@@ -138,11 +138,15 @@ class AppIconFace extends StatelessWidget {
               SizedBox(
                 height: headerH,
                 child: Padding(
-                  padding: EdgeInsets.only(left: large ? 10 : 6, right: 4),
+                  // 格式文字居中（2026-12-31 业主定）：与下方居中图标
+                  // 同轴，版面更平衡。左内距多 1 抵 letterSpacing
+                  // 尾随间距，否则视觉中心偏左半个字距。
+                  padding: const EdgeInsets.only(left: 5, right: 4),
                   child: Align(
-                    alignment: Alignment.centerLeft,
+                    alignment: Alignment.center,
                     child: Text(ext.toUpperCase(),
                         maxLines: 1,
+                        textAlign: TextAlign.center,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             fontSize: fontSize,
