@@ -2796,13 +2796,21 @@ class Library extends ChangeNotifier {
   Map<String, int> _driveBytes = const {};
   int _totalBytesCache = 0;
 
+  /// 构视图的数据口径判别：只有时间轴与其它布局不同（不排序、按天聚合，
+  /// 见 [_needsOrderedList]）；网格/瀑布/列表/表格只是排版不同，筛选结果
+  /// 完全同一份。key 里放布局名会让纯排版切换也整份重构视图并清空可见
+  /// 列表（2026-12-31 回滚对照后爬坡第一步）；每视图的类型显隐与关注度
+  /// 阈值已分别由 [_viewKindKey]、[attentionCutHere] 进 key，不靠布局名。
+  String get _viewDataKey =>
+      view == LibraryView.timeline ? 'aggregate' : 'paged';
+
   List<MediaItem> filtered() => traceCalc('filtered', () {
         // groupId 必须进 key：按中心分组时 filtered() 会做 _centreFirst 重排。
         // 集合是否已就绪也进 key：后台集合完成后自动重算 col: 页面。
         final collectionsReady = _collectionsVersion == _version;
         final key =
             '$page|$query|$sortId|$groupId|${(filterExts.toList()..sort()).join(',')}|${(filterQuick.toList()..sort()).join(',')}|$advMode:${advConds.map((c) => c.encode().join('/')).join(';')}|$filterFav|$filterSize|$filterTime|$filterTag|${filterGroup?.id}|$_version|$collectionsReady'
-            '|${view.name}|$_viewKindKey|$recentMode'
+            '|$_viewDataKey|$_viewKindKey|$recentMode'
             '|${attentionCutHere}|${attentionShowHidden ? 1 : 0}|${attentionSink ? 1 : 0}|$_attnVersion'
             '|$_muteVersion|${muteSink ? 1 : 0}'
             // scope 只参与「取哪一份条目」，绝不进排序键：切盘不会改变同一份
@@ -2860,7 +2868,7 @@ class Library extends ChangeNotifier {
         // 否则 filtered() 一换 key 就把 items 清空，GalleryView 立刻用骨架屏替换
         // 整棵滚动视图，滚动位置被销毁——这就是「滚着滚着弹回顶端」的根因。
         final identity =
-            '$page|$query|${view.name}|$recentMode|${scopeDrive ?? '*'}';
+            '$page|$query|$_viewDataKey|$recentMode|${scopeDrive ?? '*'}';
         final keep = identity == _viewIdentity && _viewVisible.isNotEmpty;
         _viewIdentity = identity;
         _viewKey = key;
