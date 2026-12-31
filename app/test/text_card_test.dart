@@ -5,6 +5,7 @@ import 'package:mediary/src/thumbs.dart';
 import 'package:mediary/src/ui/content_thumb.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/theme.dart';
+import 'package:mediary/src/ui/thumb_pace.dart';
 
 import 'test_fonts.dart';
 import 'dart:typed_data';
@@ -251,6 +252,121 @@ void main() {
         }
       }
     }
+  });
+
+  testWidgets('表格 28×28 tiny 小图：全类型 peek 有无零溢出', (tester) async {
+    // 2026-12-31 实机：表格行图 28×28 齐齐报右溢出 2px。根因文本
+    // 透视头部三段固定间距 5+5 > 可用宽 8。tiny 槽改骨架同轴面后
+    // 全类型 × peek 有无 × 界面比例三档零异常，行数/icon/扩展名俱全。
+    final cases = <(String, MediaKind)>[
+      ('a.png', MediaKind.image),
+      ('a.mp4', MediaKind.video),
+      ('a.mp3', MediaKind.audio),
+      ('a.pdf', MediaKind.pdf),
+      ('a.txt', MediaKind.text),
+      ('a.md', MediaKind.text),
+      ('a.log', MediaKind.text),
+      ('a.json', MediaKind.json),
+      ('a.csv', MediaKind.csv),
+      ('a.dart', MediaKind.code),
+      ('a.html', MediaKind.html),
+      ('a.docx', MediaKind.office),
+      ('a.xlsx', MediaKind.office),
+      ('a.zip', MediaKind.archive),
+      ('a.blend', MediaKind.model),
+      ('a.psd', MediaKind.design),
+      ('a.prproj', MediaKind.project),
+      ('a.ttf', MediaKind.font),
+      ('a.bin', MediaKind.binary),
+      ('a.xyz', MediaKind.other),
+    ];
+    for (final s in [1.0, 1.4, 1.75]) {
+      for (final (name, kind) in cases) {
+        for (final peek in [null, '第一行,第二列\nline2,more']) {
+          await tester.pumpWidget(MaterialApp(
+            theme: mediaryTheme(),
+            home: MediaQuery(
+              data: MediaQueryData(textScaler: TextScaler.linear(s)),
+              child: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: MediaSmallCard(
+                    item: _item(name, kind, peek: peek, language: 'TypeScript'),
+                    thumbs: ThumbEngine(),
+                    width: 28,
+                    height: 28,
+                    tiny: true,
+                  ),
+                ),
+              ),
+            ),
+          ));
+          await tester.pump();
+          expect(tester.takeException(), isNull,
+              reason: '$name peek=${peek != null} @$s 溢出');
+        }
+      }
+    }
+    // tiny 文本面信息俱全：行数在上、扩展名在下，只出现一次。
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: MediaSmallCard(
+            item: _item('记录.txt', MediaKind.text,
+                peek: '第一行\n第二行', language: 'TypeScript'),
+            thumbs: ThumbEngine(),
+            width: 28,
+            height: 28,
+            tiny: true,
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('128 行'), findsOneWidget);
+    expect(find.text('TXT'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // 截图验版式：表格行式 28 小图并排（文本/日志/代码/图片/音频）。
+    Widget cell(String name, MediaKind kind, String? peek) => MediaSmallCard(
+          item: _item(name, kind, peek: peek),
+          thumbs: ThumbEngine(),
+          width: 28,
+          height: 28,
+          tiny: true,
+        );
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              cell('记录.txt', MediaKind.text, '第一行\n第二行'),
+              const SizedBox(width: 10),
+              cell('运行.log', MediaKind.text, null),
+              const SizedBox(width: 10),
+              cell('笔记.md', MediaKind.text, '# 标题'),
+              const SizedBox(width: 10),
+              cell('代码.dart', MediaKind.code, 'void main() {}'),
+              const SizedBox(width: 10),
+              cell('照片.png', MediaKind.image, null),
+              const SizedBox(width: 10),
+              cell('歌曲.mp3', MediaKind.audio, null),
+            ],
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+        find.byType(Row).first, matchesGoldenFile('goldens/table-tiny-28.png'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    ThumbPace.reset();
+    // 排空缩略图调度器的短定时器，别留 pending timer。
+    await tester.pump(const Duration(seconds: 1));
   });
 
   test('decodeTextHead 认 UTF-16 log', () {

@@ -334,7 +334,7 @@ class MediaVisualThumb extends StatelessWidget {
         onLoaded: onLoaded,
       );
     }
-    return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+    return ContentThumb(item: item, thumbs: thumbs, dense: dense, tiny: tiny);
   }
 }
 
@@ -437,11 +437,16 @@ class ContentThumb extends StatefulWidget {
     this.surface = ThumbEngine.thumbSurfaceGrid,
     this.htmlRender = true,
     this.framed = false,
+    this.tiny = false,
   });
 
   final MediaItem item;
   final ThumbEngine thumbs;
   final bool dense;
+
+  /// 极小槽（44px 以下行内图，见 [MediaVisualThumb.tiny]）：文本
+  /// 透视面塞不进，改骨架同轴面（行数/icon/扩展名）。
+  final bool tiny;
 
   /// 取图面（集合封面格传 collection，享优先面与常驻分区）。
   final String surface;
@@ -775,14 +780,23 @@ class _ContentThumbState extends State<ContentThumb> {
     final String? label = item.lineCount != null
         ? '${item.lineCount} 行'
         : (item.kind == MediaKind.html ? '可运行' : null);
-    if (!hasPeek) {
+    if (!hasPeek || widget.tiny) {
+      // tiny 槽有 peek 也走骨架面（2026-12-31 表格 28×28 实测右
+      // 溢出 2px）：透视面头部三段固定间距 5+5 超过可用宽
+      // （28−左10−右10=8），正文边距 26+22 又超槽高、透视行数
+      // 为 0，只剩挤压标签。骨架同轴面行数/icon/扩展名俱全，
+      // FittedBox 等比缩，极小槽不溢出也不丢信息。
       // 骨架态（2026-12-31 业主定）：行数不再右上角悬浮胶囊压中心
       // 扩展名，改同轴纵向排——行数在图标上、扩展名在图标下
       // （MediaPlaceholder.topLabel）；骨架面铺满不垫边距，
       // 旧版四边垫 12/22 把小卡骨架挤到只剩一条。
       return DecoratedBox(
         decoration: BoxDecoration(color: Pal.bg2),
-        child: _body(item, topLabel: label),
+        // _body 有 peek 时渲染文本行并忽略 topLabel，tiny 须显式
+        // 走骨架面，否则行数/icon/扩展名全丢、只剩两行小字。
+        child: widget.tiny
+            ? MediaPlaceholder(item: item, topLabel: label)
+            : _body(item, topLabel: label),
       );
     }
     return DecoratedBox(
@@ -790,6 +804,9 @@ class _ContentThumbState extends State<ContentThumb> {
       child: LayoutBuilder(builder: (context, c) {
         // 窄卡左上扩展名与右上行数胶囊必重合：并成一行左标签。
         final narrow = c.maxWidth < 120;
+        // 非 tiny 的极窄槽（<44）头部只留扩展名：语言/行数两段的
+        // 固定间距 5+5 本身就能超过可用宽，弹性省略救不了间距。
+        final showExtra = c.maxWidth >= 44;
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -815,7 +832,7 @@ class _ContentThumbState extends State<ContentThumb> {
                         style:
                             Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
                   ),
-                  if (item.language != null) ...[
+                  if (showExtra && item.language != null) ...[
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(item.language!,
@@ -825,7 +842,7 @@ class _ContentThumbState extends State<ContentThumb> {
                               .copyWith(fontSize: 8.5, color: Pal.text4)),
                     ),
                   ],
-                  if (narrow && label != null) ...[
+                  if (showExtra && narrow && label != null) ...[
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(label,
