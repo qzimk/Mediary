@@ -450,11 +450,14 @@ extension on _TableViewState {
           // 小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
           // 直接贴在深色行底上，会读成「这一列是空的」。
           // 文本类上面有行数标签不能再小，保持 28；其余 24（2026-12-31）。
+          // 骨架/小卡宽高统一（2026-12-31 业主定）：相同位置相同组件
+          // 不按类型变尺寸，全类型同槽 28×28（取文本下限），骨架、
+          // 图标、缩略图三态同宽高，行内左缘与图名间距恒定。
           MediaSmallCard(
             item: item,
             thumbs: widget.thumbs,
-            width: item.kind == MediaKind.text ? 28 : 24,
-            height: item.kind == MediaKind.text ? 28 : 24,
+            width: 28,
+            height: 28,
             radius: Radii.chip,
             tiny: true,
           ),

@@ -107,15 +107,18 @@ class _ListView extends StatelessWidget {
                       const SizedBox(width: 6),
                       // 文档行不再自绘纸张形（2026-12-29 合并）：与其它行
                       // 同走 MediaSmallCard，PDF 首页/文本内容面由档位决定。
+                      // 骨架/小卡宽高统一（2026-12-31 业主定）：相同位置
+                      // 相同组件不按类型变尺寸，文档行不再窄一截，
+                      // 全类型同槽 thumb×thumb，图名间距恒定。
                       MediaSmallCard(
                         item: item,
                         thumbs: thumbs,
-                        width: doc ? thumb * 0.78 : thumb,
+                        width: thumb,
                         height: thumb,
                         radius: Radii.chip,
                         tiny: true,
                       ),
-                      SizedBox(width: doc ? 14 : 12),
+                      const SizedBox(width: 12),
                       Expanded(
                         flex: 4,
                         child: Column(

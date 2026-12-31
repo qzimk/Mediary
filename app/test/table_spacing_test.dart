@@ -5,6 +5,7 @@ import 'package:mediary/src/library.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
 import 'package:mediary/src/thumbs.dart';
+import 'package:mediary/src/ui/content_thumb.dart';
 import 'package:mediary/src/ui/gallery.dart';
 import 'package:mediary/src/ui/selection_bar.dart';
 
@@ -74,6 +75,12 @@ void main() {
     expect(b.dy - a.dy, 40);
     final name = tester.widget<Text>(find.text('IMG_20261231_日落.jpg'));
     expect(name.style?.fontSize, 12.5);
+    // 骨架/小卡宽高统一（2026-12-31）：全类型同槽 28×28，不按类型变。
+    final cards = find.byType(MediaSmallCard);
+    expect(cards, findsWidgets);
+    for (final e in cards.evaluate()) {
+      expect(tester.getSize(find.byWidget(e.widget)), const Size(28, 28));
+    }
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 9));
   });
