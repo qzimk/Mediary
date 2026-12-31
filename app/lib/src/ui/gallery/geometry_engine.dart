@@ -502,7 +502,21 @@ class GalleryGeometry {
   }
 
   Iterable<int> visibleHeaders(double minY, double maxY) sync* {
-    for (var i = 0; i < headerTop.length; i++) {
+    // 分区头按 top 升序且不重叠：二分到 minY 附近再扫，
+    // 深位置拖动时不再每帧从第 0 个头线性扫过几千个分区。
+    var low = 0;
+    var high = headerTop.length;
+    while (low < high) {
+      final mid = low + ((high - low) >> 1);
+      if (headerTop[mid] < minY) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    // 紧邻的前一个头可能向下延伸进视口，从它开始扫。
+    final start = low > 0 ? low - 1 : 0;
+    for (var i = start; i < headerTop.length; i++) {
       if (headerTop[i] > maxY) break;
       if (headerTop[i] + headerHeight[i] >= minY) yield i;
     }

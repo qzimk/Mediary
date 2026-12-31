@@ -1467,6 +1467,25 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           ThumbEngine.scrollbarSeek = false;
         }
 
+        /// 拖动中合并落地（docs 10.15 跳转合并原设计）：只记目标，
+        /// 下一帧起始回调统一 jumpTo 一次。滑块由 _dragTarget 画、
+        /// 严格跟指针，内容在同一帧 build 前落地，不多等一帧；
+        /// 逐事件 jumpTo 则同步派发整轮滚动通知+监听重建，
+        /// 125Hz 鼠标一帧内能撞进来两次以上，积压全压在拖动帧。
+        void seekSoon(double pixels) {
+          _seekWanted = pixels;
+          if (_seekQueued) return;
+          _seekQueued = true;
+          WidgetsBinding.instance.scheduleFrameCallback((_) {
+            _seekQueued = false;
+            final want = _seekWanted;
+            _seekWanted = null;
+            if (!mounted || want == null) return;
+            seekNow(want);
+          });
+          WidgetsBinding.instance.scheduleFrame();
+        }
+
 
         // 沿轴位置：竖向取 dy、横向取 dx。下面所有几何都只认这一个数，
         // 两个方向共用同一段拖拽逻辑（换算、回滞、落地时机完全一样）。
@@ -1549,7 +1568,10 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           _dragTarget =
               wanted.clamp(pos.minScrollExtent, pos.maxScrollExtent);
           // 回滞：滞留把降级态撤掉之后，指针得再走出一段才重新降级。
-          final reopened = _revealY == null || (p - _revealY!).abs() > 120;
+          // 2026-12-31 复测收紧 120→24：120px 指针约占轨道一成半，
+          // 这段全程真卡整屏重建+慢窗纹理排队，正是「拉着拉着卡」；
+          // 揭示要静止 260ms 才发生，24px 已足够挡微抖来回换卡。
+          final reopened = _revealY == null || (p - _revealY!).abs() > 24;
           // 只要真的在拖（超过 24px）就退成轻量卡：
           //
           // 以前要跨过一屏半才降级，于是「拖一下、松、再拖」的每一段
@@ -1569,7 +1591,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           if (_scrubArmed) _armHold();
           // 立即落地，不延帧：jumpTo 只标脏、重建由框架按帧合并，
           // 延到下一帧起始回调只会多一帧延迟，就是「不跟手」。
-          seekNow(_dragTarget);
+          // 2026-12-31 复测推翻上一句：jumpTo 同步派发滚动通知与
+          // 监听（beginScroll 定时器、滚动条 setState、网格 AnimatedBuilder），
+          // 标脏才合并、通知不合并；同帧 20 移动实测 20 轮通知。
+          // 改合并落地（见 seekSoon），滑块跟 _dragTarget 不延帧。
+          seekSoon(_dragTarget);
         }
 
         /// 滑块本体：颜色与圆角只在这里写一次，两个方向共用。
