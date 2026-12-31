@@ -20,7 +20,7 @@ superseded_by: null
 把整台电脑上的图片、视频、音频、PDF、文档、网页、三维模型收进一个入口，
 像相册一样浏览，而不是像文件管理器那样逐个点。
 
-[![版本](https://img.shields.io/badge/version-0.3.4%2B11-d4a373?style=flat-square)](https://github.com/qzimk/Mediary/releases)
+[![版本](https://img.shields.io/badge/version-0.3.5%2B12-d4a373?style=flat-square)](https://github.com/qzimk/Mediary/releases)
 [![平台](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-3a3a3a?style=flat-square)](#平台支持)
 [![协议](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-3a3a3a?style=flat-square)](LICENSE)
 [![本地优先](https://img.shields.io/badge/%E6%9C%AC%E5%9C%B0%E4%BC%98%E5%85%88-%E6%97%A0%E8%B4%A6%E5%8F%B7%20%C2%B7%20%E6%97%A0%E4%BA%91-d4a373?style=flat-square)](#为什么是-mediary)
@@ -37,7 +37,7 @@ Mediary 是一个**本地优先的智能媒体库**：原生桌面应用 + 本�
 存储源，不分库——隔离靠分类与智能集合。
 
 > [!NOTE]
-> Mediary 仍在快速迭代，尚未到 1.0。当前版本 **0.3.4+11**。
+> Mediary 仍在快速迭代，尚未到 1.0。当前版本 **0.3.5+12**。
 > 云存储接入排在 **0.4**（应用内已有前瞻入口）；影幕「关联」联动 AI、
 > 新增「推荐」Tab 与 AI 搜索界面是 0.4→0.5 的前瞻，尚未实现，本文不冒充已有。
 
@@ -115,7 +115,7 @@ Mediary 把顺序倒过来：**先把全部内容索引成一个库，再按内�
 ## 下载
 
 到 [Releases](https://github.com/qzimk/Mediary/releases) 下载对应平台的包。
-当前最新 **v0.3.4（构建 11）**：Linux x64 portable 与 `.deb` 已随 Release
+当前最新 **v0.3.5（构建 12）**：Linux x64 portable 与 `.deb` 已随 Release
 发布；Windows 安装包与便携包以 Release 页实际资产为准，缺的平台就是还没
 编出来，不拿别平台的包顶替。
 

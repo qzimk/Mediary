@@ -122,12 +122,12 @@ void main() {
     // 轨道外宽 56，右侧 1px 分界线算在栏沿上，内容盒是 55 → 中线 27.5。
     expect(mark.dx, closeTo(27.0, 0.6), reason: '展开箭头没落在轨道中线上');
 
-    final icon = tester.getCenter(find.byIcon(kPages.first.icon));
+    final icon = tester.getCenter(find.byIcon(kPages.first.icon).first);
     expect(icon.dx, closeTo(mark.dx, 0.6),
         reason: '导航图标与字标不在同一条中心线上');
 
     // 选中态那根竖条是装饰，不能反过来把图标挤离中线：换一个选中页再看。
-    final second = tester.getCenter(find.byIcon(kPages[1].icon));
+    final second = tester.getCenter(find.byIcon(kPages[1].icon).first);
     expect(second.dx, closeTo(mark.dx, 0.6));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 600));
