@@ -1277,6 +1277,11 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   }
 
   DateTime _lastScrollAt = DateTime.fromMillisecondsSinceEpoch(0);
+  // 时间刻度标注缓存：滚动每 tick 都 setState 重建滚动条，年份 Text
+  // 逐帧重建+重排是固定税。标注只随 ticks/几何/主题色变，缓存命中
+  // 直接复用同一批 Widget（气泡是动态的，单独加）。
+  List<Widget>? _tickCache;
+  Object? _tickCacheKey;
   void _onController() {
     if (!mounted) return;
     // 滑块位置由 controller 通知驱动重绘（不能省）；但 _scrolling 标志
@@ -1656,45 +1661,60 @@ class _SlimScrollbarState extends State<SlimScrollbar>
                             if (ticks.isEmpty || !_awake) {
                               return const SizedBox.shrink();
                             }
-                            final annotations = <Widget>[];
-                            var lastYearY = -1000.0;
-                            for (final tick in ticks) {
-                              if (!tick.major) continue;
-                              final contentOffset =
-                                  tick.frac * galleryTimeContentExtent;
-                              final tickProgress = pos.maxScrollExtent <= 0
-                                  ? 0.0
-                                  : (contentOffset / pos.maxScrollExtent)
-                                      .clamp(0.0, 1.0);
-                              final y = travel * tickProgress + rH / 2;
-                              if (y - lastYearY < 64) continue;
-                              lastYearY = y;
-                              annotations.add(Positioned(
-                                top: y - 1,
-                                right: 12,
-                                width: 4,
-                                height: 2,
-                                child: DecoratedBox(
-                                  decoration:
-                                      BoxDecoration(color: Pal.inkFaint),
-                                ),
-                              ));
-                              annotations.add(Positioned(
-                                top: (y - 8)
-                                    .clamp(0.0, math.max(0.0, trackLen - 16)),
-                                right: 32,
-                                child: Text(
-                                  tick.label.split('年').first,
-                                  style: Tx.faint.copyWith(
-                                    fontSize: 10,
-                                    color: Pal.text3,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures()
-                                    ],
+                            final cacheKey = (
+                              identityHashCode(ticks),
+                              travel,
+                              rH,
+                              trackLen,
+                              pos.maxScrollExtent,
+                              galleryTimeContentExtent,
+                              Pal.text3,
+                              Pal.inkFaint,
+                            );
+                            if (_tickCacheKey != cacheKey) {
+                              _tickCacheKey = cacheKey;
+                              final built = <Widget>[];
+                              var lastYearY = -1000.0;
+                              for (final tick in ticks) {
+                                if (!tick.major) continue;
+                                final contentOffset =
+                                    tick.frac * galleryTimeContentExtent;
+                                final tickProgress = pos.maxScrollExtent <= 0
+                                    ? 0.0
+                                    : (contentOffset / pos.maxScrollExtent)
+                                        .clamp(0.0, 1.0);
+                                final y = travel * tickProgress + rH / 2;
+                                if (y - lastYearY < 64) continue;
+                                lastYearY = y;
+                                built.add(Positioned(
+                                  top: y - 1,
+                                  right: 12,
+                                  width: 4,
+                                  height: 2,
+                                  child: DecoratedBox(
+                                    decoration:
+                                        BoxDecoration(color: Pal.inkFaint),
                                   ),
-                                ),
-                              ));
+                                ));
+                                built.add(Positioned(
+                                  top: (y - 8).clamp(
+                                      0.0, math.max(0.0, trackLen - 16)),
+                                  right: 32,
+                                  child: Text(
+                                    tick.label.split('年').first,
+                                    style: Tx.faint.copyWith(
+                                      fontSize: 10,
+                                      color: Pal.text3,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures()
+                                      ],
+                                    ),
+                                  ),
+                                ));
+                              }
+                              _tickCache = built;
                             }
+                            final annotations = <Widget>[...?_tickCache];
                             final previewPixels = _dragging
                                 ? _dragTarget
                                 : _hover
