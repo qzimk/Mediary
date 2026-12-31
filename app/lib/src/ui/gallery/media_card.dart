@@ -40,12 +40,8 @@ class MediaCard extends StatefulWidget {
 }
 
 class _MediaCardState extends State<MediaCard> {
-  // 悬停只喂三层 overlay 的透明度，不 setState 整卡：滚动时鼠标静止、
-  // 卡片在指针下轮换，每张进出都重建整卡（含 LayoutBuilder/角标/文字层）
-  // 并起一个无用 Tween ticker，是滚轮帧的固定税。overlay 各自监听，
-  // 画面层与卡体零重建。
-  final ValueNotifier<bool> _hover = ValueNotifier<bool>(false);
-  final ValueNotifier<bool> _favHover = ValueNotifier<bool>(false);
+  bool _hover = false;
+  bool _favHover = false;
   final _DoubleTap _dbl = _DoubleTap();
 
   /// 记住上一次画出来的选中态：只有真的变了才重建自己。
@@ -63,8 +59,6 @@ class _MediaCardState extends State<MediaCard> {
     // 卡片滚出/被回收：试放立即停，不留后台解码。
     VideoTrial.instance.stopIfPlaying(widget.item);
     widget.lib.selectionRev.removeListener(_onSelectionChanged);
-    _hover.dispose();
-    _favHover.dispose();
     super.dispose();
   }
 
@@ -96,8 +90,8 @@ class _MediaCardState extends State<MediaCard> {
   Widget _buildCard(MediaItem item, bool selected, bool fav) {
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => _hover.value = true,
-      onExit: (_) => _hover.value = false,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
       child: Listener(
         onPointerDown: (_) => perfDown(),
         child: GestureDetector(
@@ -137,6 +131,11 @@ class _MediaCardState extends State<MediaCard> {
                 onOpen: () => widget.onOpen(item),
               );
             },
+            child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: _hover ? 1 : 0),
+            duration: Motion.hoverIn,
+            curve: Motion.standard,
+            builder: (context, t, child) => child!,
             child: Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(Radii.card),
@@ -287,15 +286,11 @@ class _MediaCardState extends State<MediaCard> {
                     // 底部再压一层只会盖住内部文本框。
                     if (item.kind != MediaKind.audio && !isFramedText(item))
                       Positioned.fill(
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _hover,
-                        builder: (context, hover, child) => AnimatedOpacity(
-                          duration: Motion.hoverIn,
-                          // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览
-                          // 文件的文件名必须常显，悬停不是唯一入口。
-                          opacity: hover || nameAlwaysVisible(item) ? 1 : 0,
-                          child: child,
-                        ),
+                      child: AnimatedOpacity(
+                        duration: Motion.hoverIn,
+                        // 视觉中心靠画面辨识，名称悬停即可；听觉中心与其它可预览
+                        // 文件的文件名必须常显，悬停不是唯一入口。
+                        opacity: _hover || nameAlwaysVisible(item) ? 1 : 0,
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
@@ -381,13 +376,9 @@ class _MediaCardState extends State<MediaCard> {
                     Positioned(
                       top: 6,
                       left: 6,
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _hover,
-                        builder: (context, hover, child) => AnimatedOpacity(
-                          duration: Motion.tap,
-                          opacity: selected || hover ? 1 : 0,
-                          child: child,
-                        ),
+                      child: AnimatedOpacity(
+                        duration: Motion.tap,
+                        opacity: selected || _hover ? 1 : 0,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -436,19 +427,13 @@ class _MediaCardState extends State<MediaCard> {
                     Positioned(
                       top: 6,
                       right: 6,
-                      child: ListenableBuilder(
-                        listenable: Listenable.merge([_hover, _favHover]),
-                        builder: (context, child) => AnimatedOpacity(
-                          duration: Motion.tap,
-                          opacity: fav || _hover.value || _favHover.value
-                              ? 1
-                              : 0,
-                          child: child,
-                        ),
+                      child: AnimatedOpacity(
+                        duration: Motion.tap,
+                        opacity: fav || _hover || _favHover ? 1 : 0,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
-                          onEnter: (_) => _favHover.value = true,
-                          onExit: (_) => _favHover.value = false,
+                          onEnter: (_) => setState(() => _favHover = true),
+                          onExit: (_) => setState(() => _favHover = false),
                           child: GestureDetector(
                             onTap: () => widget.lib.toggleFav(item),
                             child: Container(
@@ -475,6 +460,7 @@ class _MediaCardState extends State<MediaCard> {
                 ),
               ),
             ),
+          ),
           ),
         ),
       ),
