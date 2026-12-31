@@ -192,6 +192,15 @@ class Library extends ChangeNotifier {
   /// 当前页可选的分组方式。已在默认分类里时不再给「按分类」——
   /// 页内只有这一个分类，再按分类分是嵌套矛盾；「按类型」与默认的
   /// 分类内按类型分段同结果，一并去掉，只留默认项表达它。
+  /// 是否在默认分类（视觉/听觉/其它可打开）页内。分类已限定文件
+  /// 类型范围，筛选里再给「文件类型」是嵌套冗余（2026-12-31 业主定）。
+  bool get inCenterPage => page.startsWith('center:');
+
+  /// 实际生效的类型筛选：分类内不生效（选择保留，离开分类恢复），
+  /// 不崩不丢。面板、chips、计数、视图任务统一读它。
+  String? get effectiveFilterCategory =>
+      inCenterPage ? null : filterCategory;
+
   List<GroupOption> get groupModesForPage => page.startsWith('center:')
       ? [
           for (final g in kGroupModes)
@@ -2433,7 +2442,7 @@ class Library extends ChangeNotifier {
   int get activeFilterCount {
     var n = 0;
     if (query.isNotEmpty) n++;
-    if (filterCategory != null) n++;
+    if (effectiveFilterCategory != null) n++;
     if (filterFav) n++;
     if (filterSize != null) n++;
     if (filterTime != null) n++;
@@ -2958,7 +2967,7 @@ class Library extends ChangeNotifier {
     return ViewJobSpec(
       page: page,
       query: query,
-      filterCategory: filterCategory,
+      filterCategory: effectiveFilterCategory,
       filterFav: filterFav,
       filterSize: filterSize,
       filterTime: filterTime,
@@ -4111,6 +4120,8 @@ class Library extends ChangeNotifier {
       case 'fav':
         filterFav = !filterFav;
       case 'category':
+        // 分类内不接受类型筛选（嵌套冗余，见 effectiveFilterCategory）。
+        if (inCenterPage) return;
         filterCategory = filterCategory == value ? null : value;
         // 「类型 = 音频」也是一种听觉语境：此刻列表里只剩歌，列宽瀑布流同样
         // 没有意义，跟着换回行式，免得用户看到一排方块还不知道为什么。

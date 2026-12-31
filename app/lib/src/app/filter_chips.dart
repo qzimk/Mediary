@@ -3,8 +3,8 @@
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
 part of '../../main.dart';
 
-class _FilterPanel extends StatelessWidget {
-  const _FilterPanel({required this.lib});
+class FilterPanel extends StatelessWidget {
+  const FilterPanel({required this.lib});
   final Library lib;
 
   @override
@@ -17,6 +17,9 @@ class _FilterPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            // 分类（视觉/听觉/其它可打开）内不给文件类型：分类已限定
+            // 类型范围，再筛一遍是嵌套冗余（2026-12-31 业主定）。
+            if (!lib.inCenterPage)
             _Group(label: '文件类型', children: [
               _FilterChip(label: '照片', active: lib.filterCategory == 'photo', onTap: () => lib.toggleFilter('category', 'photo')),
               _FilterChip(label: '视频', active: lib.filterCategory == 'video', onTap: () => lib.toggleFilter('category', 'video')),
@@ -137,7 +140,7 @@ class FilterChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final chips = <String, VoidCallback>{};
     if (lib.query.isNotEmpty) chips['搜索：${lib.query}'] = () => lib.setQuery('');
-    if (lib.filterCategory != null) chips['类型：${_catLabel(lib.filterCategory!)}'] = () => lib.toggleFilter('category', lib.filterCategory);
+    if (lib.effectiveFilterCategory != null) chips['类型：${_catLabel(lib.effectiveFilterCategory!)}'] = () => lib.toggleFilter('category', lib.filterCategory);
     if (lib.filterFav) chips['只看收藏'] = () => lib.toggleFilter('fav');
     if (lib.filterSize != null) chips['大小：${_sizeLabel(lib.filterSize!)}'] = () => lib.toggleFilter('size', lib.filterSize);
     if (lib.filterTime != null) chips['时间：${_timeLabel(lib.filterTime!)}'] = () => lib.toggleFilter('time', lib.filterTime);

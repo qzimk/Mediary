@@ -228,7 +228,7 @@ class Toolbar extends StatelessWidget {
           MenuAnchor(
             style: menuStyle(),
             menuChildren: [
-              _FilterPanel(lib: lib),
+              FilterPanel(lib: lib),
             ],
             builder: (context, controller, child) {
               return ToolButton(
