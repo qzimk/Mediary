@@ -41,6 +41,10 @@ extension on _TableViewState {
               // 滑轨：外框右侧 24px 槽，位置线内缩 6px 居中（线宽 12px），
               // 指针命中仍是整槽。不画高亮底轨——外面已有分界线，再加一条
               // 底色只会显脏（2026-12-27 业主定）。
+              // 2027-01-01 圆角避让（见 _kBarW）：槽加宽到 36px、中轴线
+              // 左移，位置线内缩 12px 居中（线宽仍 12px）；上下各内缩
+              // 一个圆角半径，圆角区判不算——滑块/位置线行程只在直段，
+              // 滚到最顶/最底不进圆角、不被遮住，指针命中同样只算直段。
               Container(
                 width: _kBarW,
                 decoration: BoxDecoration(
@@ -48,26 +52,30 @@ extension on _TableViewState {
                 ),
                 child: widget.controller == null
                     ? const SizedBox.shrink()
-                    : Stack(children: [
-                        Positioned.fill(
-                          left: 6,
-                          right: 6,
-                          child: IgnorePointer(
-                            child: ScrollLineIndicator(
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: _kBarCornerInset),
+                        child: Stack(children: [
+                          Positioned.fill(
+                            left: 12,
+                            right: 12,
+                            child: IgnorePointer(
+                              child: ScrollLineIndicator(
+                                controller: widget.controller!,
+                                hot: _sbHot,
+                                drag: _sbDrag,
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: SlimScrollbar(
                               controller: widget.controller!,
                               hot: _sbHot,
                               drag: _sbDrag,
                             ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: SlimScrollbar(
-                            controller: widget.controller!,
-                            hot: _sbHot,
-                            drag: _sbDrag,
-                          ),
-                        ),
-                      ]),
+                        ]),
+                      ),
               ),
             ],
           ),
@@ -172,10 +180,7 @@ extension on _TableViewState {
         width: col.width,
         height: _kHeadH,
         color: inSel ? _cPick : _cHead,
-        padding: first
-            ? EdgeInsets.zero
-            : EdgeInsets.symmetric(
-                horizontal: 14),
+        padding: first ? EdgeInsets.zero : EdgeInsets.symmetric(horizontal: 14),
         alignment: first
             ? Alignment.center
             : (col.right ? Alignment.centerRight : Alignment.centerLeft),
@@ -523,27 +528,32 @@ extension on _TableViewState {
             return KeyEventResult.ignored;
           },
           child: Row(children: [
-            Expanded(child: TextField(
-            controller: e.controller,
-            focusNode: e.focus,
-            autofocus: true,
-            readOnly: e.saving,
-            style: TextStyle(fontSize: 11.5, height: 17 / 11.5, color: Pal.text),
-            cursorColor: Pal.accent,
-            textAlignVertical: TextAlignVertical.center,
-            decoration: InputDecoration(
-              isDense: true,
-              border: InputBorder.none,
-              contentPadding: EdgeInsets.zero,
-              hintText: e.saving ? '写入中…' : '填写${e.spec.label}',
-              hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
-            ),
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
-            onTapOutside: (_) => _commitEdit(),
+            Expanded(
+                child: TextField(
+              controller: e.controller,
+              focusNode: e.focus,
+              autofocus: true,
+              readOnly: e.saving,
+              style:
+                  TextStyle(fontSize: 11.5, height: 17 / 11.5, color: Pal.text),
+              cursorColor: Pal.accent,
+              textAlignVertical: TextAlignVertical.center,
+              decoration: InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                hintText: e.saving ? '写入中…' : '填写${e.spec.label}',
+                hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
+              onTapOutside: (_) => _commitEdit(),
             )),
             if (e.spec.type == MetaFieldType.dateTime)
-              DateTimePickButton(controller: e.controller, title: '选择${e.spec.label}', onPicked: () => _commitEdit()),
+              DateTimePickButton(
+                  controller: e.controller,
+                  title: '选择${e.spec.label}',
+                  onPicked: () => _commitEdit()),
           ]),
         ),
       );

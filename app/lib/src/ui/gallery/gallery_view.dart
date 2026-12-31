@@ -183,20 +183,22 @@ class GalleryView extends StatelessWidget {
     } else {
       sections = null;
     }
-    return scrolled(ticks: true, (context, c) => VirtualGrid(
-          lib: lib,
-          thumbs: thumbs,
-          sections: sections,
-          grouping: directGrouping,
-          items: allItems,
-          onOpen: onOpen,
-          mode: lib.view == LibraryView.grid
-              ? GridMode.square
-              : lib.view == LibraryView.waterfall
-                  ? GridMode.cols
-                  : GridMode.rows,
-          controller: c,
-        ));
+    return scrolled(
+        ticks: true,
+        (context, c) => VirtualGrid(
+              lib: lib,
+              thumbs: thumbs,
+              sections: sections,
+              grouping: directGrouping,
+              items: allItems,
+              onOpen: onOpen,
+              mode: lib.view == LibraryView.grid
+                  ? GridMode.square
+                  : lib.view == LibraryView.waterfall
+                      ? GridMode.cols
+                      : GridMode.rows,
+              controller: c,
+            ));
   }
 }
 
@@ -224,10 +226,12 @@ class GallerySkeleton extends StatelessWidget {
     return Padding(
       // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始。
       // 滚动条在视口外占独立轨道，内容右缘只留页面留白，不再让位。
+      // 表格骨与真表格同留白（2027-01-01 圆角避让：延长后仍居中，
+      // 左右各让半个圆角半径），骨架和真内容同位，不跳。
       padding: kind == SkeletonKind.table
-          ? const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl)
-          : const EdgeInsets.fromLTRB(
-              Insets.xl, 0, Insets.xl, Insets.x5l),
+          ? const EdgeInsets.fromLTRB(Insets.xl - Radii.panel / 2, 0,
+              Insets.xl - Radii.panel / 2, Insets.xl)
+          : const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x5l),
       child: LayoutBuilder(builder: (context, c) {
         if (kind == SkeletonKind.calendar) return _calendarBones(c.maxWidth);
         if (kind == SkeletonKind.table) return _tableBones(c);
@@ -294,9 +298,8 @@ class GallerySkeleton extends StatelessWidget {
   /// 列表骨：行高与真实列表一致（42 缩略图 + 12 行距）。
   Widget _listBones(BoxConstraints c) {
     // 行数按可用高算：写死 10 行在矮视口溢出（439 高溢 81px 实测）。
-    final rows = c.maxHeight.isFinite
-        ? (c.maxHeight / 52).floor().clamp(1, 10)
-        : 10;
+    final rows =
+        c.maxHeight.isFinite ? (c.maxHeight / 52).floor().clamp(1, 10) : 10;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -326,8 +329,7 @@ class GallerySkeleton extends StatelessWidget {
     final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
     final rows =
         ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
-    final metaW =
-        (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+    final metaW = (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
 
     Widget bar(double w, double hh) => Container(
           width: w,

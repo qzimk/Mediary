@@ -242,7 +242,11 @@ class _TableViewState extends State<TableView> {
         return Padding(
           // 右缘只留 20：竖向滚动条装在外框右侧独立槽里（见 table_render），
           // 在视口外，不占内容宽度。
-          padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
+          // 2027-01-01 圆角避让（业主修正口径）：表格延长一个圆角
+          // 半径后依然居中——左右留白各让半个半径，延长宽度全部
+          // 贡献给滑轨槽加宽（见 _kBarW），内容视口宽度不变。
+          padding: const EdgeInsets.fromLTRB(Insets.xl - Radii.panel / 2, 0,
+              Insets.xl - Radii.panel / 2, Insets.xl),
           child: LayoutBuilder(
             builder: (context, lc) {
               final viewport = (lc.maxWidth - _kBarW - _kFrozenW)
