@@ -109,12 +109,12 @@ void main() {
     final body = find.descendant(of: table, matching: find.byType(ListView));
     final bodyRect = tester.getRect(body);
     final gesture = await tester.startGesture(
-      Offset(bodyRect.left + 356, bodyRect.top + 2 * 44 + 22),
+      Offset(bodyRect.left + 356, bodyRect.top + 2 * 40 + 20),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
     await gesture
-        .moveTo(Offset(bodyRect.left + 356, bodyRect.top + 4 * 44 + 22));
+        .moveTo(Offset(bodyRect.left + 356, bodyRect.top + 4 * 40 + 20));
     await tester.pump();
     await gesture.up();
     await tester.pump();

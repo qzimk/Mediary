@@ -1,10 +1,14 @@
 part of '../gallery.dart';
 
 // ─────────────────────────── 骨架尺寸（全部来自 8:319） ───────────────────────────
+//
+// 间距体系（2026-12-31 业主定）：以紧密为主、元素整体缩小、呼吸间距拉开——
+// 行 44→40、表头 40→36、分组条 30→28，非文本缩略图 28→24（文本类上面有
+// 行数标签，不能再小，保持 28），字号各降 0.5，格内边距 10→14。
 
-const double _kRowH = 44;
-const double _kHeadH = 40;
-const double _kGroupH = 30;
+const double _kRowH = 40;
+const double _kHeadH = 36;
+const double _kGroupH = 28;
 
 /// 横向滚动位置那一行：滑块 6px + 上下各留一点。
 const double _kStripH = 36;

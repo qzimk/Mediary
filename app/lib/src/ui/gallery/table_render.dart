@@ -82,7 +82,7 @@ extension on _TableViewState {
           width: g.width,
           height: _kGroupH,
           color: _cGroupBar,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           alignment: Alignment.centerLeft,
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -95,10 +95,10 @@ extension on _TableViewState {
                 g.name,
                 maxLines: 1,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w500,
                   color: Pal.text2,
-                  height: 17 / 11,
+                  height: 16 / 10.5,
                 ),
               ),
             ],
@@ -132,7 +132,7 @@ extension on _TableViewState {
     );
   }
 
-  /// 表头：40 高，与表体同一份列宽；可排序的列点一下改排序，箭头只出现在
+  /// 表头：36 高，与表体同一份列宽；可排序的列点一下改排序，箭头只出现在
   /// 当前排序列上（8×8）。
   Widget _header(List<MediaItem> rows, double viewport) {
     final sel = _sel;
@@ -146,10 +146,10 @@ extension on _TableViewState {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-          fontSize: 12,
+          fontSize: 11.5,
           fontWeight: FontWeight.w500,
           color: color,
-          height: 18 / 12,
+          height: 17 / 11.5,
         ),
       );
       if (active) {
@@ -175,7 +175,7 @@ extension on _TableViewState {
         padding: first
             ? EdgeInsets.zero
             : EdgeInsets.symmetric(
-                horizontal: col.kind == _ColKind.name ? 12 : 10),
+                horizontal: 14),
         alignment: first
             ? Alignment.center
             : (col.right ? Alignment.centerRight : Alignment.centerLeft),
@@ -425,9 +425,9 @@ extension on _TableViewState {
           : Text(
               '${index + 1}',
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w500,
-                height: 17 / 11,
+                height: 16 / 10.5,
                 color: inSel ? Pal.text : Pal.text3,
               ),
             ),
@@ -444,29 +444,30 @@ extension on _TableViewState {
             : (inSel ? Pal.veilSoft : Colors.transparent),
         border: active ? Border.all(color: Pal.accentLine) : null,
       ),
-      padding: const EdgeInsets.only(left: 12, right: 10),
+      padding: const EdgeInsets.only(left: 14, right: 14),
       child: Row(
         children: [
-          // 28×28 的小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
+          // 小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
           // 直接贴在深色行底上，会读成「这一列是空的」。
+          // 文本类上面有行数标签不能再小，保持 28；其余 24（2026-12-31）。
           MediaSmallCard(
             item: item,
             thumbs: widget.thumbs,
-            width: 28,
-            height: 28,
+            width: item.kind == MediaKind.text ? 28 : 24,
+            height: item.kind == MediaKind.text ? 28 : 24,
             radius: Radii.chip,
             tiny: true,
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           Expanded(
             child: Text(
               item.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w500,
-                height: 20 / 13,
+                height: 19 / 12.5,
                 color: Pal.text,
               ),
             ),
@@ -502,7 +503,7 @@ extension on _TableViewState {
           color: Pal.bg2,
           border: Border.all(color: e.saving ? Pal.line : Pal.accentLine),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         alignment: Alignment.centerLeft,
         child: Focus(
           onKeyEvent: (node, event) {
@@ -524,7 +525,7 @@ extension on _TableViewState {
             focusNode: e.focus,
             autofocus: true,
             readOnly: e.saving,
-            style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text),
+            style: TextStyle(fontSize: 11.5, height: 17 / 11.5, color: Pal.text),
             cursorColor: Pal.accent,
             textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
@@ -551,7 +552,7 @@ extension on _TableViewState {
     return Container(
       width: col.width,
       height: _kRowH,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       alignment: col.right ? Alignment.centerRight : Alignment.centerLeft,
       decoration: BoxDecoration(
         color: bg,
@@ -563,8 +564,8 @@ extension on _TableViewState {
               maxLines: 1,
               textAlign: col.right ? TextAlign.right : TextAlign.left,
               style: TextStyle(
-                fontSize: 12,
-                height: 18 / 12,
+                fontSize: 11.5,
+                height: 17 / 11.5,
                 color: (hover || active) ? Pal.accent : Pal.text2,
               ),
             )
@@ -574,8 +575,8 @@ extension on _TableViewState {
               overflow: TextOverflow.ellipsis,
               textAlign: col.right ? TextAlign.right : TextAlign.left,
               style: TextStyle(
-                fontSize: 12,
-                height: 18 / 12,
+                fontSize: 11.5,
+                height: 17 / 11.5,
                 color: editable ? _toneOf(text, col) : Pal.text3,
               ),
             ),
