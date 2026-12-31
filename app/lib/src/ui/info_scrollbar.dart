@@ -25,6 +25,15 @@ class InfoSectionMark {
 /// 形态（业主定）：窄矩形滑轨、半透明三档（常态/悬停/拖动），
 /// 无圆角胶囊；拖动抓取偏移 1:1 跟手、无动画无缓动。
 class InfoScrollbar extends StatefulWidget {
+  /// 滑轨热区宽度：右侧塞入的这个元素占多少，信息栏内容就向左推多少
+  /// （2026-12-31 业主定）。内容右 padding = 原边距 + [hotWidth]，
+  /// 原边距改量到热区左缘；刻度向左伸到距右界 [tickReach]，
+  /// 与内容净距 = 原边距 + hotWidth - tickReach，不遮挡不贴边。
+  static const double hotWidth = 14;
+
+  /// 刻度左缘距信息栏右界：右内距 2 + 刻度宽 8。
+  static const double tickReach = 10;
+
   const InfoScrollbar({
     super.key,
     required this.controller,
@@ -158,7 +167,7 @@ class _InfoScrollbarState extends State<InfoScrollbar> {
               right: 0,
               top: 0,
               bottom: 0,
-              width: 14,
+              width: InfoScrollbar.hotWidth,
               child: MouseRegion(
                 onEnter: (e) => setState(() {
                   _trackHover = true;

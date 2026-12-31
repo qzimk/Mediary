@@ -343,8 +343,10 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 内容一往上滚就直接顶到三颗动作按钮的底边，看起来像按钮被切了
               // 一半。固定区自己收一段尾巴，滚动内容永远和按钮隔开。
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                    Insets.xl, Insets.xl, Insets.xl, Insets.md),
+                // 右边距加滚动条占位：右侧塞入小滚动条，涉及的右列
+                // （头部动作与滚动内容）整体左推热区宽，右缘保持对齐。
+                padding: const EdgeInsets.fromLTRB(Insets.xl, Insets.xl,
+                    Insets.xl + InfoScrollbar.hotWidth, Insets.md),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -375,7 +377,8 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                         child: SingleChildScrollView(
                     key: _viewportKey,
                     controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x3l),
+                    padding: const EdgeInsets.fromLTRB(Insets.xl, 0,
+                        Insets.xl + InfoScrollbar.hotWidth, Insets.x3l),
                     // 分区顺序照设计稿 18:2：本机位置 20:39 → 信息 20:63 →
                     // 标签 18:50 → 所在集合 18:64 → 同目录文件 20:176 →
                     // 相似内容 18:81 → 文件能力 20:217 → 关注度 20:253。
@@ -510,7 +513,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                         right: 0,
                         top: 0,
                         bottom: 0,
-                        width: 14,
+                        width: InfoScrollbar.hotWidth,
                         child: InfoScrollbar(
                           controller: _scroll,
                           viewportKey: _viewportKey,

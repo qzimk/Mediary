@@ -29,6 +29,10 @@ void main() {
                     SingleChildScrollView(
                       key: viewportKey,
                       controller: controller,
+                      // 与 file_panel 同口径：右 padding = 原边距 20 +
+                      // 滚动条热区宽，内容整体左推相应距离。
+                      padding: const EdgeInsets.only(
+                          right: 20 + InfoScrollbar.hotWidth),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -36,7 +40,7 @@ void main() {
                             Container(
                               key: anchors[i],
                               height: 300,
-                              width: 300,
+                              width: double.infinity,
                               color: i.isEven ? Pal.bg2 : Pal.bg1,
                               padding: const EdgeInsets.all(20),
                               child: Text(titles[i], style: Tx.body2),
@@ -48,7 +52,7 @@ void main() {
                       right: 0,
                       top: 0,
                       bottom: 0,
-                      width: 14,
+                      width: InfoScrollbar.hotWidth,
                       child: InfoScrollbar(
                         controller: controller,
                         viewportKey: viewportKey,
@@ -89,6 +93,16 @@ void main() {
     for (final t in titles) {
       expect(find.byKey(ValueKey('info-tick-$t')), findsOneWidget, reason: t);
     }
+    // 占位推挤量净距：内容右缘 = 340-34，刻度左缘 = 340-10，
+    // 净距 24；热区左缘 = 340-14，与内容净距 20（原边距量到热区）。
+    final contentRect = tester.getRect(find.byKey(anchors[0]));
+    final tickRect0 =
+        tester.getRect(find.byKey(const ValueKey('info-tick-标签')));
+    expect(contentRect.right, 340 - 20 - InfoScrollbar.hotWidth);
+    expect(tickRect0.left - contentRect.right, 24,
+        reason: '刻度向左伸出后与内容净距');
+    expect(340 - InfoScrollbar.hotWidth - contentRect.right, 20,
+        reason: '内容与滚动条热区净距');
     expect(find.byKey(const ValueKey('info-section-label')), findsOneWidget);
 
     // 拖滑轨到下段：内容跟着走，浮名换到靠后的分区。
@@ -96,16 +110,16 @@ void main() {
     final thumbRect0 =
         tester.getRect(find.byKey(const ValueKey('info-thumb')));
     final grabY = thumbRect0.top + 10;
-    await gesture.moveTo(Offset(295, grabY));
+    await gesture.moveTo(Offset(333, grabY));
     await tester.pump();
-        final drag = await tester.startGesture(Offset(295, grabY));
-        await drag.moveTo(Offset(295, grabY + 200));
+        final drag = await tester.startGesture(Offset(333, grabY));
+        await drag.moveTo(Offset(333, grabY + 200));
         await tester.pump();
     final thumbRect1 =
         tester.getRect(find.byKey(const ValueKey('info-thumb')));
     expect(thumbRect1.top - thumbRect0.top, closeTo(200, 1),
         reason: '拖动 1:1：指针下移 200，位置线顶同步下移 200');
-    await drag.moveTo(const Offset(295, 480));
+    await drag.moveTo(const Offset(333, 480));
     await tester.pump();
     expect(controller.offset, greaterThan(600),
         reason: '拖滑轨应 seek 内容');
@@ -124,7 +138,7 @@ void main() {
         tester.getRect(find.byKey(const ValueKey('info-tick-标签')));
     // tickRect 仅证明刻度在；点其下方轨道空白处验立即 seek。
     expect(tickRect.height, 2);
-    final tap = await tester.startGesture(const Offset(295, 500));
+    final tap = await tester.startGesture(const Offset(333, 500));
     await tester.pump();
     await tap.up();
     await tester.pump();
