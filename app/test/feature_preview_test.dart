@@ -94,6 +94,8 @@ void main() {
     expect(find.textContaining('署名'), findsWidgets);
     expect(find.textContaining('现阶段只有本地服务'), findsOneWidget);
     expect(find.textContaining('中转免接'), findsOneWidget);
+    expect(find.textContaining('阻挡层'), findsOneWidget);
+    expect(find.textContaining('默认关'), findsOneWidget);
     expect(find.textContaining('自备 key'), findsOneWidget);
     expect(find.text('上线时提醒我'), findsOneWidget);
     expect(recommendPreview.clicks, greaterThan(0));
