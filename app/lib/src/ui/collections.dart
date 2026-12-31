@@ -6,7 +6,6 @@ import '../library.dart';
 import '../design/tokens.dart';
 import '../models.dart';
 import '../perf/frames.dart' show buildSpan;
-import '../perf/tasks.dart';
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
@@ -766,16 +765,18 @@ class CoverMosaic extends StatelessWidget {
         // 不再套一层 `ClipRect`：`Image` 用 `BoxFit.cover` 时是按裁剪后的
         // source rect 直接画（`drawImageRect`），本身不会溢出；外层卡片已经
         // 有圆角裁剪。一屏上百个格子里少掉一百个裁剪层，光栅能省一点。
+        // 纯色环已砍（2026-12-31 业主定）：旧版先铺纯色块、错峰
+        // 90–860ms（安静/压力退避最长 6 秒）才许取图，再叠骨架与
+        // 20ms/张贴图串行，冷进末格两三秒、热进首帧也全是骨架。
+        // 现在首帧即骨架（带类型信息）并立即取图；纹理密度由
+        // ThumbPace 集合面快档按时间闸管，解码并发由引擎闸管，
+        // 不再靠「先藏一会儿」摊峰。热命中在 MiniThumb 同步直达。
         return SizedBox.expand(
-          child: _GatedThumb(
+          child: MediaSmallCard(
             item: sample[idx],
             thumbs: thumbs,
-            shade: shade(idx),
-            slot: idx,
-            // 一屏二十几张卡如果都卡在 90ms 那一刻同时要图，解码与纹理上传
-            // 会挤在同一两帧里（实测集合页 idle 段每帧光栅 30–47ms）。
-            // 用集合 id 的哈希把它们摊到 0–480ms 里。
-            stagger: ((_seedOf(view.collection.id) >> 5) % 12) * 40,
+            radius: 0,
+            surface: ThumbEngine.thumbSurfaceCollection,
           ),
         );
       }
@@ -908,111 +909,6 @@ class _MiniMenu extends StatelessWidget {
         );
       },
     );
-  }
-}
-
-/// 封面格里的「先占位、后取图」缩略图。
-///
-/// 用户的原话是「内容集合还是先加载出缩略图，然后再考虑用户的交互」。这层
-/// 就是把它倒过来：
-///
-/// * 进页那一帧只画中性色块，页面整体立刻可点、可滚、可切布局——封面墙的
-///   外观（格子形状、明度层次）不依赖真图；
-/// * 首帧画完之后才开始取图，且同卡四格按 110ms 依次错开，避免一屏几十张
-///   纹理在同一两帧里一起上传（实测 `RASTER ms=30~45` 就是这么来的）；
-/// * 取图本身仍归 [ThumbEngine] 管：滚动中 / 焦点期一律延后，等停下来由
-///   `scrollSignal` 叫醒，不在用户动的时候抢帧。
-///
-/// 换句话说：先给交互让路，再给画面补内容。
-class _GatedThumb extends StatefulWidget {
-  const _GatedThumb({
-    required this.item,
-    required this.thumbs,
-    required this.shade,
-    required this.slot,
-    this.stagger = 0,
-  });
-
-  final MediaItem item;
-  final ThumbEngine thumbs;
-
-  /// 未取到图时铺的底色（与 [CoverMosaic] 的兜底色块同一档）。
-  final Color shade;
-
-  /// 卡内第几格：用来错开取图时刻。
-  final int slot;
-
-  /// 卡与卡之间的额外错峰（毫秒）：同一屏的卡不该在同一个毫秒一起要图。
-  final int stagger;
-
-  @override
-  State<_GatedThumb> createState() => _GatedThumbState();
-}
-
-class _GatedThumbState extends State<_GatedThumb> {
-  bool _go = false;
-  Timer? _timer;
-
-  /// 因调度器状态而累计退避的毫秒数。见 [_arm]。
-  int _waited = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    // 常驻记忆命中就立刻画：旧版不管缓存有没有，每次进页都先
-    // 铺色块再错峰 90–800ms 才取图，用户看到的就是「每次进去
-    // 都重新加载」。错峰只留给真冷图（防纹理同帧齐上）。
-    if (widget.thumbs.peekBytes(widget.item,
-            surface: ThumbEngine.thumbSurfaceCollection) !=
-        null) {
-      _go = true;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _arm(90 + widget.slot * 110 + widget.stagger);
-    });
-  }
-
-  /// 到点后再问一次调度器：还在启动安静期（[TaskScheduler.calm]）或内存
-  /// 已经在降档（[TaskScheduler.pressure] > 0）就继续退避，最多退 6 秒。
-  ///
-  /// 封面墙最坏的情况是「冷启 + 索引还在流式写入」时几十张图一起解码上传，
-  /// 那正是 4096×4096 PNG 连解、`RASTER ms=30~45` 的场景；让封面的取图时刻
-  /// 压在安静期之后，等于把这一堆纹理上传从启动高峰里挪开。退避到 6 秒就
-  /// 不再等——内存压力可能长期存在，封面不能因此永远不出图。
-  void _arm(int delayMs) {
-    _timer?.cancel();
-    _timer = Timer(Duration(milliseconds: delayMs), () {
-      if (!mounted) return;
-      final s = TaskScheduler.instance;
-      if ((s.calm || s.pressure > 0) && _waited < 6000) {
-        _waited += delayMs;
-        _arm(400);
-        return;
-      }
-      setState(() => _go = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_go) {
-      return SizedBox.expand(
-        child: DecoratedBox(decoration: BoxDecoration(color: widget.shade)),
-      );
-    }
-    return MediaSmallCard(
-        item: widget.item,
-        thumbs: widget.thumbs,
-        radius: 0,
-        surface: ThumbEngine.thumbSurfaceCollection);
   }
 }
 

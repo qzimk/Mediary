@@ -366,6 +366,8 @@ class _AdvValueField extends StatefulWidget {
 
 class _AdvValueFieldState extends State<_AdvValueField> {
   final _focus = FocusNode();
+  late final _controller =
+      TextEditingController(text: widget.initialValue);
 
   @override
   void initState() {
@@ -378,6 +380,7 @@ class _AdvValueFieldState extends State<_AdvValueField> {
   @override
   void dispose() {
     _focus.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -395,25 +398,19 @@ class _AdvValueFieldState extends State<_AdvValueField> {
           width: Strokes.hairline,
         ),
       ),
-      child: TextFormField(
-        initialValue: widget.initialValue,
+      // 文字走 FieldInput 同一口径：行盒钉 1.2em、even 分布、
+      // 墨迹上移校正 kFieldInkShift。旧版自写 TextFormField
+      // height:1.0 几何居中，中文字形墨迹重心偏下、实机贴下
+      // （2026-12-31 业主纠正：是贴下不是贴上）。
+      child: FieldInput(
+        controller: _controller,
         focusNode: _focus,
-        textAlignVertical: TextAlignVertical.center,
+        hint: widget.hint,
         style: Tx.body2.copyWith(
           color: Pal.text,
-          height: 1.0,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
         onChanged: widget.onChanged,
-        decoration: InputDecoration(
-          isCollapsed: true,
-          hintText: widget.hint,
-          hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.0),
-          border: InputBorder.none,
-          enabledBorder: InputBorder.none,
-          focusedBorder: InputBorder.none,
-          contentPadding: EdgeInsets.zero,
-        ),
       ),
     );
   }
@@ -463,10 +460,19 @@ class _AdvDropdown extends StatelessWidget {
                 width: Strokes.hairline),
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Text(label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Tx.body2.copyWith(color: Pal.text)),
+            // 下拉文字与值框同口径：行盒 1.2em even + 墨迹上移，
+            // 不靠 body2 的 1.5 行高几何居中（字形贴下）。
+            Transform.translate(
+              offset: const Offset(0, kFieldInkShift),
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Tx.body2.copyWith(
+                      color: Pal.text,
+                      height: kFieldLineHeight,
+                      leadingDistribution:
+                          TextLeadingDistribution.even)),
+            ),
             const SizedBox(width: Insets.xs),
             Icon(Icons.expand_more_rounded, size: 14, color: Pal.text3),
           ]),

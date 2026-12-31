@@ -539,8 +539,12 @@ class ThumbEngine {
     // 耗尽后骨架无限/落应用图标（2026-12-31 实测根源：相似区
     // PNG 迟迟不出又回退图标）。优先面只查缓存/冷解码照常排
     // urgent 队，手在滚/拖滚动条也不延后（格数少、正在看）。
-    final prioritySurface =
-        surface == thumbSurfaceStrip || surface == thumbSurfaceInspector;
+    // 集合封面同为优先面（2026-12-31）：用户正看着封面墙，焦点/手忙
+    // 延后会让冷封面停骨架到停手+补取；格数多但成品小，解码并发
+    // 仍由调度档与像素闸限流。
+    final prioritySurface = surface == thumbSurfaceStrip ||
+        surface == thumbSurfaceInspector ||
+        surface == thumbSurfaceCollection;
     // 小而固定的面自动常驻：胶片栏/相似同目录/集合封面解出来
     // 就别再被大网格挤掉（常驻分区见 _pinned）。
     if (prioritySurface || surface == thumbSurfaceCollection) {
@@ -1016,13 +1020,23 @@ class ThumbEngine {
     // 按到退出影幕才跑——请求层豁免延后了、调度层又按住，
     // 相似区 PNG 迟迟不出的真根源（2026-12-31）。格数少，
     // interactive 并发上限与重型闸照常限流，不卡主线程。
-    final prioritySurface =
-        surface == thumbSurfaceStrip || surface == thumbSurfaceInspector;
+    final prioritySurface = surface == thumbSurfaceStrip ||
+        surface == thumbSurfaceInspector ||
+        surface == thumbSurfaceCollection;
+    // 集合封面格数多（80 格）：常态走 visible 高并发（半核封顶 8），
+    // 只有 visible 被按住的窗口（安静/焦点/交互）才借 interactive
+    // 3 路先跑——全程 interactive 会把冷封面解码并发砍掉大半。
+    final sched = TaskScheduler.instance;
+    final coverBorrow = surface == thumbSurfaceCollection &&
+        (sched.calm || sched.hasFocus || sched.interacting);
     final tier = prefetch
         ? TaskTier.prefetch
-        : prioritySurface
+        : (prioritySurface &&
+                (surface != thumbSurfaceCollection || coverBorrow))
             ? TaskTier.interactive
-            : (_isHeavy(item) ? TaskTier.bulk : TaskTier.visible);
+            : (_isHeavy(item) && surface != thumbSurfaceCollection
+                ? TaskTier.bulk
+                : TaskTier.visible);
     return TaskScheduler.instance.run(tier, () async {
       // 磁盘缓存：命中就直接出图——不读原图、不解码、不重编码、不起 ffmpeg。
       // 键是内容寻址的（路径+大小+mtime+格式版本+目标参数），所以文件被替换

@@ -202,6 +202,25 @@ void main() {
         expect(r.bottom, rects.first.bottom, reason: '行$row 下缘对齐');
       }
     }
+    // 字体垂直居中（2026-12-31 业主纠正贴下）：值框文字行盒
+    // 中心 = 控件中心 + 墨迹上移校正 -4，下拉标签同口径。
+    for (var row = 0; row < 2; row++) {
+      final box = tester.getRect(find.byKey(ValueKey('adv-value-$row')));
+      final text = tester.getRect(find.descendant(
+          of: find.byKey(ValueKey('adv-value-$row')),
+          matching: find.byType(EditableText)));
+      expect((text.center.dy - box.center.dy).abs(), lessThanOrEqualTo(4.5),
+          reason: '行$row 值框文字中心距控件中心须在墨迹校正内');
+      expect(text.center.dy, lessThan(box.center.dy),
+          reason: '行$row 文字往上调（贴下修法），不许贴下');
+      final fieldBox =
+          tester.getRect(find.byKey(ValueKey('adv-field-$row')));
+      final label = tester.getRect(find.descendant(
+          of: find.byKey(ValueKey('adv-field-$row')),
+          matching: find.byType(Text)));
+      expect(label.center.dy, lessThan(fieldBox.center.dy),
+          reason: '行$row 下拉文字同口径上移');
+    }
     // 清除筛选小占位靠右防误触，添加条件与条件行同高 32。
     final clear = tester.getRect(find.byKey(const ValueKey('clear-filters')));
     expect(clear.height, 24);

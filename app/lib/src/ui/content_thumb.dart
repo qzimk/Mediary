@@ -318,7 +318,8 @@ class MediaVisualThumb extends StatelessWidget {
   Widget build(BuildContext context) {
     // 听觉：波形/封面，不是软件图标。
     if (isAudio(item)) {
-      return ContentThumb(item: item, thumbs: thumbs, dense: dense);
+      return ContentThumb(
+          item: item, thumbs: thumbs, dense: dense, surface: surface);
     }
     // 其它可打开：文本层级框，其余内容图铺满/软件图标回退。
     // tiny 槽不套层级框（名字在行里另有位置），内容面本身不变。
@@ -429,6 +430,7 @@ class ContentThumb extends StatefulWidget {
     required this.item,
     required this.thumbs,
     this.dense = false,
+    this.surface = ThumbEngine.thumbSurfaceGrid,
     this.htmlRender = true,
     this.framed = false,
   });
@@ -436,6 +438,9 @@ class ContentThumb extends StatefulWidget {
   final MediaItem item;
   final ThumbEngine thumbs;
   final bool dense;
+
+  /// 取图面（集合封面格传 collection，享优先面与常驻分区）。
+  final String surface;
 
   /// 在 [DescriptionCard] 的内部框里呈现：框外已有名字/描述，框内只放文本
   /// 本身，不再叠扩展名标签与行数胶囊，也不再垫为标签预留的顶部空白。
@@ -558,7 +563,7 @@ class _ContentThumbState extends State<ContentThumb> {
         if (mounted) setState(() {});
       }());
       try {
-        await widget.thumbs.request(widget.item);
+        await widget.thumbs.request(widget.item, surface: widget.surface);
       } catch (_) {}
       if (mounted) setState(() => _ready = true);
       return;
@@ -591,7 +596,7 @@ class _ContentThumbState extends State<ContentThumb> {
         // html/htm 截不到：继续走下面的文本/渲染呈现。
       } else {
         try {
-          final r = await widget.thumbs.request(widget.item);
+          final r = await widget.thumbs.request(widget.item, surface: widget.surface);
           _deferred = r.deferred;
           if (mounted && r.bytes != null) {
             setState(() => _previewBytes = r.bytes);
@@ -619,7 +624,7 @@ class _ContentThumbState extends State<ContentThumb> {
     }
     var deferred = false;
     try {
-      final r = await widget.thumbs.request(widget.item);
+      final r = await widget.thumbs.request(widget.item, surface: widget.surface);
       // failed（服务未连/读失败）同样不是定论：等停手/焦点结束补取。
       // 失败结果会被缩略图缓存记住，不失效就永远补不回来。
       if (r.failed) widget.thumbs.invalidate(widget.item);

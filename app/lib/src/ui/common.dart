@@ -536,6 +536,20 @@ class _MiniThumbState extends State<MiniThumb>
       BuildBeat.add('thumbnew', 0, id: widget.item.cacheKey);
     }
     ThumbEngine.scrollSignal.addListener(_onScrollIdle);
+    // 集合封面热命中同步直达（2026-12-31 业主定）：常驻分区里已有
+    // 成品就首帧画图，跳过纯色/骨架两环，不再排贴图串行队列——
+    // 旧口径热进首帧 80 格全骨架、末格等 1.6 秒。字节是缓存里同一
+    // 份，ImageCache 多半还留着解码纹理，不构成冷纹理风暴。
+    if (widget.surface == ThumbEngine.thumbSurfaceCollection) {
+      final hit = widget.thumbs
+          .peekBytes(widget.item, surface: widget.surface);
+      if (hit != null) {
+        _bytes = hit;
+        _fade.value = 1;
+        _armWatchdog();
+        return;
+      }
+    }
     _load();
     // 看门狗 init 即武装：只在 _load finally 里武装的话，请求
     // 挂住时永远不触发，骨架无限（2026-12-31 根源之一）。
@@ -718,7 +732,10 @@ class _MiniThumbState extends State<MiniThumb>
         }
       }
 
-      if (widget.surface == ThumbEngine.thumbSurfaceStrip ||
+      if (widget.surface == ThumbEngine.thumbSurfaceCollection) {
+        // 封面格小（256 封顶）：走集合面快档贴图，间隔约网格三分之一。
+        ThumbPace.scheduleCover(apply);
+      } else if (widget.surface == ThumbEngine.thumbSurfaceStrip ||
           widget.surface == ThumbEngine.thumbSurfaceInspector) {
         // 优先面格数少且用户正看着：直接贴图，不进网格入场队列
         // （快车道在焦点期会清队列，相似区图会被清掉永不贴）。
