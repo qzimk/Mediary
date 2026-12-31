@@ -70,12 +70,19 @@ class MediaPlaceholder extends StatelessWidget {
                                 style: TextStyle(
                                     fontSize: small ? 8.5 : 9.5,
                                     height: 1,
-                                    color: Pal.text3)),
+                                    color: Pal.text3, shadows: const [])),
                           ),
                           SizedBox(height: small ? 4 : 7),
                         ],
+                        // 骨架不带投影（2026-12-31 业主实测 PNG 骨架图标
+                        // 下一团黑影压扩展名）：图标字形投影会从祖先
+                        // IconTheme 继承进来，组件层显式切断，任何容器
+                        // 都不许给骨架加影——骨架是单色中性面，投影
+                        // 不携带信息，只糊住扩展名。
                         Icon(item!.kind.icon,
-                            size: small ? 14 : 34, color: Pal.text4),
+                            size: small ? 14 : 34,
+                            color: Pal.text4,
+                            shadows: const []),
                         // 类型文字大卡小卡都有（2026-12-31 业主定）：小卡
                         // 字号与 AppIconFace 小卡条带同档 9，不再只画图标。
                         if (item!.ext.isNotEmpty) ...[
@@ -87,7 +94,7 @@ class MediaPlaceholder extends StatelessWidget {
                                   fontSize: small ? 9 : 10,
                                   height: 1,
                                   color: Pal.text3,
-                                  letterSpacing: small ? 0.8 : 1.2)),
+                                  letterSpacing: small ? 0.8 : 1.2, shadows: const [])),
                         ],
                       ],
                     ),
@@ -187,7 +194,7 @@ class AppIconFace extends StatelessWidget {
                             fontSize: fontSize,
                             height: 1,
                             color: Pal.text4,
-                            letterSpacing: 1)),
+                            letterSpacing: 1, shadows: const [])),
                   ),
                 ),
               ),

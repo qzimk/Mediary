@@ -85,6 +85,35 @@ void main() {
     }
   });
 
+  testWidgets('骨架无投影：祖先 IconTheme 带影也不继承', (tester) async {
+    // 2026-12-31 业主实测 PNG 骨架图标下一团黑影压扩展名。
+    for (final (name, kind) in [
+      ('a.png', MediaKind.image),
+      ('a.jpg', MediaKind.image),
+      ('a.mp4', MediaKind.video),
+      ('a.txt', MediaKind.text),
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+        theme: mediaryTheme(),
+        home: Scaffold(
+          body: IconTheme(
+            data: const IconThemeData(shadows: [
+              Shadow(color: Colors.black, blurRadius: 12, offset: Offset(0, 6))
+            ]),
+            child: SizedBox(
+                width: 58,
+                height: 58,
+                child: MediaPlaceholder(item: _item(name, kind))),
+          ),
+        ),
+      ));
+      final icon = tester.widget<Icon>(find.byIcon(kind.icon));
+      expect(icon.shadows, isEmpty, reason: '$name 骨架图标继承了投影');
+      final ext = tester.widget<Text>(find.text(name.split('.').last.toUpperCase()));
+      expect(ext.style?.shadows, isEmpty, reason: '$name 扩展名带投影');
+    }
+  });
+
   test('内置图标映射不错配：fontview 只给字体，Affinity 只给自家格式', () {
     // 2026-12-28 事故：51 个扩展名误映射 fontview（Font Book 的 a 标），
     // mp3/mp4 在胶片序列里显示成 a。2026-12-29 起音频波形/封面与
