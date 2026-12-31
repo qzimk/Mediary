@@ -4,15 +4,15 @@
 part of '../../main.dart';
 
 /// 筛选面板（2026-12-31 重构）：左边类型已定大类，筛选里不再给
-/// 文件类型（功能冗余）；精细化到当前板块内的格式多选，快捷筛选
-/// 保留并扩充，高级条件联动索引元数据做准确筛选。
+/// 文件类型（功能冗余）；格式精细筛选并进左边类型按钮的二级菜单
+/// （同日业主纠正，不放筛选面板顶部），这里只留大小/时间/快捷
+/// 与高级条件（联动索引元数据做准确筛选）。
 class FilterPanel extends StatelessWidget {
   const FilterPanel({required this.lib});
   final Library lib;
 
   @override
   Widget build(BuildContext context) {
-    final facets = lib.formatFacets;
     return SizedBox(
       width: 364,
       child: ConstrainedBox(
@@ -23,24 +23,6 @@ class FilterPanel extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _Group(label: '格式（当前板块内）', children: [
-                if (facets.isEmpty)
-                  Text('本板块暂无格式', style: Tx.faint.copyWith(color: Pal.text4)),
-                for (final e in facets.entries.take(24))
-                  _FilterChip(
-                    label: '.${e.key} ${e.value}',
-                    active: lib.filterExts.contains(e.key),
-                    onTap: () => lib.toggleFilterExt(e.key),
-                  ),
-                // 已选但不在本板块候选里的格式也要能撤，不许选了关不掉。
-                for (final ext in lib.filterExts)
-                  if (!facets.containsKey(ext))
-                    _FilterChip(
-                      label: '.$ext',
-                      active: true,
-                      onTap: () => lib.toggleFilterExt(ext),
-                    ),
-              ]),
               _Group(label: '大小', children: [
                 _FilterChip(label: '< 1 MB', active: lib.filterSize == 'small', onTap: () => lib.toggleFilter('size', 'small')),
                 _FilterChip(label: '1–20 MB', active: lib.filterSize == 'mid', onTap: () => lib.toggleFilter('size', 'mid')),
@@ -92,6 +74,18 @@ class FilterPanel extends StatelessWidget {
 
 /// 高级条件：字段 × 运算符 × 值，行式组合；全部满足（与）/
 /// 任一满足（或）可切换。字段全集见 kAdvFields（索引真有的元数据）。
+///
+/// UI 按设计系统逐项守（2026-12-31 业主批评后重做）：
+/// - 层级间距不倒置：组标题到首行净距（标题下 8）大于行与行
+///   净距（6），标题不贴行、行不散架；
+/// - 提示收 i 图标：口径说明不常驻占行；
+/// - 下拉不用原生 DropdownButton（弹窗内二级 UI 规则）：字段/
+///   运算符走 MenuAnchor + appMenuItem（标题栏菜单美化档：26px
+///   图标底块、13px 文字、选中勾选、圆角悬停），触发器 bg3
+///   描边胶囊；
+/// - 字号只用 Tx 档（12 正文 / 10 分组标签下限），数字 tabular；
+/// - 行高统一 32，字段/运算符/值/删除同高对齐；间距只用
+///   Insets 档，相邻元素间隔只算一次（边界退让）。
 class _AdvSection extends StatelessWidget {
   const _AdvSection({required this.lib});
   final Library lib;
@@ -99,45 +93,155 @@ class _AdvSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
+      // 与下一组（清除筛选）的间隔只算一次：本组下担 10，
+      // 下一组不再叠自己的上边距。
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(2, 4, 2, 6),
+            // 左缘与 _Group 标题同线（2）；下距 8 > 行距 6，层级不倒置。
+            padding: const EdgeInsets.fromLTRB(2, 4, 2, Insets.sm),
             child: Row(
               children: [
                 Text('高级条件', style: Tx.faint.copyWith(letterSpacing: 1.2)),
+                const SizedBox(width: Insets.inline),
+                const InfoDot(
+                    text: '条件联动索引元数据准确筛选。全部满足 = 每条都要成立；'
+                        '任一满足 = 成立一条即可。值没填或填错的条件不参与判定，'
+                        '不会把整页筛空。'),
                 const Spacer(),
-                _FilterChip(
-                  label: '全部满足',
-                  active: lib.advMode == 'all',
-                  onTap: () => lib.setAdvMode('all'),
-                ),
-                const SizedBox(width: 5),
-                _FilterChip(
-                  label: '任一满足',
-                  active: lib.advMode == 'any',
-                  onTap: () => lib.setAdvMode('any'),
-                ),
+                _AdvModeSwitch(lib: lib),
               ],
             ),
           ),
+          if (lib.advConds.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Insets.sm),
+              child: Text('暂无条件，添加一条按元数据准确筛选',
+                  style: Tx.faint.copyWith(color: Pal.text4)),
+            ),
           for (var idx = 0; idx < lib.advConds.length; idx++)
-            _AdvRow(lib: lib, index: idx),
-          GestureDetector(
-            onTap: lib.addAdvCond,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 28),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: Pal.veil,
-                borderRadius: BorderRadius.circular(Radii.control),
-              ),
-              child: Text('＋ 添加条件', style: Tx.faint.copyWith(color: Pal.text2)),
+            Padding(
+              padding: EdgeInsets.only(
+                  bottom: idx == lib.advConds.length - 1 ? Insets.sm : 6),
+              child: _AdvRow(lib: lib, index: idx),
+            ),
+          _AdvAddButton(onTap: lib.addAdvCond),
+        ],
+      ),
+    );
+  }
+}
+
+/// 与/或切换：两段胶囊，选中段 accentSoft + accentLine 描边
+/// （与筛选 chip 同口径），未选段纯填充；悬停圆角 pill。
+class _AdvModeSwitch extends StatelessWidget {
+  const _AdvModeSwitch({required this.lib});
+  final Library lib;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget seg(String mode, String label) {
+      final active = lib.advMode == mode;
+      return _HoverTap(
+        onTap: () => lib.setAdvMode(mode),
+        radius: Radii.pill,
+        builder: (hover) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: active
+                ? Pal.accentSoft
+                : (hover ? Pal.veilHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(Radii.pill),
+            border: Border.all(
+              color: active ? Pal.accentLine : Colors.transparent,
+              width: Strokes.hairline,
             ),
           ),
-        ],
+          child: Text(label,
+              style: Tx.faint
+                  .copyWith(color: active ? Pal.accent2 : Pal.text2)),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: Pal.veil,
+        borderRadius: BorderRadius.circular(Radii.pill),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        seg('all', '全部满足'),
+        seg('any', '任一满足'),
+      ]),
+    );
+  }
+}
+
+/// 添加条件：整行按钮，悬停浮起（veil → veilHover），圆角 control，
+/// 图标+文字同 Tx 档，不用裸文字链接。
+class _AdvAddButton extends StatelessWidget {
+  const _AdvAddButton({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _HoverTap(
+      onTap: onTap,
+      radius: Radii.control,
+      builder: (hover) => AnimatedContainer(
+        duration: const Duration(milliseconds: 100),
+        constraints: const BoxConstraints(minHeight: 32),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: hover ? Pal.veilHover : Pal.veil,
+          borderRadius: BorderRadius.circular(Radii.control),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.add, size: 14, color: Pal.text3),
+          const SizedBox(width: Insets.xs),
+          Text('添加条件', style: Tx.body2.copyWith(color: Pal.text2)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 悬停+点击的统一小件：圆角悬停面、指针手型、键盘可达
+/// （FocusRingBox）。高级条件区所有可点元素走这一件，不各写各的。
+class _HoverTap extends StatefulWidget {
+  const _HoverTap(
+      {required this.onTap, required this.radius, required this.builder});
+  final VoidCallback onTap;
+  final double radius;
+  final Widget Function(bool hover) builder;
+
+  @override
+  State<_HoverTap> createState() => _HoverTapState();
+}
+
+class _HoverTapState extends State<_HoverTap> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return FocusRingBox(
+      onActivate: widget.onTap,
+      radius: widget.radius,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) {
+          if (mounted && !_hover) setState(() => _hover = true);
+        },
+        onExit: (_) {
+          if (mounted && _hover) setState(() => _hover = false);
+        },
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: widget.builder(_hover),
+        ),
       ),
     );
   }
@@ -153,57 +257,89 @@ class _AdvRow extends StatelessWidget {
     final cond = lib.advConds[index];
     final def = kAdvFields.firstWhere((f) => f.id == cond.field,
         orElse: () => kAdvFields.first);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+    // 行高统一 32：下拉触发器、值输入、删除钮同高，基线同线。
+    return SizedBox(
+      height: 32,
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _AdvDropdown(
-            value: cond.field,
+            label: def.label,
             items: [for (final f in kAdvFields) (f.id, f.label)],
+            selected: cond.field,
             onChanged: (v) => lib.updateAdvCond(index, field: v),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: Insets.xs + 1),
           _AdvDropdown(
-            value: cond.op,
+            label: advOpLabel(cond.op),
             items: [for (final op in def.ops) (op, advOpLabel(op))],
+            selected: cond.op,
             onChanged: (v) => lib.updateAdvCond(index, op: v),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: Insets.xs + 1),
           Expanded(
-            child: SizedBox(
-              height: 30,
-              child: TextFormField(
-                key: ValueKey('adv-$index-${cond.field}'),
-                initialValue: cond.value,
-                style: Tx.faint.copyWith(color: Pal.text),
-                onChanged: (v) => lib.updateAdvCond(index, value: v),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: def.numeric ? '数值' : '关键词',
-                  hintStyle: Tx.faint.copyWith(color: Pal.text4),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-                  filled: true,
-                  fillColor: Pal.veilHover,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(Radii.control),
-                    borderSide: BorderSide.none,
-                  ),
+            child: TextFormField(
+              key: ValueKey('adv-$index-${cond.field}'),
+              initialValue: cond.value,
+              // 值与提示同字体同行高（信息栏对齐经验：提示裸样式
+              // 基线会低一截）；数字 tabular 不抖。
+              style: Tx.body2.copyWith(
+                color: Pal.text,
+                height: 1.4,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              onChanged: (v) => lib.updateAdvCond(index, value: v),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: def.numeric ? '数值' : '关键词',
+                hintStyle: Tx.body2.copyWith(color: Pal.text4, height: 1.4),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: Insets.sm, vertical: 7),
+                filled: true,
+                fillColor: Pal.veilHover,
+                // 输入框常态无框、聚焦才点亮 accentLine（描边策略）；
+                // 圆角 field 档，与下拉触发器同形。
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(Radii.field),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(Radii.field),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(Radii.field),
+                  borderSide:
+                      BorderSide(color: Pal.accentLine, width: Strokes.hairline),
                 ),
               ),
             ),
           ),
           if (def.unit.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Text(def.unit.trim(),
-                  style: Tx.faint.copyWith(color: Pal.text4)),
+              padding: const EdgeInsets.only(left: Insets.xs),
+              child: Align(
+                alignment: Alignment.center,
+                child: Text(def.unit.trim(),
+                    style: Tx.faint.copyWith(color: Pal.text4)),
+              ),
             ),
-          GestureDetector(
+          const SizedBox(width: Insets.xs),
+          _HoverTap(
             onTap: () => lib.removeAdvCond(index),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 6),
-              child: Icon(Icons.close, size: 14, color: Pal.text4),
+            radius: Radii.control,
+            builder: (hover) => Tooltip(
+              message: '删除这条条件',
+              child: Container(
+                width: 28,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: hover ? Pal.veilHover : Colors.transparent,
+                  borderRadius: BorderRadius.circular(Radii.control),
+                ),
+                child: Icon(Icons.close,
+                    size: 14, color: hover ? Pal.text2 : Pal.text4),
+              ),
             ),
           ),
         ],
@@ -212,37 +348,56 @@ class _AdvRow extends StatelessWidget {
   }
 }
 
+/// 字段/运算符下拉：MenuAnchor + appMenuItem（标题栏菜单美化档），
+/// 不用原生 DropdownButton。触发器 bg3 描边胶囊、悬停浮起，
+/// 当前项勾选 + accent，未选项 text2。
 class _AdvDropdown extends StatelessWidget {
   const _AdvDropdown(
-      {required this.value, required this.items, required this.onChanged});
-  final String value;
+      {required this.label,
+      required this.items,
+      required this.selected,
+      required this.onChanged});
+  final String label;
   final List<(String, String)> items;
+  final String selected;
   final ValueChanged<String> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 30,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: Pal.veilHover,
-        borderRadius: BorderRadius.circular(Radii.control),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          value: items.any((e) => e.$1 == value) ? value : items.first.$1,
-          isDense: true,
-          dropdownColor: Pal.bg3,
-          borderRadius: BorderRadius.circular(Radii.control),
-          style: Tx.faint.copyWith(color: Pal.text2),
-          icon: Icon(Icons.expand_more, size: 14, color: Pal.text4),
-          items: [
-            for (final e in items)
-              DropdownMenuItem(value: e.$1, child: Text(e.$2)),
-          ],
-          onChanged: (v) {
-            if (v != null) onChanged(v);
-          },
+    return MenuAnchor(
+      style: appMenuStyle(),
+      menuChildren: [
+        for (final e in items)
+          appMenuItem(
+            icon: Icons.tune_outlined,
+            label: e.$2,
+            checked: e.$1 == selected,
+            width: 168,
+            onPressed: () => onChanged(e.$1),
+          ),
+      ],
+      builder: (context, controller, child) => _HoverTap(
+        onTap: () => controller.isOpen ? controller.close() : controller.open(),
+        radius: Radii.control,
+        builder: (hover) => AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          padding: const EdgeInsets.symmetric(horizontal: Insets.sm),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: hover ? Pal.bg3 : Pal.veilHover,
+            borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(
+                color: hover ? Pal.lineStrong : Pal.line,
+                width: Strokes.hairline),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Tx.body2.copyWith(color: Pal.text)),
+            const SizedBox(width: Insets.xs),
+            Icon(Icons.expand_more_rounded, size: 14, color: Pal.text3),
+          ]),
         ),
       ),
     );

@@ -156,6 +156,24 @@ class Sidebar extends StatelessWidget {
                   count: counts['center:${page.id.substring(7)}'],
                   active: lib.page == page.id,
                   onTap: () => lib.setPage(page.id),
+                  // 格式并进左边类型按钮（2026-12-31 业主定）：行尾
+                  // 箭头开二级菜单，审计该分类各格式计数并开关多选，
+                  // 不再放筛选面板。
+                  trailing: _FormatSubmenuButton(
+                    lib: lib,
+                    title: '${page.label}的格式',
+                    facets: lib.formatFacetsForCenter(
+                        MediaCenter.values.byName(page.id.substring(7))),
+                    onToggleExt: (ext) {
+                      // 开一个格式 = 要看这一类：不在该分类页先过去，
+                      // 免得在别的页上筛出空页还不知道为什么。
+                      if (!lib.filterExts.contains(ext) &&
+                          lib.page != page.id) {
+                        lib.setPage(page.id);
+                      }
+                      lib.toggleFilterExt(ext);
+                    },
+                  ),
                 ),
               for (final cat in lib.userCategories)
                 _NavItem(
@@ -309,11 +327,33 @@ class Sidebar extends StatelessWidget {
                 ),
               _GapRule(),
               for (final page in kCenterPages)
-                _NavIcon(
-                  icon: page.icon,
-                  label: page.label,
-                  active: lib.page == page.id,
-                  onTap: () => lib.setPage(page.id),
+                // 收起态没有行尾箭头的位置：右键开同一份格式二级菜单。
+                MenuAnchor(
+                  style: appMenuStyle(),
+                  menuChildren: [
+                    _FormatAuditPanel(
+                      lib: lib,
+                      title: '${page.label}的格式',
+                      facets: lib.formatFacetsForCenter(
+                          MediaCenter.values.byName(page.id.substring(7))),
+                      onToggleExt: (ext) {
+                        if (!lib.filterExts.contains(ext) &&
+                            lib.page != page.id) {
+                          lib.setPage(page.id);
+                        }
+                        lib.toggleFilterExt(ext);
+                      },
+                    ),
+                  ],
+                  builder: (context, controller, child) => _NavIcon(
+                    icon: page.icon,
+                    label: '${page.label} · 右键看格式',
+                    active: lib.page == page.id,
+                    onTap: () => lib.setPage(page.id),
+                    onSecondaryTap: () => controller.isOpen
+                        ? controller.close()
+                        : controller.open(),
+                  ),
                 ),
               for (final cat in lib.userCategories)
                 _NavIcon(
@@ -552,11 +592,13 @@ class _NavIcon extends StatefulWidget {
     required this.label,
     required this.active,
     required this.onTap,
+    this.onSecondaryTap,
   });
   final IconData icon;
   final String label;
   final bool active;
   final VoidCallback? onTap;
+  final VoidCallback? onSecondaryTap;
 
   @override
   State<_NavIcon> createState() => _NavIconState();
@@ -577,6 +619,7 @@ class _NavIconState extends State<_NavIcon> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           onTap: widget.onTap,
+          onSecondaryTap: widget.onSecondaryTap,
           // 40 → 32，并加一条左缘 2×14 的竖条（照 Figma 的 .nav-link.is-active::before）。
           // 之前选中只靠一块 0x14FFFFFF 的面：在 56 宽的窄条里，那块面和 hover 面
           // 几乎分不出来；一条贴着栏左沿的白条，扫一眼就知道「现在在哪」。
@@ -1019,7 +1062,7 @@ class _TypeMenu extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                               color: Pal.text)),
                       const SizedBox(height: 1),
-                      Text('只作用于当前视图，文件仍在索引里',
+                      Text('勾选管类型显隐，箭头看格式审计与开关',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: Pal.text4)),
@@ -1048,6 +1091,14 @@ class _TypeMenu extends StatelessWidget {
               }
               lib.toggleKindInView(g.kind);
             },
+            // 格式并进左边类型按钮（2026-12-31 业主定）：每类行尾
+            // 箭头开二级菜单，审计该类型各格式计数并开关多选。
+            trailing: _FormatSubmenuButton(
+              lib: lib,
+              title: '${g.kind.label}的格式',
+              facets: lib.formatFacetsForKind(g.kind),
+              onToggleExt: lib.toggleFilterExt,
+            ),
           ),
         appMenuDivider(),
         Padding(
@@ -1102,6 +1153,7 @@ class _TypeMenuRow extends StatefulWidget {
     required this.hint,
     required this.shown,
     required this.onTap,
+    this.trailing,
   });
   final double width;
   final IconData icon;
@@ -1109,6 +1161,9 @@ class _TypeMenuRow extends StatefulWidget {
   final String hint;
   final bool shown;
   final VoidCallback onTap;
+
+  /// 行尾二级菜单入口（格式审计箭头），独立热区不触发整行开关。
+  final Widget? trailing;
 
   @override
   State<_TypeMenuRow> createState() => _TypeMenuRowState();
@@ -1161,13 +1216,17 @@ class _TypeMenuRowState extends State<_TypeMenuRow> {
                         fontSize: 13, color: shown ? Pal.text2 : Pal.text4)),
               ),
               Text(widget.hint,
-                  style: TextStyle(fontSize: 11, color: Pal.text4)),
-              const SizedBox(width: 8),
+                  style: Tx.faint.copyWith(color: Pal.text4)),
+              const SizedBox(width: Insets.sm),
               Icon(
                 shown ? Icons.check_box : Icons.check_box_outline_blank,
                 size: 15,
                 color: shown ? Pal.accent : Pal.text4,
               ),
+              if (widget.trailing != null) ...[
+                const SizedBox(width: Insets.xs),
+                widget.trailing!,
+              ],
             ],
           ),
         ),
@@ -1233,6 +1292,275 @@ class _TypeMenuFooterButtonState extends State<_TypeMenuFooterButton> {
   }
 }
 
+/// 格式二级菜单入口（2026-12-31 业主定：格式并进左边类型按钮，
+/// 二级菜单里审计和开关）。箭头独立热区：点箭头开菜单，点行
+/// 本身仍是原来的导航/类型开关，互不抢。
+class _FormatSubmenuButton extends StatefulWidget {
+  const _FormatSubmenuButton({
+    required this.lib,
+    required this.title,
+    required this.facets,
+    required this.onToggleExt,
+  });
+  final Library lib;
+  final String title;
+  final Map<String, int> facets;
+  final ValueChanged<String> onToggleExt;
+
+  @override
+  State<_FormatSubmenuButton> createState() => _FormatSubmenuButtonState();
+}
+
+class _FormatSubmenuButtonState extends State<_FormatSubmenuButton> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedHere =
+        widget.facets.keys.where(widget.lib.filterExts.contains).length;
+    return MenuAnchor(
+      style: appMenuStyle(),
+      menuChildren: [
+        _FormatAuditPanel(
+          lib: widget.lib,
+          title: widget.title,
+          facets: widget.facets,
+          onToggleExt: widget.onToggleExt,
+        ),
+      ],
+      builder: (context, controller, child) => Tooltip(
+        message: '格式审计与开关',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) {
+            if (mounted && !_hover) setState(() => _hover = true);
+          },
+          onExit: (_) {
+            if (mounted && _hover) setState(() => _hover = false);
+          },
+          child: GestureDetector(
+            // 独立热区：不冒泡成整行点击（导航/类型开关）。
+            onTap: () =>
+                controller.isOpen ? controller.close() : controller.open(),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 100),
+              width: 22,
+              height: 22,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selectedHere > 0
+                    ? Pal.accentSoft
+                    : (_hover ? Pal.veilHover : Colors.transparent),
+                borderRadius: BorderRadius.circular(Radii.control),
+              ),
+              child: Icon(Icons.chevron_right_rounded,
+                  size: 15,
+                  color: selectedHere > 0 ? Pal.accent : Pal.text4),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 格式审计面板：该分类/类型内各格式 + 计数（降序），勾选开关
+/// 多选精细筛选，开关不关菜单（连选多个）；已选 chips 在文件
+/// 板块上方可见可撤，与快捷/高级筛选叠加不变。
+class _FormatAuditPanel extends StatelessWidget {
+  const _FormatAuditPanel({
+    required this.lib,
+    required this.title,
+    required this.facets,
+    required this.onToggleExt,
+  });
+  final Library lib;
+  final String title;
+  final Map<String, int> facets;
+  final ValueChanged<String> onToggleExt;
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedHere =
+        facets.keys.where(lib.filterExts.contains).toList();
+    // 已选但不在本类候选里的格式也要能撤，不许选了关不掉。
+    final straySelected =
+        lib.filterExts.where((e) => !facets.containsKey(e)).toList();
+    return SizedBox(
+      width: 236,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+            child: Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: Pal.bg2,
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(Icons.fact_check_outlined,
+                      size: 15, color: Pal.text3),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Pal.text)),
+                      const SizedBox(height: 1),
+                      Text('勾选只看这些格式，可多选',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Tx.faint.copyWith(color: Pal.text4)),
+                    ],
+                  ),
+                ),
+                if (selectedHere.isNotEmpty)
+                  Text('已选 ${selectedHere.length}',
+                      style: Tx.faint.copyWith(color: Pal.accent2)),
+              ],
+            ),
+          ),
+          appMenuDivider(),
+          if (facets.isEmpty && straySelected.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+              child: Text('这一类暂无已索引的格式',
+                  style: Tx.faint.copyWith(color: Pal.text4)),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: SingleChildScrollView(
+                // 不抢 PrimaryScrollController：侧栏 ListView 已在用，
+                // 两份 ScrollPosition 挂同一控制器会抛断言。
+                primary: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final e in facets.entries)
+                      _FormatAuditRow(
+                        ext: e.key,
+                        count: e.value,
+                        selected: lib.filterExts.contains(e.key),
+                        onTap: () => onToggleExt(e.key),
+                      ),
+                    for (final ext in straySelected)
+                      _FormatAuditRow(
+                        ext: ext,
+                        count: null,
+                        selected: true,
+                        onTap: () => onToggleExt(ext),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          if (selectedHere.isNotEmpty || straySelected.isNotEmpty) ...[
+            appMenuDivider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+              child: _TypeMenuFooterButton(
+                icon: Icons.visibility_outlined,
+                label: '清除已选格式',
+                onTap: () {
+                  for (final ext in [...selectedHere, ...straySelected]) {
+                    onToggleExt(ext);
+                  }
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 审计一行：勾选框 + .扩展名 + 计数（tabular），悬停圆角面，
+/// 与类型菜单行同档（38 高、左右退让 2 不贴浮层边缘）。
+class _FormatAuditRow extends StatefulWidget {
+  const _FormatAuditRow({
+    required this.ext,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+  final String ext;
+  final int? count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_FormatAuditRow> createState() => _FormatAuditRowState();
+}
+
+class _FormatAuditRowState extends State<_FormatAuditRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = widget.selected;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        if (mounted && !_hover) setState(() => _hover = true);
+      },
+      onExit: (_) {
+        if (mounted && _hover) setState(() => _hover = false);
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          height: 38,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: Insets.sm),
+          decoration: BoxDecoration(
+            color: _hover ? Pal.veilHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(Radii.control),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                selected
+                    ? Icons.check_box
+                    : Icons.check_box_outline_blank,
+                size: 15,
+                color: selected ? Pal.accent : Pal.text4,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('.${widget.ext}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: selected ? Pal.text : Pal.text2)),
+              ),
+              if (widget.count != null)
+                Text('${widget.count}',
+                    style: Tx.num.copyWith(
+                        fontSize: 11, color: Pal.text4)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _NavItem extends StatefulWidget {
   const _NavItem({
     required this.icon,
@@ -1242,6 +1570,7 @@ class _NavItem extends StatefulWidget {
     this.count,
     this.indent = 0,
     this.onSecondaryTap,
+    this.trailing,
   });
   final IconData icon;
   final String label;
@@ -1252,6 +1581,9 @@ class _NavItem extends StatefulWidget {
 
   /// 层级缩进：磁盘 16、文件夹 32。
   final double indent;
+
+  /// 行尾二级菜单入口（分类的格式审计箭头），独立热区。
+  final Widget? trailing;
 
   @override
   State<_NavItem> createState() => _NavItemState();
@@ -1306,6 +1638,10 @@ class _NavItemState extends State<_NavItem> {
                         fontSize: 12, color: active ? Pal.accent2 : Pal.text2),
                   ),
                 ),
+                if (widget.trailing != null && c.maxWidth >= 120) ...[
+                  const SizedBox(width: Insets.xs),
+                  widget.trailing!,
+                ],
                 if (widget.count != null &&
                     widget.count! > 0 &&
                     c.maxWidth >= 120) ...[

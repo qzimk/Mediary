@@ -4251,6 +4251,55 @@ class Library extends ChangeNotifier {
     };
   }
 
+  Map<String, Map<String, int>> _extAuditCache = const {};
+  String _extAuditKey = '';
+
+  /// 格式审计（2026-12-31 业主定：格式并进左边类型按钮的二级菜单，
+  /// 在那里审计和开关）：某分类 / 某类型内各格式计数，全库口径
+  /// ∩ 展示口径，不叠加筛选——审计看的是「这一类里有什么、各多少」。
+  /// 一遍 O(n) 同时算三分类与各 kind，按数据版本+显隐缓存，菜单
+  /// 里开关多选反复重建不重扫。双归属视频在视觉、听觉各记一份，
+  /// 与 inCenter 同口径。
+  Map<String, Map<String, int>> get _extAudit {
+    final key = '$_version|${hiddenTypes.length}';
+    if (_extAuditKey == key) return _extAuditCache;
+    final byCenter = <String, Map<String, int>>{};
+    final byKind = <String, Map<String, int>>{};
+    void tally(Map<String, Map<String, int>> into, String bucket, String ext) {
+      final m = into.putIfAbsent(bucket, () => <String, int>{});
+      m[ext] = (m[ext] ?? 0) + 1;
+    }
+
+    for (final i in items) {
+      if (!isTypeShown(i.ext)) continue;
+      tally(byKind, i.kind.name, i.ext);
+      tally(byCenter, centerOf(i).name, i.ext);
+      if (hasAudibleAudio(i)) tally(byCenter, MediaCenter.audio.name, i.ext);
+    }
+    Map<String, int> sorted(Map<String, int> m) {
+      final entries = m.entries.toList()
+        ..sort((a, b) {
+          final byCount = b.value.compareTo(a.value);
+          return byCount != 0 ? byCount : a.key.compareTo(b.key);
+        });
+      return {for (final e in entries) e.key: e.value};
+    }
+
+    _extAuditKey = key;
+    return _extAuditCache = {
+      for (final e in byCenter.entries) 'center:${e.key}': sorted(e.value),
+      for (final e in byKind.entries) 'kind:${e.key}': sorted(e.value),
+    };
+  }
+
+  /// 某分类（视觉/听觉/其它可打开）内各格式计数，降序。
+  Map<String, int> formatFacetsForCenter(MediaCenter center) =>
+      _extAudit['center:${center.name}'] ?? const {};
+
+  /// 某类型（图片/视频/音频…）内各格式计数，降序。
+  Map<String, int> formatFacetsForKind(MediaKind kind) =>
+      _extAudit['kind:${kind.name}'] ?? const {};
+
   void select(MediaItem item,
           {bool toggle = false,
           bool range = false,

@@ -120,7 +120,7 @@ void main() {
     expect(matchQuick(gif, 'animated', ownTags: const []), isTrue);
   });
 
-  testWidgets('筛选面板无文件类型组，有格式/快捷/高级条件', (tester) async {
+  testWidgets('筛选面板无文件类型/格式组，有快捷/高级条件', (tester) async {
     tester.view.physicalSize = const Size(430, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -143,8 +143,9 @@ void main() {
     ));
     await tester.pump();
     expect(find.text('文件类型'), findsNothing);
-    expect(find.text('格式（当前板块内）'), findsOneWidget);
-    expect(find.text('.jpg 2'), findsOneWidget);
+    // 格式并进左边类型按钮二级菜单，筛选面板不再有格式组。
+    expect(find.text('格式（当前板块内）'), findsNothing);
+    expect(find.text('.jpg 2'), findsNothing);
     expect(find.text('快捷'), findsOneWidget);
     expect(find.text('无标签'), findsOneWidget);
     expect(find.text('高级条件'), findsOneWidget);
