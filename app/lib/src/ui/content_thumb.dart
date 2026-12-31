@@ -794,8 +794,11 @@ class _ContentThumbState extends State<ContentThumb> {
         decoration: BoxDecoration(color: Pal.bg2),
         // _body 有 peek 时渲染文本行并忽略 topLabel，tiny 须显式
         // 走骨架面，否则行数/icon/扩展名全丢、只剩两行小字。
+        // 因地制宜（2026-12-31 业主定）：tiny 行槽（表格 28×28 等）
+        // 不要行胶囊——行数/icon/扩展名三段贴上贴下、字体被迫缩
+        // 小，统一 icon+扩展名；58 以上小卡与大卡保留行数读数。
         child: widget.tiny
-            ? MediaPlaceholder(item: item, topLabel: label)
+            ? MediaPlaceholder(item: item)
             : _body(item, topLabel: label),
       );
     }

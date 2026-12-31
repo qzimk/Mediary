@@ -307,7 +307,8 @@ void main() {
         }
       }
     }
-    // tiny 文本面信息俱全：行数在上、扩展名在下，只出现一次。
+    // tiny 行槽不要行胶囊（2026-12-31 业主定）：28×28 三段贴上
+    // 贴下字体太小，统一 icon+扩展名；行数只在 58 以上小卡/大卡。
     await tester.pumpWidget(MaterialApp(
       theme: mediaryTheme(),
       home: Scaffold(
@@ -325,7 +326,7 @@ void main() {
       ),
     ));
     await tester.pump();
-    expect(find.text('128 行'), findsOneWidget);
+    expect(find.text('128 行'), findsNothing);
     expect(find.text('TXT'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // 截图验版式：表格行式 28 小图并排（文本/日志/代码/图片/音频）。
