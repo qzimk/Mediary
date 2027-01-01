@@ -60,6 +60,7 @@ void main() {
 
   aiffTests();
   videoContainerTests();
+  avFormatsTests();
   test('MKV 音频 CodecID 头扫描', () async {
     final f = File('${dir.path}/c.mkv');
     await f.writeAsBytes([...'....A_OPUS....'.codeUnits]);
@@ -160,5 +161,47 @@ void videoContainerTests() {
       expect(m.hasTrack, isTrue, reason: n);
       expect(m.sampleRate, 44100, reason: n);
     }
+  });
+}
+
+/// FFmpeg 全格式包揽（2027-01-01 业主定）：新补格式真文件探针。
+/// 标签库不认的走 ffprobe 兜底补时长/采样率；本机无 ffmpeg 跳过。
+void avFormatsTests() {
+  test('新格式探针：caf/au/wv/tta/ac3/mka 音频 + mxf/nut/wtv 视频音轨', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    Future<bool> make(List<String> args, String name) async {
+      try {
+        final r = await Process.run('ffmpeg', [
+          '-v', 'error', '-y', ...args, '${dir.path}/$name',
+        ]);
+        return r.exitCode == 0 && File('${dir.path}/$name').lengthSync() > 0;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    const tone = ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1'];
+    const clip = [
+      '-f', 'lavfi', '-i', 'testsrc=size=352x288:rate=25:duration=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-shortest',
+    ];
+    final cases = <(String, List<String>)>[
+      ('a.caf', tone), ('a.au', tone), ('a.wv', tone), ('a.tta', tone),
+      ('a.ac3', tone), ('a.mka', tone), ('a.amr', [...tone, '-ar', '8000']),
+      ('v.mxf', [...clip, '-c:v', 'mpeg2video', '-strict', 'unofficial']),
+      ('v.nut', clip), ('v.wtv', clip), ('v.vro', [...clip, '-c:v', 'mpeg2video']),
+    ];
+    var made = 0;
+    for (final (name, args) in cases) {
+      if (!await make(args, name)) continue;
+      made++;
+      final m = await probeAudio('${dir.path}/$name');
+      expect(m, isNotNull, reason: name);
+      expect(m!.durationMs, greaterThan(500), reason: '$name 时长');
+      expect(m.sampleRate, isNotNull, reason: '$name 采样率');
+    }
+    // 本机有 ffmpeg 时至少大半真生成并探到；无 ffmpeg 全跳过不假绿。
+    if (made > 0) expect(made, greaterThanOrEqualTo(8));
   });
 }

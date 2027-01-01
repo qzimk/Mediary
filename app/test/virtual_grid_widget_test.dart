@@ -155,7 +155,9 @@ void main() {
     }
     await tester.pump();
     expect(debugGalleryCompletedPlans, basePlans + 1);
-    expect(find.text('1 月 1 日'), findsOneWidget);
+    // 标题同年不带年份、跨年带年份（2027-01-01 门禁实测）：
+    // fixture 是 2026-01-01，断言不能写死当年形态。
+    expect(find.textContaining('1 月 1 日'), findsOneWidget);
     expect(find.text('0.jpg'), findsOneWidget);
     expect(find.text('29.jpg'), findsNothing);
     expect(debugGalleryVisibleCards, lessThan(30));

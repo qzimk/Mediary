@@ -210,6 +210,20 @@ class Library extends ChangeNotifier {
   /// 类型范围，筛选里再给「文件类型」是嵌套冗余（2026-12-31 业主定）。
   bool get inCenterPage => page.startsWith('center:');
 
+  /// 当前分类（视觉/听觉/其它），不在分类页为 null。
+  /// 「类型」菜单与它同步（2027-01-01 业主定）：分类已选定文件
+  /// 范围，无关类型禁用不可选，免得勾了没用还混淆视听。
+  MediaCenter? get currentCenter => inCenterPage
+      ? MediaCenter.values.byName(page.substring(7))
+      : null;
+
+  /// 这个类型在当前页是否可选：不在分类页全可选，在分类页
+  /// 只留与该分类相关的（视频双归属、文档/网页跨视觉与其它）。
+  bool isKindRelevantHere(MediaKind k) {
+    final center = currentCenter;
+    return center == null || kindRelevantToCenter(k, center);
+  }
+
   List<GroupOption> get groupModesForPage => page.startsWith('center:')
       ? [
           for (final g in kGroupModes)
@@ -367,7 +381,18 @@ class Library extends ChangeNotifier {
     return true;
   }
 
-  int get viewHiddenKindCount => viewHiddenKinds[view.name]?.length ?? 0;
+  /// 本视图隐藏的类型数。分类页只数与本分类相关的：无关类型
+  /// 在这里本来就不出现，它的隐藏状态不该冒充「本页隐藏了 N 类」
+  /// （2027-01-01 业主定分类-类型同步，混淆视听的同理）。
+  int get viewHiddenKindCount {
+    final kinds = viewHiddenKinds[view.name];
+    if (kinds == null || kinds.isEmpty) return 0;
+    if (!inCenterPage) return kinds.length;
+    return kinds
+        .where((name) => MediaKind.values
+            .any((k) => k.name == name && isKindRelevantHere(k)))
+        .length;
+  }
 
   String get _viewKindKey {
     if (viewShowAllHere) return '*';
@@ -378,6 +403,9 @@ class Library extends ChangeNotifier {
 
   /// 开关当前视图里的某个文件类型。触发的是一次视图重算（不是数据变化）。
   void toggleKindInView(MediaKind k) {
+    // 分类页无关类型禁用（2027-01-01 业主定）：菜单行已禁用，
+    // 这里再守一道，免得别的入口绕过去勾出无用状态。
+    if (!isKindRelevantHere(k)) return;
     // 手动开关种类即退出全部显示覆盖，否则开关被覆盖吞掉没反应。
     viewShowAllKinds.remove(view.name);
     final set = viewHiddenKinds.putIfAbsent(view.name, () => <String>{});
@@ -2178,9 +2206,23 @@ class Library extends ChangeNotifier {
   Future<int> _mergeLocal(LibrarySource source, LocalIndexPage page) async {
     final existing = <String, MediaItem>{};
     var efed = 0;
+    var reclassified = 0;
     for (final i in items) {
-      if (i.sourceId == source.id) existing[i.rel] = i;
+      if (i.sourceId == source.id) {
+        existing[i.rel] = i;
+        // 重分类不看指纹（2027-01-01 业主报 WMV/FLV 还在其它）：
+        // 文件没变、分类表变了，旧条目 kind 冻结在旧结论上，
+        // unchanged 路径直接 continue 就永远移不出「其它」。
+        // 每条只一次扩展名查表，与本趟建表同阶，不另扫一遍。
+        if (i.reclassify()) {
+          thumbs.invalidate(i);
+          reclassified++;
+        }
+      }
       if ((++efed & 4095) == 4095) await _viewBreath();
+    }
+    if (reclassified > 0) {
+      traceLog('DBG reclassify n=$reclassified');
     }
     // 全量建指纹是 19 万次对象分配，实测 380–660ms 的纯同步块，正好压在
     // 「启动后第一次进页」那几帧上。分片让出，把一块变成几十小口。
@@ -3825,6 +3867,14 @@ class Library extends ChangeNotifier {
       _holdNavFocus();
     }
     page = id;
+    // 进分类页清无关格式勾选（2027-01-01 业主定分类-类型同步）：
+    // 上个分类/板块勾的格式若不在这个分类里，留着只会把本页筛空
+    // 还看不出为什么。相关勾选保留（视频双归属、网页两边都算），
+    // 离开分类去普通页不清——格式是跨板块的精细化。
+    final center = currentCenter;
+    if (center != null && filterExts.isNotEmpty) {
+      filterExts.removeWhere((ext) => !extRelevantToCenter(ext, center));
+    }
     // 换页证据：回归只靠日志判「页面到底停在哪儿」。`CMD page=…` 紧跟着一行
     // `DBG page <from> -> <to>` 就说明命令生效了；若是外部鼠标点了侧栏，那一行
     // 的前一行不是命令，据此能把「命令没生效」和「有人动了窗口」分开——两者
@@ -4246,10 +4296,18 @@ class Library extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 格式精细筛选开关（多选）。切页不自动清：格式是跨板块的精细化，
-  /// 与分类/集合上下文叠加生效，chips 上可见可撤。
+  /// 格式精细筛选开关（多选）。普通切页不自动清：格式是跨板块的
+  /// 精细化，与分类/集合上下文叠加生效，chips 上可见可撤；但进
+  /// 分类页时清与该分类无关的勾选（见 setPage），且在分类页内
+  /// 不许新勾无关格式——勾了筛空本页、混淆视听（2027-01-01
+  /// 业主定分类-类型同步）。侧栏格式菜单先切到对应分类再勾，
+  /// 到这里时已是相关格式，不受影响。撤勾永远放行。
   void toggleFilterExt(String ext) {
-    if (!filterExts.remove(ext)) filterExts.add(ext);
+    if (!filterExts.remove(ext)) {
+      final center = currentCenter;
+      if (center != null && !extRelevantToCenter(ext, center)) return;
+      filterExts.add(ext);
+    }
     notifyListeners();
   }
 

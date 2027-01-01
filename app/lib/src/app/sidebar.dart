@@ -1026,6 +1026,10 @@ class _TypeMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hidden = lib.viewHiddenKindCount;
+    // 分类-类型同步（2027-01-01 业主定）：在分类（视觉/听觉/其它）
+    // 视图里，类型只留与该分类相关的可勾，无关的禁用——分类已
+    // 选定范围，再勾无关类型没用、混淆视听。
+    final center = lib.currentCenter;
     final menuW = (MediaQuery.sizeOf(context).width - 32).clamp(220.0, 286.0);
     return MenuAnchor(
       style: menuStyle(),
@@ -1062,7 +1066,10 @@ class _TypeMenu extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                               color: Pal.text)),
                       const SizedBox(height: 1),
-                      Text('勾选管类型显隐，箭头看格式审计与开关',
+                      Text(
+                          center == null
+                              ? '勾选管类型显隐，箭头看格式审计与开关'
+                              : '只勾「${center.label}」内的类型',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: Pal.text4)),
@@ -1082,8 +1089,12 @@ class _TypeMenu extends StatelessWidget {
             width: menuW,
             icon: g.kind.icon,
             label: g.kind.label,
-            hint: '${g.exts.length} 种',
+            // 无关类型明说不在本分类，不留「N 种」勾了没用的错觉。
+            hint: lib.isKindRelevantHere(g.kind)
+                ? '${g.exts.length} 种'
+                : '不在${center!.label}',
             shown: lib.isKindShownHere(g.kind),
+            enabled: lib.isKindRelevantHere(g.kind),
             onTap: () {
               if (!lib.isKindGloballyShown(g.kind)) {
                 lib.toast('「${g.kind.label}」在全局设置里被隐藏，先去设置里打开');
@@ -1093,12 +1104,15 @@ class _TypeMenu extends StatelessWidget {
             },
             // 格式并进左边类型按钮（2026-12-31 业主定）：每类行尾
             // 箭头开二级菜单，审计该类型各格式计数并开关多选。
-            trailing: _FormatSubmenuButton(
-              lib: lib,
-              title: '${g.kind.label}的格式',
-              facets: lib.formatFacetsForKind(g.kind),
-              onToggleExt: lib.toggleFilterExt,
-            ),
+            // 无关类型连格式箭头一并禁用，只留等宽占位保勾选框对齐。
+            trailing: lib.isKindRelevantHere(g.kind)
+                ? _FormatSubmenuButton(
+                    lib: lib,
+                    title: '${g.kind.label}的格式',
+                    facets: lib.formatFacetsForKind(g.kind),
+                    onToggleExt: lib.toggleFilterExt,
+                  )
+                : const SizedBox(width: 22),
           ),
         appMenuDivider(),
         Padding(
@@ -1157,6 +1171,7 @@ class _TypeMenuRow extends StatefulWidget {
     required this.hint,
     required this.shown,
     required this.onTap,
+    this.enabled = true,
     this.trailing,
   });
   final double width;
@@ -1165,6 +1180,10 @@ class _TypeMenuRow extends StatefulWidget {
   final String hint;
   final bool shown;
   final VoidCallback onTap;
+
+  /// 分类页里与本分类无关的类型禁用（2027-01-01 业主定）：
+  /// 整行压暗、无悬浮、点不动，勾选状态保留给其它页看。
+  final bool enabled;
 
   /// 行尾二级菜单入口（格式审计箭头），独立热区不触发整行开关。
   final Widget? trailing;
@@ -1179,16 +1198,17 @@ class _TypeMenuRowState extends State<_TypeMenuRow> {
   @override
   Widget build(BuildContext context) {
     final shown = widget.shown;
+    final enabled = widget.enabled;
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) {
-        if (mounted && !_hover) setState(() => _hover = true);
+        if (enabled && mounted && !_hover) setState(() => _hover = true);
       },
       onExit: (_) {
         if (mounted && _hover) setState(() => _hover = false);
       },
       child: GestureDetector(
-        onTap: widget.onTap,
+        onTap: enabled ? widget.onTap : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 100),
           width: widget.width,
@@ -1196,10 +1216,14 @@ class _TypeMenuRowState extends State<_TypeMenuRow> {
           margin: const EdgeInsets.symmetric(horizontal: 2),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
-            color: _hover ? Pal.veilHover : Colors.transparent,
+            color:
+                enabled && _hover ? Pal.veilHover : Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.control),
           ),
-          child: Row(
+          // 禁用行整行压暗到约四成：一眼看出不可选，又认得出是哪类。
+          child: Opacity(
+            opacity: enabled ? 1 : 0.42,
+            child: Row(
             children: [
               Container(
                 width: 26,
@@ -1232,6 +1256,7 @@ class _TypeMenuRowState extends State<_TypeMenuRow> {
                 widget.trailing!,
               ],
             ],
+            ),
           ),
         ),
       ),

@@ -6,7 +6,7 @@ import 'plat/net.dart';
 import 'plat/update.dart';
 
 /// 当前版本，与 pubspec.yaml version 同步（改版本时两处一起改）。
-const kAppVersion = '0.3.5+12';
+const kAppVersion = '0.3.6+13';
 
 /// 发布源：GitHub Releases。仓库私有/未发 Release 时接口 404，
 /// 状态落 noSource（链路完整、诚实标注未接发布），不假装已是最新。

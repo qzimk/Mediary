@@ -26,7 +26,17 @@ import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 /// 探针认识的音频扩展名。和扫描器的 `_mediaExts` 对齐，避免「能扫到但不理解」。
 const Set<String> kAudioExts = {
   'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif', 'ape',
-};
+  '669', '8svx', 'aa', 'aax', 'ac3', 'ac4', 'adx', 'aifc', 'amb', 'amr',
+  'amf', 'ast', 'at3', 'at9', 'au', 'awb', 'bfstm', 'bonk', 'brstm', 'bwf',
+  'c2', 'caf', 'dff', 'dsf', 'dsm', 'dss', 'dts', 'dtshd', 'dtsma', 'dvf',
+  'eac3', 'ec3', 'f4a', 'f4b', 'far', 'gdm', 'gsm', 'gym', 'hca', 'hes',
+  'ilbc', 'it', 'kar', 'kss', 'm4b', 'm4p', 'm4r', 'med', 'mid', 'midi',
+  'mka', 'mlp', 'mmf', 'mp+', 'mp1', 'mp2', 'mpa', 'mpc', 'mpp', 'msv',
+  'mtm', 'nmf', 'nsf', 'nsfe', 'ofr', 'ofs', 'okt', 'oma', 'omg', 'psm',
+  'ptm', 'ra', 'ram', 'rf64', 'rmi', 's3m', 'sap', 'sd2', 'shn', 'sid',
+  'snd', 'son', 'spc', 'spx', 'stm', 'tak', 'thd', 'tta', 'ult', 'uni',
+  'vgm', 'vgz', 'voc', 'vox', 'w64', 'weba', 'wv', 'xi', 'xm',
+  };
 
 /// 带音轨视频的容器扩展名（2026-12-27）：听觉中心收带音频的视频，
 /// 解析不出音频的不进。探针必须认这些扩展名——此前只在调用处放行、
@@ -36,7 +46,15 @@ const Set<String> kVideoAudioExts = {
   'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv', 'asf',
   'mpg', 'mpeg', 'mpe', 'm2ts', 'mts', '3gp', '3g2', 'f4v',
   'rm', 'rmvb', 'vob', 'qt',
-};
+  '264', '265', '360', '3gp2', '3gpp', '3gpp2', 'amv', 'av1', 'avc', 'axv',
+  'bik', 'bk2', 'cine', 'cpk', 'dif', 'divx', 'dpg', 'dv', 'dvr', 'dvr-ms',
+  'dxa', 'evo', 'f4p', 'film', 'flc', 'fli', 'gifv', 'gxf', 'h261', 'h263',
+  'h264', 'h265', 'hevc', 'insv', 'ivf', 'lrf', 'lrv', 'm1v', 'm2p', 'm2t',
+  'm2v', 'm4s', 'mj2', 'mk3d', 'mjpg', 'mod', 'mods', 'moflex', 'mp4v',
+  'mpeg4', 'mpg4', 'mpv', 'mtv', 'mve', 'mxf', 'nut', 'ogx', 'pva', 'rec',
+  'roq', 'smk', 'swf', 'tod', 'tp', 'trp', 'viv', 'vivo', 'vmd', 'vp8',
+  'vp9', 'vro', 'wm', 'wtv', 'xvid', 'y4m',
+  };
 
 /// 超过这个大小不解析标签：库里有整轨 FLAC，`readMetadata` 会把文件读进内存。
 const int kAudioMaxBytes = 160 * 1024 * 1024;
@@ -168,6 +186,27 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   // 兜底：老一点的 CBR mp3、或用导出工具重新封装的文件常常只写 ID3 不写 Xing 帧，
   // 标签里读不到时长（duration=0），但码率还在。按「字节 × 8 ÷ kbps」估一个：
   // 误差主要来自 ID3/封面占的几十 KB，几秒量级，总比卡上空白强，也绝不覆盖已有的准确值。
+  // 标签库不认的格式（FFmpeg 全格式包揽后新增的 ape/shn/tta/wv/mpc/
+  // dsf/caf/amr/ac3/dts 等，2027-01-01 业主定其它包能力完全发挥）：
+  // ffprobe 解容器头补时长/采样率/声道/码率，不让它们只有名字没有数。
+  if ((meta?.durationMs ?? 0) <= 0) {
+    final probed = await _probeVideoFfprobe(path);
+    if (probed != null) {
+      meta = AudioMeta(
+        durationMs: probed.durationMs ?? meta?.durationMs,
+        sampleRate: meta?.sampleRate ?? probed.sampleRate,
+        bitrateKbps: meta?.bitrateKbps ?? probed.bitrateKbps,
+        channels: meta?.channels ?? probed.channels,
+        title: meta?.title,
+        artist: meta?.artist,
+        album: meta?.album,
+        year: meta?.year,
+        loudness: meta?.loudness,
+        wave: meta?.wave,
+        hasTrack: probed.hasTrack,
+      );
+    }
+  }
   final known = meta?.durationMs ?? 0;
   if (ext != 'wav' && ext != 'aiff' && ext != 'aif' && known <= 0) {
     final br = meta?.bitrateKbps;

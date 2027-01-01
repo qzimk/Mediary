@@ -81,6 +81,39 @@ MediaCenter centerOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
   }
 }
 
+/// 类型与分类（中心）是否相关（2027-01-01 业主定：分类选定后，
+/// 上面「类型」里无关类型禁用不可选，勾了也没用、混淆视听）。
+/// 跨中心的类型两边都相关：视频双归属（视觉照常、听觉收带音轨的），
+/// 文档按扩展名分视觉展示文档 / 其它，网页按能不能呈现分视觉 / 其它，
+/// 类型这一层没法一刀切，两边都留给用户勾。
+bool kindRelevantToCenter(MediaKind kind, MediaCenter center) =>
+    switch (kind) {
+      MediaKind.image ||
+      MediaKind.svg ||
+      MediaKind.pdf ||
+      MediaKind.model =>
+        center == MediaCenter.visual,
+      MediaKind.video =>
+        center == MediaCenter.visual || center == MediaCenter.audio,
+      MediaKind.audio => center == MediaCenter.audio,
+      MediaKind.office ||
+      MediaKind.html =>
+        center == MediaCenter.visual || center == MediaCenter.other,
+      _ => center == MediaCenter.other,
+    };
+
+/// 格式与分类是否相关：比类型更细一层，文档按扩展名精确判定
+/// （pptx 只在视觉、xlsx 只在其它）；视频双归属、网页呈现与否
+/// 光看扩展名判不了，两边都算相关，不误清用户的勾选。
+bool extRelevantToCenter(String ext, MediaCenter center) {
+  final kind = extKindMap[ext];
+  if (kind == null) return false;
+  if (kind == MediaKind.video || kind == MediaKind.html) {
+    return kindRelevantToCenter(kind, center);
+  }
+  return centerOfKind(kind, ext) == center;
+}
+
 /// Whether the filename must always be visible on the card.
 /// Visual items are recognised by their picture, so hover is enough there.
 bool nameAlwaysVisibleIn(MediaCenter center) => center != MediaCenter.visual;

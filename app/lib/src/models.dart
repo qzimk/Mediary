@@ -106,7 +106,67 @@ const Map<String, String> _extMime = {
   '3g2': 'video/3gpp2', 'f4v': 'video/x-f4v',
   'rm': 'application/vnd.rn-realmedia', 'rmvb': 'application/vnd.rn-realmedia-vbr',
   'vob': 'video/x-ms-vob', 'qt': 'video/quicktime',
-  'ogg': 'audio/ogg', 'flac': 'audio/flac', 'pdf': 'application/pdf',
+    '264': 'video/h264', '265': 'video/h265', '360': 'video/mp4',
+  '3gp2': 'video/3gpp2', '3gpp': 'video/3gpp', '3gpp2': 'video/3gpp2',
+  'amv': 'video/x-amv', 'av1': 'video/av1', 'avc': 'video/h264',
+  'axv': 'video/ogg', 'bik': 'video/x-bik', 'bk2': 'video/x-bk2',
+  'cine': 'video/x-cine', 'cpk': 'video/x-cpk', 'dif': 'video/x-dif',
+  'divx': 'video/divx', 'dpg': 'video/x-dpg', 'dv': 'video/x-dv',
+  'dvr': 'video/x-dvr', 'dvr-ms': 'video/x-ms-dvr', 'dxa': 'video/x-dxa',
+  'evo': 'video/x-ms-vob', 'f4p': 'video/x-f4p', 'film': 'video/x-film',
+  'flc': 'video/x-flc', 'fli': 'video/x-fli', 'gifv': 'video/mp4',
+  'gxf': 'video/x-gxf', 'h261': 'video/x-h261', 'h263': 'video/x-h263',
+  'h264': 'video/h264', 'h265': 'video/h265', 'hevc': 'video/h265',
+  'insv': 'video/mp4', 'ivf': 'video/x-ivf', 'lrf': 'video/x-lrf',
+  'lrv': 'video/mp4', 'm1v': 'video/mpeg', 'm2p': 'video/mp2t',
+  'm2t': 'video/mp2t', 'm2v': 'video/mpeg', 'm4s': 'video/iso.segment',
+  'mj2': 'video/mj2', 'mk3d': 'video/x-matroska', 'mjpg': 'video/x-mjpg',
+  'mod': 'video/mpeg', 'mods': 'video/x-mods', 'moflex': 'video/x-moflex',
+  'mp4v': 'video/mp4', 'mpeg4': 'video/mp4', 'mpg4': 'video/mp4',
+  'mpv': 'video/mpeg', 'mtv': 'video/x-mtv', 'mve': 'video/x-mve',
+  'mxf': 'application/mxf', 'nut': 'video/x-nut', 'ogx': 'application/ogg',
+  'pva': 'video/x-pva', 'rec': 'video/x-rec', 'roq': 'video/x-roq',
+  'smk': 'video/x-smk', 'swf': 'application/x-shockwave-flash',
+  'tod': 'video/mp2t', 'tp': 'video/mp2t', 'trp': 'video/mp2t',
+  'viv': 'video/x-viv', 'vivo': 'video/x-vivo', 'vmd': 'video/x-vmd',
+  'vp8': 'video/vp8', 'vp9': 'video/vp9', 'vro': 'video/x-ms-vob',
+  'wm': 'video/x-ms-wmv', 'wtv': 'video/x-ms-wtv', 'xvid': 'video/x-xvid',
+  'y4m': 'video/y4m',
+  '669': 'audio/x-669', '8svx': 'audio/x-8svx', 'aa': 'audio/audible',
+  'aax': 'audio/audible', 'ac3': 'audio/ac3', 'ac4': 'audio/x-ac4',
+  'adx': 'audio/x-adx', 'aifc': 'audio/aiff', 'amb': 'audio/wav',
+  'amr': 'audio/amr', 'amf': 'audio/x-amf', 'ape': 'audio/x-ape',
+  'ast': 'audio/x-ast', 'at3': 'audio/x-at3', 'at9': 'audio/x-at9',
+  'au': 'audio/basic', 'awb': 'audio/amr-wb', 'bfstm': 'audio/x-bfstm',
+  'bonk': 'audio/x-bonk', 'brstm': 'audio/x-brstm', 'bwf': 'audio/wav',
+  'c2': 'audio/x-c2', 'caf': 'audio/x-caf', 'dff': 'audio/x-dff',
+  'dsf': 'audio/x-dsf', 'dsm': 'audio/x-dsm', 'dss': 'audio/x-dss',
+  'dts': 'audio/vnd.dts', 'dtshd': 'audio/vnd.dts.hd',
+  'dtsma': 'audio/x-dtsma', 'dvf': 'audio/x-dvf', 'eac3': 'audio/eac3',
+  'ec3': 'audio/eac3', 'f4a': 'audio/mp4', 'f4b': 'audio/mp4',
+  'far': 'audio/x-far', 'gdm': 'audio/x-gdm', 'gsm': 'audio/x-gsm',
+  'gym': 'audio/x-gym', 'hca': 'audio/x-hca', 'hes': 'audio/x-hes',
+  'ilbc': 'audio/x-ilbc', 'it': 'audio/x-it', 'kar': 'audio/midi',
+  'kss': 'audio/x-kss', 'm4b': 'audio/mp4', 'm4p': 'audio/mp4',
+  'm4r': 'audio/mp4', 'med': 'audio/x-med', 'mid': 'audio/midi',
+  'midi': 'audio/midi', 'mka': 'audio/x-matroska', 'mlp': 'audio/x-mlp',
+  'mmf': 'audio/x-mmf', 'mp+': 'audio/x-mp+', 'mp1': 'audio/mpeg',
+  'mp2': 'audio/mpeg', 'mpa': 'audio/mpeg', 'mpc': 'audio/x-musepack',
+  'mpp': 'audio/x-mpp', 'msv': 'audio/x-msv', 'mtm': 'audio/x-mtm',
+  'nmf': 'audio/x-nmf', 'nsf': 'audio/x-nsf', 'nsfe': 'audio/x-nsfe',
+  'ofr': 'audio/x-ofr', 'ofs': 'audio/x-ofs', 'okt': 'audio/x-okt',
+  'oma': 'audio/x-oma', 'omg': 'audio/x-omg', 'psm': 'audio/x-psm',
+  'ptm': 'audio/x-ptm', 'ra': 'audio/x-realaudio',
+  'ram': 'audio/x-pn-realaudio', 'rf64': 'audio/wav', 'rmi': 'audio/midi',
+  's3m': 'audio/x-s3m', 'sap': 'audio/x-sap', 'sd2': 'audio/x-sd2',
+  'shn': 'audio/x-shn', 'sid': 'audio/x-sid', 'snd': 'audio/basic',
+  'son': 'audio/x-son', 'spc': 'audio/x-spc', 'spx': 'audio/ogg',
+  'stm': 'audio/x-stm', 'tak': 'audio/x-tak', 'thd': 'audio/x-thd',
+  'tta': 'audio/x-tta', 'ult': 'audio/x-ult', 'uni': 'audio/x-uni',
+  'vgm': 'audio/x-vgm', 'vgz': 'audio/x-vgz', 'voc': 'audio/x-voc',
+  'vox': 'audio/x-vox', 'w64': 'audio/x-w64', 'weba': 'audio/webm',
+  'wv': 'audio/x-wavpack', 'xi': 'audio/x-xi', 'xm': 'audio/x-xm',
+  'ogg': 'audio/ogg', 'flac': 'audio/flac',   'pdf': 'application/pdf',
   'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
   'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
   'json': 'application/json', 'csv': 'text/csv', 'tsv': 'text/tab-separated-values',
@@ -147,7 +207,7 @@ class MediaItem {
     required this.rel,
     required this.name,
     required this.dir,
-    required this.kind,
+    required MediaKind kind,
     required this.size,
     required this.modified,
     this.createdAt,
@@ -162,7 +222,11 @@ class MediaItem {
     this.avgRgb,
     this.luma,
     this.audio,
-  }) : indexedAt = DateTime.now() {
+    // kind 按当前分类表归一（2027-01-01 业主报 WMV/FLV 还在其它）：
+    // 旧索引/旧会话带来的 kind 是分类表改之前的结论，扩展名在表里
+    // 就以表为准，不许旧结论冻结新分类；表里没有才用传入值。
+  }) : kind = extKindMap[extOf(name)] ?? kind,
+        indexedAt = DateTime.now() {
     // 索引里已经有真实像素尺寸，卡片就该一上屏就是对的比例。
     // 以前要等缩略图解码完才知道宽高，瀑布流会因此整列回流一次——
     // 这正是「首屏过后再算」方案躲不掉的那一下跳动。
@@ -177,7 +241,11 @@ class MediaItem {
   final String rel;
   final String name;
   final String dir;
-  final MediaKind kind;
+
+  /// 类型结论。非 final：分类表更新后旧条目要能重分类
+  /// （见 [reclassify]），否则 WMV/FLV 这类补进视频表的格式
+  /// 会被旧会话的「其它」结论一直冻结（2027-01-01 业主报）。
+  MediaKind kind;
   int size;
   DateTime modified;
   final DateTime? createdAt;
@@ -398,6 +466,19 @@ late final String ext = extOf(name);
 
   /// Same contract as [rebind], for items served by the local index service:
   /// the path never changes, only size / mtime move.
+  /// 按当前分类表重算 kind。分类表补了新格式（WMV/FLV 进视频）
+  /// 后，内存里旧条目的 kind 还是旧结论、索引指纹又没变，合并
+  /// 时若不重算就会一直留在「其它」。变了才动：revision++ 让
+  /// 缩略图按新类型重取（视频帧而不是应用图标），失败标记清掉。
+  bool reclassify() {
+    final next = extKindMap[ext];
+    if (next == null || next == kind) return false;
+    kind = next;
+    revision++;
+    thumbFailed = false;
+    return true;
+  }
+
   void rebindRemote({required int size, required DateTime modified}) {
     this.size = size;
     this.modified = modified;
