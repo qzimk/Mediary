@@ -39,7 +39,7 @@ const List<NavPage> kPages = [
 const List<NavPage> kCenterPages = [
   NavPage('center:visual', '视觉', Icons.photo_library_outlined),
   NavPage('center:audio', '听觉', Icons.graphic_eq),
-  NavPage('center:other', '其它可打开', Icons.description_outlined),
+  NavPage('center:other', '其它', Icons.description_outlined),
 ];
 
 /// Legacy type filters, still reachable from the filter bar.
@@ -128,7 +128,7 @@ const List<GroupOption> kGroupModes = [
   GroupOption('month', '按月', '按修改月份分段'),
   GroupOption('type', '按类型', '图片／视频／音频／代码等各自成段'),
   GroupOption('folder', '按文件夹', '按所在目录分段'),
-  GroupOption('center', '按分类', '视觉／听觉／其它可打开，再按类型细分'),
+  GroupOption('center', '按分类', '视觉／听觉／其它，再按类型细分'),
 ];
 
 enum CropMode { original, smart, fill }
@@ -182,7 +182,7 @@ class Collection {
 }
 
 /// 用户自建分类：保存的筛选规则（扩展名 / 目录包含），与默认三分类
-/// （视觉/听觉/其它可打开）同在左栏「分类」模块。命中按 AND：写了的
+/// （视觉/听觉/其它）同在左栏「分类」模块。命中按 AND：写了的
 /// 条件都要满足；至少写一个条件才成立。
 class UserCategory {
   UserCategory({required this.id, required this.name, this.exts = const [],

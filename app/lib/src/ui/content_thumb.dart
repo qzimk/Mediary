@@ -201,7 +201,7 @@ class AuditionButton extends StatelessWidget {
 bool isFramedText(MediaItem item) =>
     item.isTextLike && item.kind != MediaKind.html;
 
-/// "其它可打开"卡面。分工（2026-12-28 业主定）：
+/// "其它"卡面。分工（2026-12-28 业主定）：
 /// - 文本文件：层级有用，保留——名/描述领衔，内部框显示文本内容；
 /// - 其余（设计稿/工程/文档）：废弃内部框，有缩略图铺满、没有落软件图标，
 ///   名字由卡片信息层统一呈现。
@@ -283,7 +283,7 @@ class DescriptionCard extends StatelessWidget {
 /// 文件板块与胶片栏的同一源头（2026-12-28 业主定）：显示档位只在这里
 /// 分一次，两个面不各自实现。此前胶片栏直走 [MiniThumb]，音频无封面、
 /// 文本、设计稿、工程文件在胶片栏全落软件图标，与文件板块的粗波形/
-/// 文本框/内容图不一致。档位：音频封面/粗波形 → 其它可打开走
+/// 文本框/内容图不一致。档位：音频封面/粗波形 → 其它走
 /// [DescriptionCard]（文本层级框、其余内容图/图标）→ 帧缩略图/PDF 首页
 /// 走 [MiniThumb] → 其余 [ContentThumb]。能出图等图，定论出不来才图标，
 /// 由各档组件内部串行保证，调用方不得绕过本组件另开一路。
@@ -322,7 +322,7 @@ class MediaVisualThumb extends StatelessWidget {
       return ContentThumb(
           item: item, thumbs: thumbs, dense: dense, surface: surface);
     }
-    // 其它可打开：文本层级框，其余内容图铺满/软件图标回退。
+    // 其它：文本层级框，其余内容图铺满/软件图标回退。
     // tiny 槽不套层级框（名字在行里另有位置），内容面本身不变。
     if (isOther(item) && !tiny) {
       return DescriptionCard(item: item, thumbs: thumbs, dense: dense);

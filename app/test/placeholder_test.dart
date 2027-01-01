@@ -85,6 +85,38 @@ void main() {
     }
   });
 
+  testWidgets('大卡应用图标上移：上方区域居中不挤底部信息层', (tester) async {
+    // 2027-01-01 业主定：大卡底部有文件名/大小，图标全高居中偏下。
+    for (final (w, h, large) in [(200.0, 240.0, true), (58.0, 58.0, false)]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: w,
+              height: h,
+              child: AppIconFace(
+                ext: 'aep',
+                icon: Container(key: const Key('icon'), color: Colors.orange),
+              ),
+            ),
+          ),
+        ),
+      ));
+      final icon = tester.getRect(find.byKey(const Key('icon')));
+      if (large) {
+        // 图标中心明显高于卡面中线，底部整段让给信息层。
+        expect(icon.center.dy, lessThan(h / 2 - 12),
+            reason: '大卡图标仍偏下 center=${icon.center.dy}');
+        expect(icon.bottom, lessThan(h - 48),
+            reason: '大卡图标挤进底部信息层 bottom=${icon.bottom}');
+      } else {
+        expect((icon.center.dy - (18 + 1 + (h - 19) / 2)).abs(), lessThan(1.5),
+            reason: '小卡图标应保持正中 center=${icon.center.dy}');
+      }
+    }
+  });
+
   testWidgets('骨架无投影：祖先 IconTheme 带影也不继承', (tester) async {
     // 2026-12-31 业主实测 PNG 骨架图标下一团黑影压扩展名。
     for (final (name, kind) in [

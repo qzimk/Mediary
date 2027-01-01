@@ -140,7 +140,7 @@ class Sidebar extends StatelessWidget {
                       _RemoteSourceRow(lib: lib, source: source),
               ],
               const SizedBox(height: 10),
-              // 「分类」模块：默认三分类（视觉/听觉/其它可打开）是默认分类，
+              // 「分类」模块：默认三分类（视觉/听觉/其它）是默认分类，
               // 与存储源、媒体库、集合同级同风格；用户自建分类跟在下面，
               // ＋ 保存一条筛选规则（扩展名 / 目录包含）。
               _sectionHeader('分类',

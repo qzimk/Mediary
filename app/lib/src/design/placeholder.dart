@@ -205,10 +205,19 @@ class AppIconFace extends StatelessWidget {
                 final side =
                     (ic.maxWidth < ic.maxHeight ? ic.maxWidth : ic.maxHeight) *
                         (large ? 0.52 : 0.58);
-                return Center(
-                  child: SizedBox.square(
-                    dimension: side < 0 ? 0 : side,
-                    child: icon,
+                // 大卡图标上移（2027-01-01 业主定）：大卡底部压着
+                // 文件名/大小信息层，图标按全高居中视觉偏下、挤向
+                // 信息层；大卡在信息层以上的上方区域居中（与占位图
+                // 中心偏上同口径），小卡无底部信息层保持正中。
+                return Padding(
+                  // 底部预留信息层高度（文件名+大小两行约 56）再居中，
+                  // 图标中心落在上方区域正中，不靠对齐系数凑偏移。
+                  padding: EdgeInsets.only(bottom: large ? 56 : 0),
+                  child: Center(
+                    child: SizedBox.square(
+                      dimension: side < 0 ? 0 : side,
+                      child: icon,
+                    ),
                   ),
                 );
               }),

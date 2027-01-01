@@ -206,7 +206,7 @@ class Library extends ChangeNotifier {
   /// 当前页可选的分组方式。已在默认分类里时不再给「按分类」——
   /// 页内只有这一个分类，再按分类分是嵌套矛盾；「按类型」与默认的
   /// 分类内按类型分段同结果，一并去掉，只留默认项表达它。
-  /// 是否在默认分类（视觉/听觉/其它可打开）页内。分类已限定文件
+  /// 是否在默认分类（视觉/听觉/其它）页内。分类已限定文件
   /// 类型范围，筛选里再给「文件类型」是嵌套冗余（2026-12-31 业主定）。
   bool get inCenterPage => page.startsWith('center:');
 
@@ -4378,7 +4378,7 @@ class Library extends ChangeNotifier {
     };
   }
 
-  /// 某分类（视觉/听觉/其它可打开）内各格式计数，降序。
+  /// 某分类（视觉/听觉/其它）内各格式计数，降序。
   Map<String, int> formatFacetsForCenter(MediaCenter center) =>
       _extAudit['center:${center.name}'] ?? const {};
 

@@ -13,7 +13,7 @@ import 'kinds.dart';
 enum MediaCenter {
   visual('视觉', '看缩略图'),
   audio('听觉', '试听片段'),
-  other('其它可打开', '看名与描述');
+  other('其它', '看名与描述');
 
   const MediaCenter(this.label, this.hint);
   final String label;
@@ -175,7 +175,7 @@ enum MediaGroup {
   // 听觉中心
   audio('audio', '音频', MediaCenter.audio),
   videoAudio('videoAudio', '视频', MediaCenter.audio),
-  // 其它可打开（2026-12-28 业主定：文本从文稿里分出来独立栏位，
+  // 其它（2026-12-28 业主定：文本从文稿里分出来独立栏位，
   // 设计稿、工程文件各有栏位，不用「其它文件」笼统概括）
   prose('prose', '文稿', MediaCenter.other),
   ebook('ebook', '电子书', MediaCenter.other),
