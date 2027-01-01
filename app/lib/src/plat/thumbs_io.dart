@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：桌面实现：图片探针走 Flutter 自己的编解码器，其余全部降级。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 桌面实现：图片探针走 Flutter 自己的编解码器，其余全部降级。
 ///
 /// 图片是唯一一条在桌面端完整可用的路径：`ui.ImageDescriptor` 能只读文件头
@@ -11,6 +18,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter_svg/flutter_svg.dart';
 
 import 'pdf_io.dart';
 import 'pdf_types.dart';
@@ -50,11 +59,59 @@ Future<ImageProbe?> probeImage(Uint8List bytes, {String? mime}) async {
   }
 }
 
-/// svg / ico 栅格化：Flutter 的编解码器两者都不认。
-///
-/// TODO(桌面): 接 `flutter_svg`（svg）与一段 ICO 解析（ico）后在这里补上实现，
-/// 缩略图管线不需要改——它只认返回 null 与非 null。
-Future<RasterImage?> rasterizeImage(Uint8List bytes, {required String mime, required bool vector}) async => null;
+/// svgz 解压：gzip 魔数才解，普通 svg 原样。影幕与栅格化共用。
+Uint8List gunzipIfNeeded(Uint8List bytes) {
+  if (bytes.length > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) {
+    return Uint8List.fromList(gzip.decode(bytes));
+  }
+  return bytes;
+}
+
+/// svg/svgz 栅格化（2027-01-01 接 flutter_svg）：矢量真渲染成
+/// 512 边 PNG 给卡片。ico/cur 不在这里——image 包兜底解。
+/// 解析失败返回 null，管线落骨架+回退图标，不冒充。
+Future<RasterImage?> rasterizeImage(Uint8List bytes,
+    {required String mime, required bool vector}) async {
+  if (!vector || bytes.isEmpty) return null;
+  try {
+    final text = utf8.decode(gunzipIfNeeded(bytes), allowMalformed: true);
+    final info = await vg.loadPicture(SvgStringLoader(text), null);
+    final size = info.size;
+    if (size.width <= 0 || size.height <= 0) {
+      info.picture.dispose();
+      return null;
+    }
+    const edge = 512.0;
+    final scale = edge /
+        (size.width > size.height ? size.width : size.height);
+    final tw = math.max(1, (size.width * scale).round());
+    final th = math.max(1, (size.height * scale).round());
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    canvas.scale(scale);
+    canvas.drawPicture(info.picture);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(tw, th);
+    picture.dispose();
+    info.picture.dispose();
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    final raw =
+        await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    if (data == null) return null;
+    return RasterImage(
+      png: data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      width: size.width.round(),
+      height: size.height.round(),
+      sample: raw?.buffer
+          .asUint8List(raw.offsetInBytes, raw.lengthInBytes),
+      sampleW: tw,
+      sampleH: th,
+    );
+  } catch (_) {
+    return null;
+  }
+}
 
 /// 视频取帧：ffmpeg 子进程。
 ///

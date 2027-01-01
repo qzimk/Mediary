@@ -1,36 +1,19 @@
-import 'dart:io';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/design/app_icon_assets.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
 
-import 'test_fonts.dart';
-
 MediaItem _item(String name, MediaKind kind) => MediaItem(
-    sourceId: 's',
-    rel: name,
-    name: name,
-    dir: 'd',
-    kind: kind,
-    size: 2048,
-    modified: DateTime(2026),
-    createdAt: DateTime(2026));
+      sourceId: 's', rel: name, name: name, dir: 'd', kind: kind,
+      size: 2048, modified: DateTime(2026), createdAt: DateTime(2026));
 
 void main() {
-  setUpAll(loadTestFonts);
   testWidgets('占位图：图标+扩展名居中偏上，不压底部信息层', (tester) async {
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-            body: SizedBox(
-                width: 200,
-                height: 240,
-                child: MediaPlaceholder(
-                    item: _item('片段.mp4', MediaKind.video))))));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SizedBox(
+      width: 200, height: 240,
+      child: MediaPlaceholder(item: _item('片段.mp4', MediaKind.video))))));
     expect(find.text('MP4'), findsOneWidget);
     expect(find.byIcon(MediaKind.video.icon), findsOneWidget);
     // 标签中心在上 2/3，底部 48px 让给卡片信息层
@@ -58,11 +41,7 @@ void main() {
 
   testWidgets('应用图标面分界：多尺寸长扩展名文字与图标零重合', (tester) async {
     for (final (w, h) in [
-      (58.0, 58.0),
-      (58.0, 44.0),
-      (90.0, 90.0),
-      (160.0, 64.0),
-      (200.0, 240.0)
+      (58.0, 58.0), (58.0, 44.0), (90.0, 90.0), (160.0, 64.0), (200.0, 240.0)
     ]) {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -82,7 +61,8 @@ void main() {
       final text = tester.getRect(find.text('AFDESIGN'));
       final icon = tester.getRect(find.byKey(const Key('icon')));
       expect(text.overlaps(icon), isFalse, reason: '${w}x$h 文字压图标');
-      expect(icon.top, greaterThan(text.bottom + 4), reason: '${w}x$h 分界净距不足');
+      expect(icon.top, greaterThan(text.bottom + 4),
+          reason: '${w}x$h 分界净距不足');
       expect(text.right, lessThanOrEqualTo(w), reason: '${w}x$h 长扩展名溢出');
       // 格式文字水平居中与图标同轴（2026-12-31 业主定），截断也居中。
       expect((text.center.dx - w / 2).abs(), lessThan(1.5),
@@ -148,7 +128,9 @@ void main() {
       ));
       final icon = tester.widget<Icon>(find.byIcon(kind.icon));
       expect(icon.shadows, isEmpty, reason: '$name 骨架图标继承了投影');
-      final ext = tester.widget<Text>(find.text(name.split('.').last.toUpperCase()));
+      // 骨架读真格式名（2027-01-01）：jpg 显示 JPEG，不是后缀 JPG。
+      final ext = tester.widget<Text>(
+          find.text(name.endsWith('.jpg') ? 'JPEG' : name.split('.').last.toUpperCase()));
       expect(ext.style?.shadows, isEmpty, reason: '$name 扩展名带投影');
     }
   });
@@ -162,29 +144,17 @@ void main() {
     expect(kExtStandardApp.values.contains('vlc'), isFalse);
     expect(kExtStandardApp['jpg'], 'photos');
     // 文本直接透视不用回退图标（2026-12-29）：log/txt/md 等不映射。
-    for (final e in [
-      'log',
-      'txt',
-      'md',
-      'markdown',
-      'ass',
-      'srt',
-      'json',
-      'csv'
-    ]) {
+    for (final e in ['log', 'txt', 'md', 'markdown', 'ass', 'srt', 'json', 'csv']) {
       expect(kExtStandardApp.containsKey(e), isFalse, reason: e);
     }
     expect(kExtStandardApp['tar'], '7zip');
     expect(kExtStandardApp['svg'], 'inkscape');
     final fontview = kExtStandardApp.entries
-        .where((e) => e.value == 'fontview')
-        .map((e) => e.key)
-        .toSet();
+        .where((e) => e.value == 'fontview').map((e) => e.key).toSet();
     expect(fontview, {'ttf', 'otf', 'woff', 'woff2'});
     final affinity = kExtStandardApp.entries
         .where((e) => e.value.startsWith('affinity'))
-        .map((e) => e.key)
-        .toSet();
+        .map((e) => e.key).toSet();
     expect(affinity, {'afdesign', 'afphoto', 'afpub'});
   });
 
@@ -266,38 +236,34 @@ void main() {
   testWidgets('稍小容器图标上方间距不小于线到文字底端间距', (tester) async {
     // 2027-01-01 业主定：图标不要太上面，上方至少留线到上方
     // 文字底端那个间距。宽矮/稍小容器逐个量几何。
-    final boundary = GlobalKey();
     tester.view.physicalSize = const Size(1520, 360);
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(MaterialApp(
       theme: mediaryTheme(),
       home: Scaffold(
-        body: RepaintBoundary(
-          key: boundary,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final (w, h) in [
-                (160.0, 64.0),
-                (90.0, 64.0),
-                (72.0, 64.0),
-                (58.0, 44.0),
-              ])
-                Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: SizedBox(
-                    width: w,
-                    height: h,
-                    child: AppIconFace(
-                      ext: 'aep',
-                      icon: Container(
-                          key: ValueKey('icon-$w-$h'), color: Colors.orange),
-                    ),
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (w, h) in [
+              (160.0, 64.0),
+              (90.0, 64.0),
+              (72.0, 64.0),
+              (58.0, 44.0),
+            ])
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: SizedBox(
+                  width: w,
+                  height: h,
+                  child: AppIconFace(
+                    ext: 'aep',
+                    icon: Container(
+                        key: ValueKey('icon-$w-$h'), color: Colors.orange),
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     ));
@@ -313,14 +279,6 @@ void main() {
       expect(icon.top - lineY, greaterThanOrEqualTo(lineToText - 0.01),
           reason: '${w}x$h 图标上方间距 ${icon.top - lineY} < 线到文字底端 $lineToText');
     }
-    await tester.runAsync(() async {
-      final rb = boundary.currentContext!.findRenderObject()!
-          as RenderRepaintBoundary;
-      final img = await rb.toImage(pixelRatio: 2);
-      final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
-      await File('/tmp/appicon-topgap-verify.png')
-          .writeAsBytes(bytes!.buffer.asUint8List());
-    });
     expect(tester.takeException(), isNull);
   });
 }

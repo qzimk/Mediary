@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 library.dart 已声明的公开接口及其现有单一职责。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,7 +18,11 @@ import 'centers.dart';
 import 'design/tokens.dart' show DisplayScale;
 import 'classify.dart';
 import 'core/sort/natural.dart';
+import 'core/cloud/cloud_provider.dart';
+import 'core/cloud/webdav_credentials.dart';
+import 'core/cloud/webdav_provider.dart';
 import 'core/collections_job.dart';
+import 'core/errors/mediary_error.dart';
 import 'core/library/storage_source.dart';
 import 'core/filter_rules.dart';
 import 'core/view_job.dart';
@@ -315,6 +326,9 @@ class Library extends ChangeNotifier {
     for (final g in kCollectedKindGroups) {
       if (kinds.contains(g.kind.name)) exts.addAll(g.exts);
     }
+    // 旧存档隐藏过独立 PDF 类：PDF 已收入文档，只隐藏 pdf 扩展名，
+    // 不误伤全部文档（2027-01-01）。
+    if (kinds.contains('pdf')) exts.add('pdf');
     _viewHiddenExtCache[key] = exts;
     return exts;
   }
@@ -1629,6 +1643,8 @@ class Library extends ChangeNotifier {
       } catch (_) {}
     }
     _syncViewCounts();
+    // 云端占位先摆缓存再后台刷新（断网冻结，见 restoreCloudSources）。
+    restoreCloudSources();
   }
 
   void _persistPrefs() {
@@ -1983,6 +1999,13 @@ class Library extends ChangeNotifier {
     if (gone.isLocal && gone.letter.isNotEmpty) {
       removedSourceLetters.add(gone.letter);
     }
+    if (gone.kind == StorageSourceKind.webdav) {
+      // 移除即撤凭据与同意、清占位条目与缓存，不留孤儿密码。
+      _webDavCreds.remove(gone.id);
+      lsSet(_webDavCacheKey(gone.id), '');
+      items = [for (final i in items) if (i.sourceId != gone.id) i];
+      _touchData();
+    }
     _persistPrefs();
     final onGonePage = page == gone.pageId ||
         (gone.isLocal &&
@@ -1993,14 +2016,184 @@ class Library extends ChangeNotifier {
     toast('已移除存储源「${gone.name}」（不会删除磁盘上的任何文件）');
   }
 
-  /// 重扫一个存储源。本地载体走许可条 + 服务端按盘扫描；远程载体本轮不可扫。
+  /// 重扫一个存储源。本地载体走许可条 + 服务端按盘扫描；
+  /// WebDAV 重新枚举；其余远程载体未接通不可扫。
   Future<void> rescanStorageSource(StorageSource source) async {
+    if (source.kind == StorageSourceKind.webdav) {
+      await enumerateWebDav(source);
+      return;
+    }
     if (!source.isLocal || source.letter.isEmpty) {
       toast('「${source.kind.label}」当前版本未接入，无法扫描');
       return;
     }
     offerDriveIndex(source.letter);
     await startHeavy();
+  }
+
+  /* ---------------- WebDAV（0.4 首个 provider） ---------------- */
+
+  final WebDavCredentialStore _webDavCreds = WebDavCredentialStore();
+
+  /// 正在枚举的 WebDAV 源 id（防重入：连点重扫不叠两轮枚举）。
+  final Set<String> _webDavEnumerating = {};
+
+  WebDavProvider? webDavProviderFor(StorageSource source) {
+    if (source.kind != StorageSourceKind.webdav) return null;
+    // 同意门是硬闸：没勾过同意，凭据在也不许发起连接。
+    if (!_webDavCreds.hasConsent(source.id)) return null;
+    final config = _webDavCreds.load(source.id);
+    return config == null ? null : WebDavProvider(config);
+  }
+
+  /// 登记一个已测通的 WebDAV 源并开始枚举占位条目。
+  /// 调用方（添加弹窗）须先过同意门 + 测试连接成功才走到这里。
+  void addWebDavSource(StorageSource source, WebDavConfig config) {
+    _webDavCreds.save(source.id, config);
+    _webDavCreds.setConsent(source.id, true);
+    if (!storageSources.any((s) => s.id == source.id)) {
+      storageSources = [...storageSources, source]..sort(_compareSources);
+      _persistPrefs();
+    }
+    notifyListeners();
+    toast('已连接 WebDAV「${source.name}」，正在枚举…');
+    setPage(source.pageId);
+    unawaited(enumerateWebDav(source));
+  }
+
+  static String _webDavCacheKey(String sourceId) =>
+      'mediary.webdav.entries.$sourceId';
+
+  MediaItem _cloudItem(StorageSource source, Map<String, Object?> e) {
+    final rel = '${e['id']}';
+    final name = '${e['name']}';
+    final slash = rel.lastIndexOf('/');
+    return MediaItem(
+      sourceId: source.id,
+      rel: rel,
+      name: name,
+      dir: slash < 0 ? '' : rel.substring(0, slash),
+      kind: kindForName(name),
+      size: (e['size'] as num?)?.toInt() ?? 0,
+      modified: DateTime.fromMillisecondsSinceEpoch(
+          (e['mtimeMs'] as num?)?.toInt() ?? 0),
+      // absPath 空 + 云端标记：占位只记账，打开才取回。
+      cloudPlaceholder: true,
+      cloudEntryId: rel,
+    );
+  }
+
+  void _replaceCloudItems(
+      StorageSource source, List<Map<String, Object?>> entries) {
+    items = [
+      for (final i in items)
+        if (i.sourceId != source.id) i,
+      for (final e in entries) _cloudItem(source, e),
+    ];
+    _byPathCache = null;
+    _touchData();
+    notifyListeners();
+  }
+
+  /// 启动恢复：先把上次枚举的占位元数据摆回来（断网也能看库），
+  /// 再后台刷新；刷新失败冻结旧条目，绝不判全删。
+  void restoreCloudSources() {
+    for (final source in storageSources) {
+      if (source.kind != StorageSourceKind.webdav || !source.connected) {
+        continue;
+      }
+      final raw = lsGet(_webDavCacheKey(source.id));
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final list = (jsonDecode(raw) as List)
+              .whereType<Map>()
+              .map((e) => e.cast<String, Object?>())
+              .toList();
+          _replaceCloudItems(source, list);
+        } catch (_) {
+          // 缓存坏了就当没有，刷新会重建；不拦启动。
+        }
+      }
+      unawaited(enumerateWebDav(source, quiet: true));
+    }
+  }
+
+  /// 递归枚举一个 WebDAV 源：逐目录分页、目录间让出事件循环，
+  /// 不占主线程；只拿元数据不拉内容。成功才替换条目并落缓存；
+  /// 失败（断网/凭据/限流）冻结旧条目并按码提示，不判全删。
+  Future<void> enumerateWebDav(StorageSource source,
+      {bool quiet = false}) async {
+    if (_webDavEnumerating.contains(source.id)) return;
+    final provider = webDavProviderFor(source);
+    if (provider == null) {
+      if (!quiet) toast('WebDAV「${source.name}」未同意联网或凭据缺失');
+      return;
+    }
+    _webDavEnumerating.add(source.id);
+    try {
+      final found = <Map<String, Object?>>[];
+      final queue = <String>[''];
+      while (queue.isNotEmpty) {
+        final dir = queue.removeAt(0);
+        String? cursor;
+        do {
+          final page = await provider.listPage(dir, cursor: cursor);
+          for (final e in page.entries) {
+            if (e.isDir) {
+              queue.add(e.id);
+            } else {
+              found.add({
+                'id': e.id,
+                'name': e.name,
+                'size': e.size,
+                'mtimeMs': e.mtimeMs,
+              });
+            }
+          }
+          cursor = page.nextCursor;
+          // 分页间让帧：大目录枚举不冻结交互。
+          await Future<void>.delayed(Duration.zero);
+        } while (cursor != null);
+      }
+      lsSet(_webDavCacheKey(source.id), jsonEncode(found));
+      _replaceCloudItems(source, found);
+      if (!quiet) toast('WebDAV「${source.name}」枚举完成：${found.length} 个文件');
+    } on MediaryError catch (e) {
+      // 冻结：旧占位条目原样保留，只报原因与恢复动作。
+      toast('WebDAV「${source.name}」${e.message}（已保留上次条目）');
+    } finally {
+      _webDavEnumerating.remove(source.id);
+    }
+  }
+
+  /// 打开占位条目时取回内容填入内存字节。失败抛 [MediaryError]
+  /// 由调用方按码提示；取消同样抛（details.cancelled）。
+  Future<void> fetchCloudItem(
+    MediaItem item, {
+    CloudFetchProgress? onProgress,
+    CloudCancelToken? cancelToken,
+  }) async {
+    final source = storageSources.firstWhere(
+      (s) => s.id == item.sourceId,
+      orElse: () => throw const MediaryError(
+        code: MediaryErrorCode.cloudUnavailable,
+        message: '这个云端存储源已被移除',
+      ),
+    );
+    final provider = webDavProviderFor(source);
+    if (provider == null) {
+      throw const MediaryError(
+        code: MediaryErrorCode.cloudUnavailable,
+        message: 'WebDAV 未同意联网或凭据缺失',
+      );
+    }
+    item.demoBytes = await provider.fetch(
+      item.cloudEntryId ?? item.rel,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+    item.revision++;
+    notifyListeners();
   }
 
   static int _compareSources(StorageSource a, StorageSource b) {
@@ -5787,7 +5980,7 @@ class Library extends ChangeNotifier {
         final failed = i.thumbFailed;
         if (!failed &&
             (i.hasFrameThumb || i.isTextLike ||
-                i.kind == MediaKind.pdf || i.kind == MediaKind.audio)) {
+                i.kind == MediaKind.audio)) {
           ready++;
         }
         if (failed || !i.previewable) unavailable++;

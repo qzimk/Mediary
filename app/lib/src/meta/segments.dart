@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：元数据所在的「段」在哪里 —— 只定位，不复制。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 元数据所在的「段」在哪里 —— 只定位，不复制。
 ///
 /// 为什么要有这一层：写入元数据最怕的不是写错字段，而是**写完之后没法原样
@@ -61,8 +68,13 @@ MetaFormat formatOfName(String name) {
     'tif' || 'tiff' => MetaFormat.tiff,
     'mp3' => MetaFormat.mp3,
     'flac' => MetaFormat.flac,
-    'm4a' => MetaFormat.m4a,
-    'mp4' || 'm4v' || 'mov' => MetaFormat.mp4,
+    // MP4 容器家族同 box 结构（2027-01-01 全系统审计）：此前只有
+    // m4a/mp4/m4v/mov，m4b 有声书等信息栏无字段可改。
+    'm4a' || 'm4b' || 'm4p' || 'm4r' || 'f4a' || 'f4b' || 'alac' =>
+      MetaFormat.m4a,
+    'mp4' || 'm4v' || 'mov' || 'qt' || '3gp' || '3g2' || 'f4v' || 'f4p' ||
+            'insv' || 'lrv' || '360' =>
+      MetaFormat.mp4,
     _ => MetaFormat.unknown,
   };
 }

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：承载预览浮层、媒体解码与播放器生命周期。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：Player/Controller/Codec/Image 必须成对释放；预览切换不得让后台解码失去取消。
+// 回归：flutter test --no-pub test/preview_loading_test.dart test/embedded_preview_test.dart。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -5,6 +12,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart'
@@ -26,6 +34,7 @@ import '../audio_quality.dart';
 import '../library.dart';
 import '../playback_engine.dart';
 import '../play_queue.dart';
+import '../core/errors/mediary_error.dart';
 import '../models.dart';
 import '../perf/frames.dart';
 import '../perf/tasks.dart';
@@ -33,6 +42,7 @@ import '../plat/dom.dart';
 import '../plat/files.dart';
 import '../plat/office_convert.dart';
 import '../plat/pdf.dart';
+import '../plat/thumbs.dart' show gunzipIfNeeded;
 import '../plat/trace.dart';
 import '../theme.dart';
 import '../thumbs.dart';
@@ -197,8 +207,7 @@ class _PreviewOverlayState extends State<PreviewOverlay> {
   /// 分页文档（PDF + 演示稿/分页文档转换链）：顶层 Tab 用
   /// 「放映/阅读」替换「呈现」，共四 Tab，不再双层 Tab。
   static bool _isPagedDoc(MediaItem item) =>
-      item.kind == MediaKind.pdf ||
-      (item.kind == MediaKind.office && kShowcaseExts.contains(item.ext));
+      item.kind == MediaKind.office && kShowcaseExts.contains(item.ext);
 
   /// 文档模式由顶层 Tab 决定（放映=true），全局记住。
   bool _docSlideshow = lsGet('mediary.doc.mode.v1') != 'reading';
@@ -1268,7 +1277,15 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.image:
         return _ImageStage(item: item, thumbs: thumbs);
       case MediaKind.svg:
-        return _SvgStage(item: item);
+        // svg/svgz 真渲染；代码文本类读源码；其余矢量（emf/vsd/
+        // xmind 等）识别收纳+骨架回退，影幕给降级卡不硬造呈现。
+        if (item.ext == 'svg' || item.ext == 'svgz') {
+          return _SvgStage(item: item);
+        }
+        if (kTextVectorExts.contains(item.ext)) {
+          return _DocStage(item: item);
+        }
+        return _MessageStage(item: item);
       case MediaKind.video:
         return _VideoStage(
           item: item,
@@ -1291,8 +1308,6 @@ class PreviewStage extends StatelessWidget {
           list: list,
           onIndex: onIndex,
         );
-      case MediaKind.pdf:
-        return _PdfStage(item: item, slideshow: docSlideshow);
       case MediaKind.html:
         return _HtmlStage(item: item);
       case MediaKind.model:
@@ -1307,6 +1322,10 @@ class PreviewStage extends StatelessWidget {
       case MediaKind.csv:
         return _DocStage(item: item, source: docSource);
       case MediaKind.office:
+        // PDF 收入文档后仍走 PDF 阅读器（按 isPdf，不按旧 kind）。
+        if (item.isPdf) {
+          return _PdfStage(item: item, slideshow: docSlideshow);
+        }
         // 演示稿统一借 LibreOffice 转 PDF 复用 PDF 影幕（2026-12-31
         // 业主定）：完整呈现器只在影幕窗口里运作，翻页/缩放走影幕
         // 统一控件，不把 pptx 内部 UI 嵌进来；自研 OOXML 渲染版式
@@ -1426,7 +1445,7 @@ class _LoadStageState extends State<_LoadStage> {
 
   static String _detailOf(MediaItem item) {
     final parts = <String>[];
-    if (item.ext.isNotEmpty) parts.add(item.ext.toUpperCase());
+    if (item.formatExt.isNotEmpty) parts.add(item.formatLabel);
     if (item.size > 0) parts.add(humanSize(item.size));
     return parts.isEmpty ? '正在处理' : parts.join(' · ');
   }
@@ -1854,7 +1873,9 @@ class _ImageStageState extends State<_ImageStage> {
         // 解码这一段单独记账：它是预览打开路径上唯一按「原图像素」走的活，
         // `getNextFrame` 回来的位图还要在光栅线程上传一次（1600px 宽 ≈ 10MB），
         // 帧外的 55–85ms 到底是它还是别的东西，看这行的名字就知道。
-        final frame = await traceSpanAsync('pvDecode', () async {
+        ui.FrameInfo frame;
+        try {
+          frame = await traceSpanAsync('pvDecode', () async {
           final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
           final codec = await ui.instantiateImageCodecWithSize(
             buffer,
@@ -1871,12 +1892,20 @@ class _ImageStageState extends State<_ImageStage> {
               return target;
             },
           );
-          try {
-            return await codec.getNextFrame();
-          } finally {
-            codec.dispose();
-          }
-        });
+            try {
+              return await codec.getNextFrame();
+            } finally {
+              codec.dispose();
+            }
+          });
+        } catch (_) {
+          // Flutter codec 不认的位图（tga/pnm/exr 等）image 包
+          // isolate 兜底出图；再解不了抛错落错误态+外部打开，
+          // 不硬造解码链（2027-01-01）。
+          final pkg = await compute(decodeImagePackageThumb, (bytes, maxW));
+          if (pkg == null) rethrow;
+          return (pkg.$1, null);
+        }
         // 方向交给引擎：解码链本身已经按 EXIF 0x0112 摆正了
         // （实测 400×300 存像素 + orientation=6 的样张，解出来就是竖的
         // 300×400）。这里以前又手动转了一次，结果多转 90°，样张上 "TOP"
@@ -2162,7 +2191,7 @@ class _SvgStageState extends State<_SvgStage> {
       final bytes =
           await TaskScheduler.instance.focus(() => _itemBytes(widget.item));
       if (!mounted) return;
-      setState(() => _data = bytes);
+      setState(() => _data = gunzipIfNeeded(bytes));
     } catch (_) {
       if (mounted) setState(() => _failed = true);
     }
@@ -2226,7 +2255,7 @@ class VideoWarmup extends StatefulWidget {
 }
 
 class _VideoWarmupState extends State<VideoWarmup> {
-  Player? _player;
+  int? _gen;
   StreamSubscription<VideoParams>? _sub;
   Timer? _guard;
   bool _finishing = false;
@@ -2258,18 +2287,35 @@ class _VideoWarmupState extends State<VideoWarmup> {
         _finish();
         return;
       }
+      // 预热是后台行为：内核有人在用（试放/影幕）就不抢；认领后
+      // open 走串行队列，用户中途点开视频时本代次过期、open 跳过，
+      // 不与影幕的 open 在同一 mpv 句柄上竞态（2027-01-01 掉连接）。
+      final gen = VideoKernel.claimIfIdle(widget.path);
+      if (gen == null) {
+        _finish();
+        return;
+      }
+      _gen = gen;
       final player = VideoKernel.player;
-      _player = player;
       _sub = player.stream.videoParams.listen((v) {
         if ((v.dw ?? 0) > 0 && (v.dh ?? 0) > 0) {
           clearVideoOpening(widget.path);
           _finish();
         }
       });
-      VideoKernel.activePath = widget.path;
-      await player.setVolume(0);
-      markVideoOpening(widget.path);
-      await player.open(Media(widget.path), play: false);
+      final opened = await VideoKernel.openOwned(
+        gen,
+        widget.path,
+        play: false,
+        prepare: () async {
+          await player.setVolume(0);
+          markVideoOpening(widget.path);
+        },
+      );
+      if (!opened) {
+        _finish();
+        return;
+      }
       _guard ??= Timer(const Duration(milliseconds: 2500), _finish);
     } catch (_) {
       _finish();
@@ -2285,11 +2331,10 @@ class _VideoWarmupState extends State<VideoWarmup> {
     // 尺寸报出来和这一帧真的上屏之间差一帧：等它画出去再撤。
     Future<void>.delayed(const Duration(milliseconds: 600), () {
       if (!mounted) return;
-      // 这半秒里用户自己点开了视频，就别去停他那一份。
-      if (VideoKernel.activePath == widget.path) {
-        VideoKernel.activePath = null;
-        unawaited(_player?.stop().catchError((_) {}));
-      }
+      // 这半秒里用户自己点开了视频，代次已过期，release 自行 no-op，
+      // 不停他那一份；仍是自己则 stop 排队在下一个 open 前。
+      final gen = _gen;
+      if (gen != null) VideoKernel.release(gen, widget.path);
       _markEnd('done');
       widget.onDone();
     });
@@ -2299,6 +2344,11 @@ class _VideoWarmupState extends State<VideoWarmup> {
   void dispose() {
     _sub?.cancel();
     _guard?.cancel();
+    // 被取消（用户点开视频）也要释放：排队中的预热 open 随代次
+    // 过期跳过，已打开的 stop 排在影幕 open 前，不竞态。
+    final gen = _gen;
+    if (gen != null) VideoKernel.release(gen, widget.path);
+    clearVideoOpening(widget.path);
     _markEnd('cancelled');
     super.dispose();
   }
@@ -2351,6 +2401,10 @@ class _VideoStage extends StatefulWidget {
 class _VideoStageState extends State<_VideoStage> {
   Player? _player;
   VideoController? _controller;
+
+  /// 内核所有权代次（VideoKernel.claim）：翻页后旧代次的排队
+  /// open/改档自动跳过，不与新条目在同一 mpv 句柄上竞态。
+  int? _gen;
   StreamSubscription<String>? _errSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<Duration>? _posSub;
@@ -2475,20 +2529,31 @@ class _VideoStageState extends State<_VideoStage> {
       return;
     }
     try {
+      // 先认领内核：预热/试放/上一条影幕的排队操作随代次过期跳过，
+      // 本条的 stop→改档→open 在串行队列里一气完成。
+      final gen = VideoKernel.claim(path);
+      _gen = gen;
       final player = traceCalc('video-open', () => VideoKernel.player);
       _errSub = player.stream.error.listen((e) {
+        if (!VideoKernel.isCurrent(gen)) return;
         // 独占失败回退共享重开一次：独占是用户显式选择，但失败不能无声到底。
         if (!_exclusiveFellBack &&
             AudioQuality.load().mode == AudioOutputMode.exclusive) {
           _exclusiveFellBack = true;
-          () async {
-            await _mpvProp('audio-exclusive', 'no');
-            final at = player.state.position;
-            markVideoOpening(path);
-            await player.open(Media(path), play: _playIntent);
-            if (at > Duration.zero) await player.seek(at);
-            await player.setVolume(_muted ? 0 : _volume);
-          }();
+          final at = player.state.position;
+          unawaited(VideoKernel.openOwned(
+            gen,
+            path,
+            play: _playIntent,
+            prepare: () async {
+              await _mpvProp('audio-exclusive', 'no');
+              markVideoOpening(path);
+            },
+            afterOpen: (p) async {
+              if (at > Duration.zero) await p.seek(at);
+              await p.setVolume(_muted ? 0 : _volume);
+            },
+          ));
           return;
         }
         // 报错说明进程还活着、解码器给了结论，不是崩溃：清哨兵。
@@ -2497,10 +2562,6 @@ class _VideoStageState extends State<_VideoStage> {
       });
       final controller = VideoKernel.controller;
       final platform = player.platform;
-      // 防护决策与解码档在 VideoKernel，与卡片试放同一口径。
-      await VideoKernel.applyGuard(path, widget.item.ext,
-          forceSoftware: _forceSoftware);
-      if (!mounted) return;
       _player = player;
       _controller = controller;
       // 时长是异步到的：不重建的话底部时间码会一直停在 00:00 / 00:00。
@@ -2513,7 +2574,7 @@ class _VideoStageState extends State<_VideoStage> {
       // 第一帧到了没有：解码器报出有效画面尺寸就是到了。
       // 之前这里没有这道门，窗口里是黑的、播放键在中间，看着像打不开。
       _frameSub = player.stream.videoParams.listen((VideoParams v) {
-        if (!mounted) return;
+        if (!mounted || !VideoKernel.isCurrent(gen)) return;
         final dw = v.dw, dh = v.dh;
         // 尺寸或旋转信息变化也要重建，不能只认第一次出帧。
         if ((dw ?? 0) > 0 && (dh ?? 0) > 0) {
@@ -2524,40 +2585,61 @@ class _VideoStageState extends State<_VideoStage> {
       });
       // 打开影幕不改变播放状态：继承引擎的进度与播放/暂停意图
       // （后台在播继续播，暂停保持暂停，翻页同理）。
-      VideoKernel.activePath = path;
       final resume = PlaybackEngine.i.handoffToStage(widget.item);
       _playIntent = resume?.playing ?? false;
       PlaybackEngine.i.attachStage(
         widget.item,
-        seek: (s) => player.seek(Duration(milliseconds: (s * 1000).round())),
+        seek: (s) {
+          if (VideoKernel.isCurrent(gen)) {
+            player.seek(Duration(milliseconds: (s * 1000).round()));
+          }
+        },
         toggle: () {
+          if (!VideoKernel.isCurrent(gen)) return;
           _playIntent = !player.state.playing;
           _playIntent ? player.play() : player.pause();
         },
       );
       _posSub = player.stream.position.listen((p) {
+        if (!VideoKernel.isCurrent(gen)) return;
         PlaybackEngine.i.syncFromStage(
             widget.item,
             p.inMilliseconds / 1000,
             player.state.duration.inMilliseconds / 1000,
             _opening ? _playIntent : player.state.playing);
       });
-      // 视频声音同走音质口径（独占/重采样/归一化），open 前装。
-      if (platform is NativePlayer) {
-        for (final e in currentMpvAudioProperties().entries) {
-          try {
-            await platform.setProperty(e.key, e.value);
-          } catch (_) {}
-        }
-      }
-      // 崩溃哨兵同步落盘后再进原生 open：原生层崩了 Dart catch 不住，
-      // 靠它在下次启动把这条隔离，不循环闪退。首帧到达后清除。
-      markVideoOpening(path);
-      await player.open(Media(path), play: _playIntent);
-      if (resume != null && resume.at > 0) {
-        await player.seek(Duration(milliseconds: (resume.at * 1000).round()));
-      }
-      if (!mounted) return;
+      // stop 旧一路 → 改解码档/装音质属性/落哨兵 → open，全在内核
+      // 串行队列内：改 hwdec 档绝不在旧视频还播着时做（逼 mpv 在
+      // 活纹理上重建 VO 是掉连接嫌疑，2027-01-01）。代次过期
+      // （已翻走）则整段跳过。
+      final opened = await VideoKernel.openOwned(
+        gen,
+        path,
+        play: _playIntent,
+        prepare: () async {
+          // 防护决策与解码档在 VideoKernel，与卡片试放同一口径。
+          await VideoKernel.applyGuard(path, widget.item.ext,
+              forceSoftware: _forceSoftware);
+          // 视频声音同走音质口径（独占/重采样/归一化），open 前装。
+          if (platform is NativePlayer) {
+            for (final e in currentMpvAudioProperties().entries) {
+              try {
+                await platform.setProperty(e.key, e.value);
+              } catch (_) {}
+            }
+          }
+          // 崩溃哨兵同步落盘后再进原生 open：原生层崩了 Dart catch
+          // 不住，靠它在下次启动把这条隔离，不循环闪退。首帧清除。
+          markVideoOpening(path);
+        },
+        afterOpen: (p) async {
+          if (resume != null && resume.at > 0) {
+            await p.seek(
+                Duration(milliseconds: (resume.at * 1000).round()));
+          }
+        },
+      );
+      if (!opened || !mounted) return;
       // 打开就带着尺寸的情况（mpv 已经解出首帧）直接就位。
       final vp = player.state.videoParams;
       final hasNow = (vp.dw ?? 0) > 0 && (vp.dh ?? 0) > 0;
@@ -2607,15 +2689,17 @@ class _VideoStageState extends State<_VideoStage> {
     // 播放器是应用级的，这里只把它停住：关掉灯箱、视频不该接着在后台解码，
     // 但渲染上下文和输出纹理要留着给下一次打开用（那一步的代价在光栅线程上
     // 叫「每开一次付一次」，见 VideoKernel 的注释）。
-    // 只在「当前打开的还是我这条」时停：翻页时新的已经接管了这个内核。
-    if (VideoKernel.activePath == widget.item.absPath) {
-      VideoKernel.activePath = null;
-      final p = _player;
-      final at = p?.state.position.inMilliseconds.toDouble() ?? 0;
-      unawaited(p?.stop().catchError((_) {}));
+    // 只释放自己的代次：翻页时新条目已认领，release 自行 no-op，
+    // 旧条目不许把新条目的播放停掉；关影幕时 stop 排进串行队列，
+    // 排在下一次 open 前，不竞态。
+    final gen = _gen;
+    final path = widget.item.absPath;
+    if (gen != null && path != null && VideoKernel.isCurrent(gen)) {
+      final at =
+          _player?.state.position.inMilliseconds.toDouble() ?? 0;
+      VideoKernel.release(gen, path);
       // 关影幕停播（2026-12-29 业主定）：点右上角关闭就是停，不转
-      // 后台续播。已被新条目认领（影幕内翻页）时 wasStage 为 false，
-      // 旧条目不许把新条目的播放停掉。
+      // 后台续播。已被新条目认领（影幕内翻页）时 wasStage 为 false。
       if (wasStage) {
         PlaybackEngine.i.stopStageVideo(widget.item, at / 1000);
       }
@@ -4671,11 +4755,26 @@ class _AudioStageState extends State<_AudioStage> {
     if (path == null || path.isEmpty) return;
     _hiFor = path;
     _waveRefining = true;
-    unawaited(LocalService.waveOf(path).then((peaks) {
+    unawaited(LocalService.waveProbe(path).then((probe) {
       if (!mounted || _hiFor != path) return;
       setState(() {
         _waveRefining = false;
-        if (peaks != null && peaks.isNotEmpty) _hiPeaks = peaks;
+        final peaks = probe.peaks;
+        if (peaks != null && peaks.isNotEmpty) {
+          _hiPeaks = peaks;
+          // 探针成功恢复：清解码失败状态（2027-01-01）。
+          widget.item.decodeError = null;
+        } else if (probe.settled) {
+          // 定论解析不出 + 索引无音频元数据 = 解码失败明示；
+          // 有元数据时多半是 ffmpeg 缺席，不判文件死（同 ensureWave）。
+          final a = widget.item.audio;
+          if (a == null || (a.durationMs == null && a.sampleRate == null)) {
+            widget.item.decodeError = const MediaryError(
+              code: MediaryErrorCode.decodeFailed,
+              message: '音频解码失败：探针解析不出这个文件',
+            );
+          }
+        }
       });
     }).catchError((_) {
       if (mounted && _hiFor == path) {
@@ -4751,6 +4850,20 @@ class _AudioStageState extends State<_AudioStage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _titleRow(),
+          // 解码失败明示（2027-01-01）：横幅直说，不装无波形正常。
+          if (widget.item.decodeError != null) ...[
+            const SizedBox(height: 14),
+            Row(children: [
+              Icon(Icons.error_outline, size: 14, color: Pal.danger),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${widget.item.decodeError!.message}（${widget.item.decodeError!.code.wire}）',
+                  style: TextStyle(fontSize: 12, color: Pal.danger),
+                ),
+              ),
+            ]),
+          ],
           const SizedBox(height: 24),
           _waveBlock(),
           const SizedBox(height: 24),
@@ -6910,7 +7023,7 @@ class _ConvertedDeckStageState extends State<_ConvertedDeckStage> {
         rel: item.rel,
         name: item.name,
         dir: item.dir,
-        kind: MediaKind.pdf,
+        kind: MediaKind.office, // 合成条目：转换产物是 PDF，kind 随文档
         size: item.size,
         modified: item.modified,
         absPath: pdf,

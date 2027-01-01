@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 content_thumb.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -228,54 +235,69 @@ class DescriptionCard extends StatelessWidget {
     final pad = dense ? 10.0 : 12.0;
     return DecoratedBox(
       decoration: BoxDecoration(color: Pal.bg2),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(pad, pad, pad, pad + 8), // 底边留白（2026-12-31 业主定）：文本框不直接延伸到底，加边收口。
-        child: Column(
-          // stretch：框必须撑满卡宽，start 会让框缩到最长一行文字的宽度。
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              item.name,
-              maxLines: dense ? 1 : 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: dense ? 10 : 12,
-                height: 1.3,
-                fontWeight: FontWeight.w600,
-                color: Pal.text,
-              ),
-            ),
-            const SizedBox(height: 3),
-            Text(
-              '${describeItem(item)} · ${humanSize(item.size)} · ${fmtDate(item.when)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
-            ),
-            SizedBox(height: dense ? 8 : 10),
-            Expanded(
-              child: DecoratedBox(
-                key: const ValueKey('text-preview-frame'),
-                // 框靠底色差分层（bg1 沉一档），不描边——描边策略见 tokens。
-                decoration: BoxDecoration(
-                  color: Pal.bg1,
-                  border: Border.all(color: Pal.line),
-                  borderRadius: BorderRadius.circular(Radii.cardInner),
+      child: LayoutBuilder(builder: (context, c) {
+        // 矮卡/大字号头部本身就能超卡高（2027-01-01 实机底溢出
+        // 2.4px，矩阵复现矮卡长名 @1.75 溢 6px）：高度不够时名字
+        // 收一行、间距收紧，框至少留一格，不许 Column 硬溢。
+        final scaler = MediaQuery.textScalerOf(context).scale(1);
+        final compact =
+            dense || (c.maxHeight.isFinite && c.maxHeight < 170 * scaler);
+        // 极矮槽连描述行都塞不下：收描述只留名字+框。
+        final hideMeta = c.maxHeight.isFinite && c.maxHeight < 115 * scaler;
+        final effPad = hideMeta ? 8.0 : pad;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(effPad, effPad, effPad,
+              effPad + (hideMeta ? 4 : 8)), // 底边留白（2026-12-31 业主定）：文本框不直接延伸到底，加边收口。
+          child: Column(
+            // stretch：框必须撑满卡宽，start 会让框缩到最长一行文字的宽度。
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                item.name,
+                maxLines: compact ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: dense ? 10 : 12,
+                  height: 1.3,
+                  fontWeight: FontWeight.w600,
+                  color: Pal.text,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Radii.cardInner),
-                  child: ContentThumb(
-                    item: item,
-                    thumbs: thumbs,
-                    dense: dense,
-                    framed: true,
+              ),
+              if (!hideMeta) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '${describeItem(item)} · ${humanSize(item.size)} · ${fmtDate(item.when)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      TextStyle(fontSize: dense ? 8.5 : 9.5, color: Pal.text3),
+                ),
+              ],
+              SizedBox(height: compact ? 6 : 10),
+              Expanded(
+                child: DecoratedBox(
+                  key: const ValueKey('text-preview-frame'),
+                  // 框靠底色差分层（bg1 沉一档），不描边——描边策略见 tokens。
+                  decoration: BoxDecoration(
+                    color: Pal.bg1,
+                    border: Border.all(color: Pal.line),
+                    borderRadius: BorderRadius.circular(Radii.cardInner),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.cardInner),
+                    child: ContentThumb(
+                      item: item,
+                      thumbs: thumbs,
+                      dense: dense,
+                      framed: true,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
+            ],
+          ),
+        );
+      }),
     );
   }
 }
@@ -327,7 +349,11 @@ class MediaVisualThumb extends StatelessWidget {
     if (isOther(item) && !tiny) {
       return DescriptionCard(item: item, thumbs: thumbs, dense: dense);
     }
-    if (item.hasFrameThumb || item.kind == MediaKind.pdf) {
+    // 代码文本类矢量（mmd/puml/dot 等）文本透视，不走帧缩略图。
+    if (kTextVectorExts.contains(item.ext)) {
+      return ContentThumb(item: item, thumbs: thumbs, dense: dense, tiny: tiny);
+    }
+    if (item.hasFrameThumb) {
       return MiniThumb(
         item: item,
         thumbs: thumbs,
@@ -554,6 +580,14 @@ class _ContentThumbState extends State<ContentThumb> {
   }
 
   Future<void> _load() async {
+    // 真格式嗅探与缩略图并行（2027-01-01）：判出 brand/签名后
+    // 骨架/图标条带的格式字随 setState 换成真格式，不等缩略图。
+    unawaited(() async {
+      try {
+        await widget.thumbs.ensureSignature(widget.item);
+      } catch (_) {}
+      if (mounted) setState(() {});
+    }());
     if (widget.item.kind == MediaKind.audio) {
       // 波形走缩略图队列，专辑封面另取一次——两件事互不依赖，必须并行：
       // 此前串着等，封面排在缩略图队列后面，队列一忙封面就迟迟不出现，
@@ -656,13 +690,13 @@ class _ContentThumbState extends State<ContentThumb> {
   /// 不重试就永远停在占位图（.sesx 不回退 AU 图标根源，2026-12-28）。
   void _fetchIcon() {
     final item = widget.item;
-    // 音频波形/封面、视频帧缩略图、文本透视同地位，不许落应用图标
-    // （2026-12-29 业主定）：log 等文本直接透视，不用回退图标。
-    if (item.kind == MediaKind.audio ||
-        item.kind == MediaKind.video ||
-        isFramedText(item)) {
+    // 音频波形/封面、文本透视同地位，不落应用图标（2026-12-29
+    // 业主定）；视频帧优先，但已定论无图（看门狗耗尽/无解码格式）
+    // 须落应用回退图标（2027-01-01 全系统审计），不许骨架终态。
+    if (item.kind == MediaKind.audio || isFramedText(item)) {
       return;
     }
+    if (item.kind == MediaKind.video && !_thumbConcluded) return;
     unawaited(() async {
       final icon = await widget.thumbs.appIconFor(item.ext);
       if (!mounted || item.id != widget.item.id) return;
@@ -683,11 +717,19 @@ class _ContentThumbState extends State<ContentThumb> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    if (item.hasFrameThumb) {
-      return MiniThumb(
-          item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0);
+    // 文本矢量透视面（peek 由 thumbs._textThumb 填）。
+    if (kTextVectorExts.contains(item.ext) &&
+        item.textPeek != null &&
+        item.textPeek!.trim().isNotEmpty) {
+      return DecoratedBox(
+        decoration: BoxDecoration(color: Pal.bg2),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(12, widget.dense ? 26 : 30, 12, 12),
+          child: _body(item),
+        ),
+      );
     }
-    if (item.kind == MediaKind.pdf) {
+    if (item.isPdf) {
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -700,6 +742,10 @@ class _ContentThumbState extends State<ContentThumb> {
           ),
         ],
       );
+    }
+    if (item.hasFrameThumb) {
+      return MiniThumb(
+          item: item, thumbs: widget.thumbs, fit: BoxFit.cover, radius: 0);
     }
     if (item.kind == MediaKind.audio) return _audio(item);
     // 第一档：内嵌预览 / 网页截图，铺满卡面。
@@ -733,7 +779,7 @@ class _ContentThumbState extends State<ContentThumb> {
             Positioned(
               left: 10,
               top: 8,
-              child: Text(item.ext.toUpperCase(),
+              child: Text(item.formatLabel,
                   style: Tx.faint.copyWith(fontSize: 8.5, letterSpacing: 1)),
             ),
           ],
@@ -745,13 +791,13 @@ class _ContentThumbState extends State<ContentThumb> {
         widget.htmlRender) {
       return HtmlRenderThumb(item: item, thumbs: widget.thumbs);
     }
-    if (!item.isTextLike) {
+    if (!item.isTextLike && !kTextVectorExts.contains(item.ext)) {
       // 第二档：能打开它的软件的图标，居中陈列（不铺满，图标不是画面）；
       // 图标也取不到才画类型字形。
       if (_iconBytes != null) {
         // 与内置图标同一版式（AppIconFace）：小槽图标与左上文字不重合。
         return AppIconFace(
-          ext: item.ext,
+          ext: item.formatExt,
           icon: Image.memory(
             _iconBytes!,
             fit: BoxFit.contain,
@@ -830,7 +876,7 @@ class _ContentThumbState extends State<ContentThumb> {
               child: Row(
                 children: [
                   Flexible(
-                    child: Text(item.ext.toUpperCase(),
+                    child: Text(item.formatLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style:
@@ -910,89 +956,123 @@ class _ContentThumbState extends State<ContentThumb> {
     }
   }
 
+  /// 实测一行高（2027-01-01 底溢出 2.4px）：字号×height 估算小于
+  /// 实际字形行高（字体度量各端不同），按估算排满必溢。TextPainter
+  /// 量真实行高再算行数，ClipRect 兜底最后一线。
+  double _measuredLineH(BuildContext context, TextStyle style) {
+    final tp = TextPainter(
+      text: TextSpan(text: '国Ag0', style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      strutStyle: style.fontSize == null
+          ? null
+          : StrutStyle(
+              fontSize: style.fontSize,
+              height: style.height,
+              forceStrutHeight: true),
+      maxLines: 1,
+    )..layout();
+    return tp.height;
+  }
+
   Widget _lines(MediaItem item, String peek) {
     // 行数按槽高算，不写死：写死 11 行时高卡底部空一半、矮槽又溢出。
     // 框有多高就排多少行，排满为止（peek 上限见 thumbs 的 _textThumb）。
     final fontSize = widget.dense ? 7.5 : 8.5;
+    final style = TextStyle(
+      fontSize: fontSize,
+      height: 1.55,
+      color: Pal.text3,
+      fontFamily: 'Consolas',
+      fontFamilyFallback: const ['NotoSansSC', 'monospace'],
+    );
     return LayoutBuilder(
       builder: (context, c) {
-        // 行高须算 textScaler（2026-12-31 底溢出）：界面比例放大后
-        // 实际行高涨、按原字号算行数必排超框高爆 RenderFlex。
-        final lineH =
-            MediaQuery.textScalerOf(context).scale(fontSize) * 1.55 + 2;
+        final lineH = _measuredLineH(context, style) + 2;
         final maxLines = c.maxHeight.isFinite
             ? (c.maxHeight / lineH).floor().clamp(0, 60)
             : (widget.dense ? 7 : 11);
         final lines = peek.split('\n').take(maxLines).toList();
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final line in lines)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  line.isEmpty ? ' ' : line,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: fontSize,
-                    height: 1.55,
-                    color: line.startsWith('#')
-                        ? Pal.text
-                        : line.startsWith('<')
-                            ? Pal.text2
-                            : Pal.text3,
-                    fontFamily: 'Consolas',
-                    fontFamilyFallback: const ['NotoSansSC', 'monospace'],
+        return ClipRect(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final line in lines)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text(
+                    line.isEmpty ? ' ' : line,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    strutStyle: StrutStyle(
+                        fontSize: fontSize, height: 1.55, forceStrutHeight: true),
+                    style: style.copyWith(
+                      color: line.startsWith('#')
+                          ? Pal.text
+                          : line.startsWith('<')
+                              ? Pal.text2
+                              : Pal.text3,
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         );
       },
     );
   }
 
   Widget _csv(String peek) {
-    final rows = const LineSplitter()
+    // 行数按槽高算（旧版写死 6 行，矮卡/大字号底溢出几十 px）：
+    // 实测行高+上下垫+边框，装几行排几行。
+    final all = const LineSplitter()
         .convert(peek)
         .take(6)
         .map((l) => l.split(',').take(4).toList())
         .toList();
-    if (rows.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var r = 0; r < rows.length; r++)
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            decoration: BoxDecoration(
-              border: Border(
-                  bottom:
-                      BorderSide(color: r == 0 ? Pal.lineStrong : Pal.line)),
-            ),
-            child: Row(
-              children: [
-                for (var c = 0; c < 4; c++)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: Text(
-                        c < rows[r].length ? rows[r][c] : '',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Tx.mono.copyWith(
-                          fontSize: 7.5,
-                          color: r == 0 ? Pal.text : Pal.text3,
+    if (all.isEmpty) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, c) {
+      final rowH = _measuredLineH(context, Tx.mono.copyWith(fontSize: 7.5)) +
+          5; // vertical 2+2 + border 1
+      final fit = c.maxHeight.isFinite
+          ? (c.maxHeight / rowH).floor().clamp(0, all.length)
+          : all.length;
+      final rows = all.take(fit).toList();
+      return ClipRect(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var r = 0; r < rows.length; r++)
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                decoration: BoxDecoration(
+                    border: Border(
+                        bottom: BorderSide(
+                            color: r == 0 ? Pal.lineStrong : Pal.line))),
+                child: Row(
+                  children: [
+                    for (var col = 0; col < 4; col++)
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: Text(
+                            col < rows[r].length ? rows[r][col] : '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Tx.mono.copyWith(
+                              fontSize: 7.5,
+                              color: r == 0 ? Pal.text : Pal.text3,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-      ],
-    );
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 
   Widget _json(String peek) {
@@ -1003,28 +1083,37 @@ class _ContentThumbState extends State<ContentThumb> {
       pretty = const JsonEncoder.withIndent('  ').convert(parsed);
     } catch (_) {}
     final lines = pretty.split('\n');
-    final view = <Widget>[];
-    for (final line in lines.take(widget.dense ? 7 : 10)) {
-      final trimmed = line.trimLeft();
-      final indent = line.length - trimmed.length;
-      final isKey = trimmed.contains(':') &&
-          !trimmed.startsWith('{') &&
-          !trimmed.startsWith('[');
-      view.add(Padding(
-        padding: EdgeInsets.only(left: indent * 2.0, bottom: 1),
-        child: Text(
-          trimmed,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Tx.mono.copyWith(
-            fontSize: 7.5,
-            color: isKey ? Pal.text2 : Pal.text3,
-            height: 1.5,
+    final style = Tx.mono.copyWith(fontSize: 7.5, height: 1.5);
+    // 行数按槽高算（旧版写死 7/10 行，矮卡/大字号底溢出）。
+    return LayoutBuilder(builder: (context, c) {
+      final lineH = _measuredLineH(context, style) + 1;
+      final cap = widget.dense ? 7 : 10;
+      final fit = c.maxHeight.isFinite
+          ? (c.maxHeight / lineH).floor().clamp(0, cap)
+          : cap;
+      final view = <Widget>[];
+      for (final line in lines.take(fit)) {
+        final trimmed = line.trimLeft();
+        final indent = line.length - trimmed.length;
+        final isKey = trimmed.contains(':') &&
+            !trimmed.startsWith('{') &&
+            !trimmed.startsWith('[');
+        view.add(Padding(
+          padding: EdgeInsets.only(left: indent * 2.0, bottom: 1),
+          child: Text(
+            trimmed,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style.copyWith(
+              color: isKey ? Pal.text2 : Pal.text3,
+            ),
           ),
-        ),
-      ));
-    }
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: view);
+        ));
+      }
+      return ClipRect(
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: view));
+    });
   }
 
   Widget _pill(String text, Color bg) => Container(
@@ -1127,6 +1216,18 @@ class _ContentThumbState extends State<ContentThumb> {
     final from = hasAudition ? (aStart / duration).clamp(0.0, 1.0) : 0.0;
     final to = hasAudition ? (aEnd / duration).clamp(0.0, 1.0) : 0.0;
     final base = dim ? 0.18 : 0.3;
+    // 解码失败明示（2027-01-01）：不画低平线装无波形正常。
+    if ((real == null || real.isEmpty) && item.decodeFailed) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.error_outline, size: 12, color: Pal.danger),
+          const SizedBox(width: 4),
+          Text('解码失败',
+              style: TextStyle(fontSize: 10, color: Pal.danger, height: 1)),
+        ],
+      );
+    }
     // 还没有真实包络（取峰值中/取不到）：低平线只是占位，ensureWave 到了即替换。
     if (real == null || real.isEmpty) {
       return Row(

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 classify.dart 已声明的公开接口及其现有单一职责。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -267,32 +274,112 @@ String? sniffSignature(Uint8List? bytes) {
     return true;
   }
 
+  // 前缀里找 ASCII 标记（EBML DocType / Ogg 编解码头都在头部几十字节内）。
+  bool hasAscii(String tag, {int limit = 128}) {
+    final t = tag.codeUnits;
+    final end = b.length < limit ? b.length : limit;
+    for (var i = 0; i + t.length <= end; i++) {
+      var ok = true;
+      for (var k = 0; k < t.length; k++) {
+        if (b[i + k] != t[k]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
   if (starts([0x89, 0x50, 0x4E, 0x47])) return 'PNG';
   if (starts([0xFF, 0xD8, 0xFF])) return 'JPEG';
   if (starts([0x47, 0x49, 0x46, 0x38])) return 'GIF';
   if (starts([0x25, 0x50, 0x44, 0x46])) return 'PDF';
+  // BMP 只有 'BM' 两字节太弱，保留字段（6..10）恒 0 一起验。
+  if (starts([0x42, 0x4D]) && b.length > 13 &&
+      b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0) {
+    return 'BMP';
+  }
+  if (starts([0x49, 0x49, 0x2A, 0x00]) || starts([0x4D, 0x4D, 0x00, 0x2A])) {
+    return 'TIFF';
+  }
+  if (starts([0x38, 0x42, 0x50, 0x53])) return 'PSD';
   if (starts([0x52, 0x49, 0x46, 0x46]) && b.length > 11) {
     final tag = String.fromCharCodes(b.sublist(8, 12));
     if (tag == 'WEBP') return 'WEBP';
     if (tag == 'WAVE') return 'WAV';
+    if (tag == 'AVI ') return 'AVI';
   }
   if (starts([0x46, 0x4F, 0x52, 0x4D]) && b.length > 11) {
     final tag = String.fromCharCodes(b.sublist(8, 12));
     if (tag == 'AIFF' || tag == 'AIFC') return 'AIFF';
   }
-  if (b.length > 11) {
-    final brand = String.fromCharCodes(b.sublist(4, 8));
-    if (brand == 'ftyp') return 'MP4';
+  // ISO-BMFF 家族（2027-01-01 真格式业主定）：ftyp 的 major brand 才是
+  // 真格式，后缀只是文件名——.mp4 里装 M4V（brand M4V）就显示 M4V，
+  // 不再一律报 MP4。brand 不认识只报容器 ISO-BMFF，格式落回后缀明示，
+  // 不猜。compatible brands 不参与判定：isom 主 brand + M4V 兼容位
+  // 仍是通用 MP4，拿兼容位定格式会把正常 mp4 误报成 M4V。
+  if (b.length > 11 && String.fromCharCodes(b.sublist(4, 8)) == 'ftyp') {
+    final brand = String.fromCharCodes(b.sublist(8, 12));
+    return switch (brand) {
+      'M4V ' || 'M4VH' || 'M4VP' => 'M4V',
+      'M4A ' || 'M4B ' || 'M4P ' => 'M4A',
+      'qt  ' => 'MOV',
+      'heic' || 'heix' || 'hevc' || 'heim' || 'heis' || 'hevm' || 'hevs' =>
+        'HEIC',
+      'mif1' || 'mif2' || 'msf1' => 'HEIF',
+      'avif' || 'avis' => 'AVIF',
+      _ when brand.startsWith('3gp') => '3GP',
+      _ when brand.startsWith('3g2') => '3G2',
+      'isom' ||
+      'iso2' ||
+      'iso3' ||
+      'iso4' ||
+      'iso5' ||
+      'iso6' ||
+      'mp41' ||
+      'mp42' ||
+      'avc1' ||
+      'dash' ||
+      'mp71' =>
+        'MP4',
+      _ => 'ISO-BMFF',
+    };
   }
-  if (starts([0x1A, 0x45, 0xDF, 0xA3])) return 'MKV/WebM';
-  // ASF 头 GUID（WMV/ASF 同容器）；FLV 头 'FLV'；RIFF 'AVI '。
+  // EBML：DocType 字符串区分 Matroska / WebM，旧版一律 MKV/WebM
+  // 显示成 webm，.mkv 文件被报成 WebM 是错的。
+  if (starts([0x1A, 0x45, 0xDF, 0xA3])) {
+    if (hasAscii('webm')) return 'WEBM';
+    if (hasAscii('matroska')) return 'MKV';
+    return 'MKV/WebM';
+  }
+  // ASF 头 GUID（WMV/ASF 同容器）；FLV 头 'FLV'。
   if (starts([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11])) return 'ASF/WMV';
   if (starts([0x46, 0x4C, 0x56])) return 'FLV';
-  if (starts([0x52, 0x49, 0x46, 0x46]) && b.length > 11 &&
-      String.fromCharCodes(b.sublist(8, 12)) == 'AVI ') {
-    return 'AVI';
+  if (starts([0x2E, 0x52, 0x4D, 0x46])) return 'RM';
+  // MPEG-PS 包头 / TS 同步字节（188 周期三连才算，单 0x47 太容易撞）。
+  if (starts([0x00, 0x00, 0x01, 0xBA])) return 'MPEG';
+  if (b.length > 376 && b[0] == 0x47 && b[188] == 0x47 && b[376] == 0x47) {
+    return 'TS';
+  }
+  if (starts([0x66, 0x4C, 0x61, 0x43])) return 'FLAC';
+  if (starts([0x4F, 0x67, 0x67, 0x53])) {
+    if (hasAscii('OpusHead')) return 'OPUS';
+    return 'OGG';
   }
   if (starts([0x49, 0x44, 0x33])) return 'MP3';
+  // 无 ID3 的 MP3 / ADTS AAC 帧同步：0xFFFx，layer 位区分——
+  // MP3 layer 非 0，ADTS layer 恒 0。只看同步位会把随机二进制误判，
+  // 再验 bitrate index 非 0/15、采样率 index 非 3。
+  if (b.length > 3 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) {
+    final layer = (b[1] >> 1) & 0x3;
+    final bitrateIdx = (b[2] >> 4) & 0xF;
+    final rateIdx = (b[2] >> 2) & 0x3;
+    if (layer == 0 && rateIdx != 3) return 'AAC';
+    if (layer != 0 && bitrateIdx != 0 && bitrateIdx != 15 && rateIdx != 3) {
+      return 'MP3';
+    }
+  }
   if (starts([0x50, 0x4B, 0x03, 0x04])) return 'ZIP/OOXML';
   if (starts([0x3C])) return 'HTML/XML';
   if (starts([0x7B]) || starts([0x5B])) return 'JSON';
@@ -339,13 +426,36 @@ const Map<String, List<String>> _sigAllows = {
   'GIF': ['gif'],
   'PDF': ['pdf'],
   'WEBP': ['webp'],
+  'BMP': ['bmp', 'dib'],
+  'TIFF': ['tif', 'tiff'],
+  'PSD': ['psd'],
   'WAV': ['wav'],
   'AIFF': ['aiff', 'aif'],
-  'MP4': ['mp4', 'm4v', 'mov', 'm4a', 'aac'],
+  // brand 定真格式（2027-01-01）：MP4 brand 的文件叫 .m4v 也是乱标，
+  // 显示 MP4 并报不一致，不再把整个 BMFF 家族互相放行。
+  'MP4': ['mp4'],
+  'M4V': ['m4v'],
+  'MOV': ['mov'],
+  'M4A': ['m4a', 'm4b'],
+  'HEIC': ['heic'],
+  'HEIF': ['heif', 'heic'],
+  'AVIF': ['avif'],
+  '3GP': ['3gp'],
+  '3G2': ['3g2'],
+  'ISO-BMFF': ['mp4', 'm4v', 'mov', 'm4a', 'heic', 'heif', 'avif', '3gp'],
+  'MKV': ['mkv', 'mka', 'mks'],
+  'WEBM': ['webm'],
   'MKV/WebM': ['mkv', 'webm'],
-  'ASF/WMV': ['wmv', 'asf'],
+  'ASF/WMV': ['wmv', 'asf', 'wma'],
   'FLV': ['flv', 'f4v'],
   'AVI': ['avi'],
+  'RM': ['rm', 'rmvb'],
+  'MPEG': ['mpg', 'mpeg', 'vob'],
+  'TS': ['ts', 'm2ts', 'mts'],
+  'FLAC': ['flac'],
+  'OGG': ['ogg', 'oga', 'ogv'],
+  'OPUS': ['opus', 'ogg'],
+  'AAC': ['aac'],
   'MP3': ['mp3'],
   'ZIP/OOXML': ['zip', 'docx', 'xlsx', 'pptx', 'epub', 'jar'],
   'JSON': ['json', 'jsonc', 'json5'],

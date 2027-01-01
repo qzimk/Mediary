@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：桌面实现：Flutter 原生部件 + dart:io。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 桌面实现：Flutter 原生部件 + `dart:io`。
 ///
 /// 没有任何内嵌浏览器，所以所有 `host*` 一律返回 null。调用方拿到 null 后
@@ -92,6 +99,10 @@ AudioClip? openAudioClip(
   double volume = 1,
   List<double> equalizer = const <double>[],
   bool dedicated = false,
+  // 解码失败回传（2027-01-01）：mpv open 异步失败此前被吞，引擎
+  // 以为在播、实际无声，卡片/影幕也无失败状态。回退共享仍失败
+  // 才报，不把独占被占误报成文件坏。
+  void Function()? onError,
 }) {
   try {
     final pool = dedicated ? _snippetPool : _queuePool;
@@ -154,7 +165,9 @@ AudioClip? openAudioClip(
     // 试听就从 0 播到片段终点（整段感的根源）。play 时先落 seek 再出声。
     var readyDone = false;
     double? pendingSeek;
-    unawaited(ready.then((_) => readyDone = true, onError: (_) {}));
+    unawaited(ready.then((_) => readyDone = true, onError: (_) {
+      if (active()) onError?.call();
+    }));
     // mpv 异步报错（独占被占等）同样回退共享并按播放意图续播。
     final errSub = player.stream.error.listen((_) async {
       if (!active() || fellBack) return;
@@ -177,7 +190,12 @@ AudioClip? openAudioClip(
       play: () async {
         if (!active()) return;
         wantPlay = true;
-        await ready;
+        try {
+          await ready;
+        } catch (_) {
+          if (active()) onError?.call();
+          return;
+        }
         if (!active() || !wantPlay) return;
         final seekTo = pendingSeek;
         pendingSeek = null;

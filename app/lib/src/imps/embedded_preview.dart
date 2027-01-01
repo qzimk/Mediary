@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：内嵌预览提取（缩略图生成规则第一档，2026-12-28 业主定）。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 内嵌预览提取（缩略图生成规则第一档，2026-12-28 业主定）。
 ///
 /// 规则：文档 / 设计稿 / 工程文件，能生成缩略图（视觉稿）就生成；
@@ -21,6 +28,9 @@ import 'zip.dart';
 const Set<String> kEmbeddedPreviewExts = {
   // 设计稿
   'psd', 'psb', 'sketch', 'xd', 'kra', 'procreate', 'fig',
+  // 矢量/导图 zip 容器（2027-01-01）：Visio/XMind/ODG 包内
+  // thumbnail、OpenRaster mergedimage，取不到落骨架+回退图标。
+  'vsdx', 'vssx', 'vstx', 'xmind', 'odg', 'otg', 'ora',
   // 文档（Office / ODF / EPUB / iWork 都是 zip 包，包里常带 thumbnail）
   'docx', 'xlsx', 'pptx', 'ppsx', 'odt', 'ods', 'odp', 'epub', 'key',
   // 工程 / 模型
@@ -34,6 +44,8 @@ const Map<String, List<String>> _zipPreviewNames = {
   'kra': ['mergedimage.png', 'preview.png'],
   'procreate': ['QuickLook/Thumbnail.png', 'QuickLook/Preview.png'],
   'fig': ['thumbnail.png', 'preview.png'],
+  'xmind': ['Thumbnails/thumbnail.png'],
+  'ora': ['mergedimage.png'],
   'epub': [
     'OEBPS/cover.jpg', 'OEBPS/cover.png', 'cover.jpg', 'cover.png',
     'images/cover.jpg', 'images/cover.png',

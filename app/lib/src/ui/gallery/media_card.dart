@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：卡片：悬停上浮、选中框、名字层与角标
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 卡片：悬停上浮、选中框、名字层与角标
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -410,6 +417,22 @@ class _MediaCardState extends State<MediaCard> {
                       ),
                     ),
 
+                    // 解码失败徽标（2027-01-01）：与已丢失同版式，
+                    // 音频坏文件不装正常卡。
+                    if (item.decodeFailed && !item.missing)
+                      Positioned(
+                        top: 6,
+                        left: 36,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(color: Pal.mediaScrimSoft, borderRadius: BorderRadius.circular(Radii.chip)),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.error_outline, size: 11, color: Pal.danger),
+                            const SizedBox(width: 3),
+                            Text('解码失败', style: TextStyle(fontSize: 10, color: Pal.inkStrong)),
+                          ]),
+                        ),
+                      ),
                     if (item.missing)
                       Positioned(
                         top: 6,

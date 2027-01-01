@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Shell：三栏骨架、键盘与滚轮闸门
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// Shell：三栏骨架、键盘与滚轮闸门
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -307,7 +314,7 @@ class _ShellState extends State<Shell> {
           case 'audio':
             openFirst((i) => i.kind == MediaKind.audio, 'audio');
           case 'pdf':
-            openFirst((i) => i.kind == MediaKind.pdf, 'pdf');
+            openFirst((i) => i.isPdf, 'pdf');
           case 'html':
             openFirst((i) => i.kind == MediaKind.html, 'html');
           case 'doc':
@@ -555,7 +562,79 @@ class _ShellState extends State<Shell> {
     _preview.value = PreviewSession(list: list, index: index);
   }
 
+  /// 云端占位打开：先明示取回（进度+取消），取回成功才进影幕；
+  /// 失败按结构化错误码提示，不假装本地打开（设计文档 §4）。
+  Future<void> _fetchThenOpen(MediaItem item) async {
+    final token = CloudCancelToken();
+    final progress = ValueNotifier<(int, int)>((0, -1));
+    var dialogOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Pal.bg2,
+        title: Text('正在从云端拉取',
+            style: TextStyle(fontSize: 15, color: Pal.text)),
+        content: ValueListenableBuilder<(int, int)>(
+          valueListenable: progress,
+          builder: (ctx, p, child) {
+            final (received, total) = p;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(item.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Tx.body2),
+                const SizedBox(height: 10),
+                LinearProgressIndicator(
+                  value: total > 0 ? received / total : null,
+                  color: Pal.accent,
+                  backgroundColor: Pal.line,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  total > 0
+                      ? '${(received / 1024).toStringAsFixed(0)} / '
+                          '${(total / 1024).toStringAsFixed(0)} KB'
+                      : '${(received / 1024).toStringAsFixed(0)} KB',
+                  style: Tx.faint,
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => token.cancel(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    ).whenComplete(() => dialogOpen = false));
+    try {
+      await widget.lib.fetchCloudItem(
+        item,
+        cancelToken: token,
+        onProgress: (received, total) => progress.value = (received, total),
+      );
+      if (dialogOpen && mounted) Navigator.pop(context);
+      if (mounted) _openPreviewSync(item);
+    } on MediaryError catch (e) {
+      if (dialogOpen && mounted) Navigator.pop(context);
+      widget.lib.toast(e.message);
+    } finally {
+      progress.dispose();
+    }
+  }
+
   void _openPreviewSync(MediaItem item) {
+    // 云端占位且内容还没取回：先取回再打开，不进空影幕。
+    if (item.cloudPlaceholder && item.demoBytes == null) {
+      unawaited(_fetchThenOpen(item));
+      return;
+    }
     // 连按空格 / 连点两下：关掉之后 200ms 内不重开，让那一下安静作废。
     // 不这么做的话，开—关—开会在灯箱上闪一下，像卡了一下。
     if (DateTime.now().difference(_closedAt) < _reopenGuard) return;
@@ -817,6 +896,9 @@ class _ShellState extends State<Shell> {
                         ],
                       ),
                     ),
+                    // WebDAV 是 0.4 首个真接通的远程载体：走同意门 +
+                    // 测试连接，不再是前瞻行。其余载体仍前瞻。
+                    _webDavCarrierRow(lib),
                     for (final kind in const [
                       StorageSourceKind.iCloud,
                       StorageSourceKind.cloudDrive,
@@ -920,6 +1002,34 @@ class _ShellState extends State<Shell> {
     );
   }
 
+  Widget _webDavCarrierRow(Library lib) => InkWell(
+        onTap: () async {
+          final result = await showWebDavAddDialog(context);
+          if (result == null || !mounted) return;
+          Navigator.pop(context);
+          lib.addWebDavSource(result.source, result.config);
+        },
+        borderRadius: BorderRadius.circular(Radii.control),
+        hoverColor: Pal.veilHover,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          child: Row(
+            children: [
+              Icon(Icons.cloud_outlined, size: 15, color: Pal.text3),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('WebDAV',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: Pal.text2)),
+              ),
+              const SizedBox(width: 8),
+              Text('连接', style: TextStyle(fontSize: 10, color: Pal.accent)),
+            ],
+          ),
+        ),
+      );
+
   // 前瞻入口不是死行：可点开详情（收益/进度/0.4/本地优先），见设计系统「版本前瞻」。
   Widget _remoteCarrierRow(StorageSourceKind kind) => InkWell(
         onTap: () => showCloudPreviewDialog(context, kindLabel: kind.label),
@@ -954,7 +1064,8 @@ class _ShellState extends State<Shell> {
         StorageSourceKind.cloudDrive ||
         StorageSourceKind.objectBucket ||
         StorageSourceKind.s3 ||
-        StorageSourceKind.ftp =>
+        StorageSourceKind.ftp ||
+        StorageSourceKind.webdav =>
           Icons.cloud_outlined,
       };
 

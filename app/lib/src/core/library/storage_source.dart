@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：存储源：存储空间的逻辑分隔单位。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 存储源：存储空间的逻辑分隔单位。
 ///
 /// 一个存储源就是「一次加载 / 一次索引」的单位：本机的一块磁盘、一个 U 盘、
@@ -23,7 +30,13 @@ enum StorageSourceKind {
   objectBucket('存储桶'),
   s3('S3'),
   nas('NAS'),
-  ftp('FTP');
+  ftp('FTP'),
+
+  /// WebDAV（0.4 首个接通）：不复用 nas/cloudDrive——那两个是
+  /// 「登记未接通」的载体占位，WebDAV 是已接通的协议型源，
+  /// connected 语义与枚举方式都不同，混用会让 UI 分不清
+  /// 「未接通登记项」和「真能枚举的源」。
+  webdav('WebDAV');
 
   const StorageSourceKind(this.label);
 

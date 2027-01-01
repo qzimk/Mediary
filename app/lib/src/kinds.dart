@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Flutter-free media kinds, so classification rules can be unit-tested
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// Flutter-free media kinds, so classification rules can be unit-tested
 /// with plain dart run (no browser, no CanvasKit).
 library;
@@ -7,6 +14,11 @@ enum MediaKind {
   svg('矢量图', 'code', true),
   video('视频', 'video', true),
   audio('音频', 'audio', true),
+  /// 历史档位，2027-01-01 起不再产生：`.pdf` 全部收入文档
+  /// （[MediaKind.office]，extKindMap 指 office），设置/分类/类型
+  /// 菜单不再有独立 PDF 类。保留枚举值只为兼容旧设置里的
+  /// `viewKinds`（同 [markdown] 先例）；PDF 行为一律按扩展名
+  /// 判断（MediaItem.isPdf 单源），不许再按 kind==pdf 分流。
   pdf('PDF', 'document', true),
   /// 历史档位，v4.7 起不再产生：`.md / .markdown` 与其它字符流文件
   /// 一起归入 [text]。保留枚举值只为兼容旧设置里的 `viewKinds`。
@@ -58,6 +70,59 @@ const Map<String, MediaKind> extKindMap = {
   'bmp': MediaKind.image, 'tif': MediaKind.image, 'tiff': MediaKind.image,
   'avif': MediaKind.image, 'heic': MediaKind.image, 'ico': MediaKind.image,
   'svg': MediaKind.svg,
+  // 位图全格式（2027-01-01 业主定：图片能支持的统统加）。解码链
+  // Flutter codec → image 包（tga/pnm/exr/ico/cur/pvr 等）→ Shell
+  // 缓存 → 服务端 /api/thumb（image 包+ffmpeg 兜底）；解不了的
+  // （jxl/heif/RAW 等视本机解码器）落应用回退图标+慢速重试，
+  // 不冒充出图，清单见 docs/research/位图矢量格式-20270101.md。
+  // 撞名：.sid 已归音频（MrSID 不收）、.vst 归矢量（Visio 模板，
+  // TGA 变体让位）、裸流 .raw 不收（歧义）。
+  'jfif': MediaKind.image, 'pjpeg': MediaKind.image, 'pjp': MediaKind.image, 'jfi': MediaKind.image,
+  'apng': MediaKind.image, 'cur': MediaKind.image, 'ani': MediaKind.image, 'dib': MediaKind.image,
+  'heif': MediaKind.image, 'heics': MediaKind.image, 'heifs': MediaKind.image, 'hif': MediaKind.image,
+  'avifs': MediaKind.image, 'jxl': MediaKind.image, 'jp2': MediaKind.image, 'j2k': MediaKind.image,
+  'jpf': MediaKind.image, 'jpx': MediaKind.image, 'jpm': MediaKind.image, 'j2c': MediaKind.image,
+  'jpc': MediaKind.image, 'tga': MediaKind.image, 'icb': MediaKind.image, 'vda': MediaKind.image,
+  'pcx': MediaKind.image, 'pnm': MediaKind.image, 'pbm': MediaKind.image, 'pgm': MediaKind.image,
+  'ppm': MediaKind.image, 'pam': MediaKind.image, 'pfm': MediaKind.image, 'exr': MediaKind.image,
+  'hdr': MediaKind.image, 'rgbe': MediaKind.image, 'qoi': MediaKind.image, 'dds': MediaKind.image,
+  'ktx': MediaKind.image, 'ktx2': MediaKind.image, 'xbm': MediaKind.image, 'xpm': MediaKind.image,
+  'mpo': MediaKind.image, 'wbmp': MediaKind.image, 'jxr': MediaKind.image, 'hdp': MediaKind.image,
+  'wdp': MediaKind.image, 'jng': MediaKind.image, 'mng': MediaKind.image, 'fpx': MediaKind.image,
+  'pcd': MediaKind.image, 'pict': MediaKind.image, 'pct': MediaKind.image, 'ras': MediaKind.image,
+  'sun': MediaKind.image, 'sgi': MediaKind.image, 'rgb': MediaKind.image, 'rgba': MediaKind.image,
+  'bw': MediaKind.image, 'int': MediaKind.image, 'inta': MediaKind.image, 'xwd': MediaKind.image,
+  'cin': MediaKind.image, 'dpx': MediaKind.image, 'fits': MediaKind.image, 'fit': MediaKind.image,
+  'fts': MediaKind.image, 'flif': MediaKind.image, 'bpg': MediaKind.image, 'miff': MediaKind.image,
+  'otb': MediaKind.image, 'sct': MediaKind.image, 'vtf': MediaKind.image, 'astc': MediaKind.image,
+  'pvr': MediaKind.image, 'basis': MediaKind.image, 'iff': MediaKind.image, 'ilbm': MediaKind.image,
+  'lbm': MediaKind.image, 'koa': MediaKind.image, 'ora': MediaKind.image, 'icns': MediaKind.image,
+  'ecw': MediaKind.image, 'jls': MediaKind.image, 'cr2': MediaKind.image, 'cr3': MediaKind.image,
+  'crw': MediaKind.image, 'nef': MediaKind.image, 'nrw': MediaKind.image, 'arw': MediaKind.image,
+  'srf': MediaKind.image, 'sr2': MediaKind.image, 'dng': MediaKind.image, 'orf': MediaKind.image,
+  'rw2': MediaKind.image, 'raf': MediaKind.image, 'srw': MediaKind.image, 'pef': MediaKind.image,
+  'erf': MediaKind.image, 'kdc': MediaKind.image, 'dcr': MediaKind.image, 'mos': MediaKind.image,
+  'mrw': MediaKind.image, 'x3f': MediaKind.image, 'iiq': MediaKind.image, '3fr': MediaKind.image,
+  'fff': MediaKind.image, 'gpr': MediaKind.image, 'rwl': MediaKind.image, 'mef': MediaKind.image,
+  // 矢量图全格式（2027-01-01 业主定：含思维导图/流程图代码
+  // 描述类）。svg/svgz 真渲染（flutter_svg，svgz 先 gunzip）；
+  // 代码文本类（mmd/puml/dot/drawio/excalidraw 等，见
+  // kTextVectorExts）文本透视；其余骨架+应用回退图标。
+  // eps/ai/cdr 仍归设计稿、dxf/dwg 仍归工程，不擅自搬。
+  'svgz': MediaKind.svg, 'emf': MediaKind.svg, 'wmf': MediaKind.svg, 'emz': MediaKind.svg,
+  'wmz': MediaKind.svg, 'vsd': MediaKind.svg, 'vsdx': MediaKind.svg, 'vss': MediaKind.svg,
+  'vssx': MediaKind.svg, 'vst': MediaKind.svg, 'vstx': MediaKind.svg, 'vdx': MediaKind.svg,
+  'vsdm': MediaKind.svg, 'vssm': MediaKind.svg, 'vstm': MediaKind.svg, 'drawio': MediaKind.svg,
+  'dio': MediaKind.svg, 'mmd': MediaKind.svg, 'mermaid': MediaKind.svg, 'puml': MediaKind.svg,
+  'plantuml': MediaKind.svg, 'pu': MediaKind.svg, 'iuml': MediaKind.svg, 'wsd': MediaKind.svg,
+  'dot': MediaKind.svg, 'gv': MediaKind.svg, 'xmind': MediaKind.svg, 'mm': MediaKind.svg,
+  'mindnode': MediaKind.svg, 'mind': MediaKind.svg, 'mmap': MediaKind.svg, 'opml': MediaKind.svg,
+  'excalidraw': MediaKind.svg, 'excalidrawlib': MediaKind.svg, 'tldraw': MediaKind.svg, 'tldr': MediaKind.svg,
+  'dia': MediaKind.svg, 'odg': MediaKind.svg, 'otg': MediaKind.svg, 'fodg': MediaKind.svg,
+  'sxd': MediaKind.svg, 'graffle': MediaKind.svg, 'cgm': MediaKind.svg, 'hpgl': MediaKind.svg,
+  'plt': MediaKind.svg, 'hgl': MediaKind.svg, 'ipe': MediaKind.svg, 'gml': MediaKind.svg,
+  'graphml': MediaKind.svg, 'gexf': MediaKind.svg, 'drw': MediaKind.svg, 'wpg': MediaKind.svg,
+  'cmx': MediaKind.svg,
   'mp4': MediaKind.video, 'm4v': MediaKind.video, 'mov': MediaKind.video,
   'webm': MediaKind.video, 'mkv': MediaKind.video, 'avi': MediaKind.video,
   'ogv': MediaKind.video,
@@ -101,6 +166,37 @@ const Map<String, MediaKind> extKindMap = {
   'vivo': MediaKind.video, 'vmd': MediaKind.video, 'vp8': MediaKind.video,
   'vp9': MediaKind.video, 'vro': MediaKind.video, 'wm': MediaKind.video,
   'wtv': MediaKind.video, 'xvid': MediaKind.video, 'y4m': MediaKind.video,
+  // 0.3.7 对标 VLC 差集+工程格式（2027-01-01 业主定）：VLC 清单
+  // 视频 crf..xesc、摄影机 RAW r3d/braw/ari/arx/crm/nev、h266/vvc/jxs
+  // 一并归视频收纳；RAW/VVC/JXS 现无解码器，帧出不来落应用回退图标
+  // 并慢速重试，缺什么包见 docs/research/音视频格式对标-20270101.md。
+  // .ps 与 PostScript 撞名：VLC 口径归 MPEG-PS 视频（文档 ps 极少）。
+  'crf': MediaKind.video,
+  'drc': MediaKind.video,
+  'gvi': MediaKind.video,
+  'mp2v': MediaKind.video,
+  'mpeg1': MediaKind.video,
+  'mpeg2': MediaKind.video,
+  'mpv2': MediaKind.video,
+  'mxg': MediaKind.video,
+  'nsv': MediaKind.video,
+  'nuv': MediaKind.video,
+  'ogm': MediaKind.video,
+  'ps': MediaKind.video,
+  'rpl': MediaKind.video,
+  'thp': MediaKind.video,
+  'tts': MediaKind.video,
+  'txd': MediaKind.video,
+  'xesc': MediaKind.video,
+  'r3d': MediaKind.video,
+  'braw': MediaKind.video,
+  'ari': MediaKind.video,
+  'arx': MediaKind.video,
+  'crm': MediaKind.video,
+  'nev': MediaKind.video,
+  'h266': MediaKind.video,
+  'vvc': MediaKind.video,
+  'jxs': MediaKind.video,
   'mp3': MediaKind.audio, 'wav': MediaKind.audio, 'aac': MediaKind.audio,
   'm4a': MediaKind.audio, 'flac': MediaKind.audio, 'ogg': MediaKind.audio,
   'opus': MediaKind.audio, 'aiff': MediaKind.audio,
@@ -139,7 +235,24 @@ const Map<String, MediaKind> extKindMap = {
   'voc': MediaKind.audio, 'vox': MediaKind.audio, 'w64': MediaKind.audio,
   'weba': MediaKind.audio, 'wv': MediaKind.audio, 'xi': MediaKind.audio,
   'xm': MediaKind.audio,
-  'pdf': MediaKind.pdf,
+  // 0.3.7 VLC 音频差集+沉浸式 iamf/mha1/mhm1；alac 此前只在无损
+  // 筛选表里、分类表漏了（审计发现），一并补。
+  '3ga': MediaKind.audio,
+  'a52': MediaKind.audio,
+  'adt': MediaKind.audio,
+  'adts': MediaKind.audio,
+  'aob': MediaKind.audio,
+  'm5p': MediaKind.audio,
+  'mpga': MediaKind.audio,
+  'mus': MediaKind.audio,
+  'qcp': MediaKind.audio,
+  'vqf': MediaKind.audio,
+  'xa': MediaKind.audio,
+  'iamf': MediaKind.audio,
+  'mha1': MediaKind.audio,
+  'mhm1': MediaKind.audio,
+  'alac': MediaKind.audio,
+  'pdf': MediaKind.office, // PDF 收入文档（2027-01-01 业主定），行为按 isPdf
   'md': MediaKind.text, 'markdown': MediaKind.text,
   'txt': MediaKind.text, 'log': MediaKind.text, 'text': MediaKind.text,
   'nfo': MediaKind.text,
@@ -282,7 +395,7 @@ final List<({MediaKind kind, List<String> exts})> kCollectedKindGroups = () {
   }
   const order = <MediaKind>[
     MediaKind.image, MediaKind.video, MediaKind.audio, MediaKind.svg,
-    MediaKind.pdf, MediaKind.text, MediaKind.html,
+    MediaKind.text, MediaKind.html,
     MediaKind.office, MediaKind.model, MediaKind.design, MediaKind.project,
   ];
   return [
@@ -291,3 +404,28 @@ final List<({MediaKind kind, List<String> exts})> kCollectedKindGroups = () {
         (kind: k, exts: (byKind[k]!.toList()..sort())),
   ];
 }();
+
+/// 代码文本类矢量（思维导图/流程图/图表的文本描述）：卡面文本
+/// 透视、影幕走文档舞台读源码，不假装渲染成图（2027-01-01）。
+/// drawio/dio/excalidraw/tldraw 是 XML/JSON 文本，同列。
+const Set<String> kTextVectorExts = {
+  'mmd', 'mermaid', 'puml', 'plantuml', 'pu', 'iuml', 'wsd',
+  'dot', 'gv', 'gml', 'graphml', 'gexf', 'drawio', 'dio',
+  'excalidraw', 'excalidrawlib', 'tldraw', 'tldr', 'opml', 'mm', 'ipe',
+};
+
+/// image 包（纯 Dart）能直接解的位图：Flutter codec 解不了时
+/// isolate 后台兜底，不卡主线程。hdr/qoi/pcx/xbm/xpm 不在包内，
+/// 走服务端 ffmpeg（见 docs/research/位图矢量格式-20270101.md）。
+const Set<String> kImagePackageExts = {
+  'tga', 'icb', 'vda', 'pnm', 'pbm', 'pgm', 'ppm', 'exr', 'ico', 'cur',
+  'pvr', 'bmp', 'dib', 'tif', 'tiff',
+};
+
+/// 相机 RAW：多半只有内嵌 JPEG 预览/Shell 缓存/系统编解码器
+/// 能出图，无解码器时落回退图标+慢速重试，不冒充。
+const Set<String> kCameraRawExts = {
+  'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf',
+  'rw2', 'raf', 'srw', 'pef', 'erf', 'kdc', 'dcr', 'mos', 'mrw', 'x3f',
+  'iiq', '3fr', 'fff', 'gpr', 'rwl', 'mef',
+};

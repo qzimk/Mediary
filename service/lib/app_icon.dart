@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：软件图标（缩略图生成规则第二档，2026-12-28 业主定）。
+// 边界：保持服务接口向后兼容；重 I/O 与解码通过 isolate/批处理隔离。
+// 红线：不得阻塞服务事件循环，不得因单个坏文件中断全库索引，不得改动用户原文件。
+// 回归：dart analyze；dart test；改动接口时补对应协议/探针回归用例。
+// END CONTRACT
+
 /// 软件图标（缩略图生成规则第二档，2026-12-28 业主定）。
 ///
 /// 文档 / 设计稿 / 工程文件取不到内嵌预览时，显示「能打开它的软件」的图标
@@ -166,6 +173,13 @@ const _photos = AppCandidate('photos', 'Microsoft Photos',
     ['Microsoft.Photos.exe', 'Photos.exe'], ['photos', 'photoviewer']);
 const _fontview =
     AppCandidate('fontview', 'FontView', ['fontview.exe'], ['fontview']);
+const _visio =
+    AppCandidate('visio', 'Microsoft Visio', ['VISIO.EXE'], ['visio']);
+const _xmind = AppCandidate('xmind', 'XMind', ['XMind.exe'], ['xmind']);
+const _drawio =
+    AppCandidate('drawio', 'draw.io', ['draw.io.exe'], ['drawio', 'jgraph']);
+const _vscode = AppCandidate(
+    'vscode', 'Visual Studio Code', ['Code.exe'], ['vscode', 'visualstudio.code']);
 
 /// 候选 id → macOS bundle id（小写特征串，任一相等/包含即认）。
 const Map<String, List<String>> kMacBundleIds = {
@@ -392,12 +406,16 @@ final Map<String, List<AppCandidate>> kAppCandidates = {
   // 图片拿不到缩略图才应用图标顶上。音频波形/封面、视频帧缩略图、
   // 文本透视同地位，不许落应用图标（2026-12-29 业主定）：音视频与
   // log/txt/md 等文本扩展名不进候选表，问了也回 null。
-  for (final e in [
-    'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff',
-    'avif', 'heic', 'ico'
-  ])
-    e: [_photos, _gimp],
-  'svg': [_inkscape, _illustrator],
+  // 位图全格式（2027-01-01）：解不了落照片/GIMP 真图标。
+  for (final e in ['jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'ico', 'jfif', 'pjpeg', 'pjp', 'jfi', 'apng', 'cur', 'ani', 'dib', 'heif', 'heics', 'heifs', 'hif', 'avifs', 'jxl', 'jp2', 'j2k', 'jpf', 'jpx', 'jpm', 'j2c', 'jpc', 'tga', 'icb', 'vda', 'pcx', 'pnm', 'pbm', 'pgm', 'ppm', 'pam', 'pfm', 'exr', 'hdr', 'rgbe', 'qoi', 'dds', 'ktx', 'ktx2', 'xbm', 'xpm', 'mpo', 'wbmp', 'jxr', 'hdp', 'wdp', 'jng', 'mng', 'fpx', 'pcd', 'pict', 'pct', 'ras', 'sun', 'sgi', 'rgb', 'rgba', 'bw', 'int', 'inta', 'xwd', 'cin', 'dpx', 'fits', 'fit', 'fts', 'flif', 'bpg', 'miff', 'otb', 'sct', 'vtf', 'astc', 'pvr', 'basis', 'iff', 'ilbm', 'lbm', 'koa', 'ora', 'icns', 'ecw', 'jls', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'srw', 'pef', 'erf', 'kdc', 'dcr', 'mos', 'mrw', 'x3f', 'iiq', '3fr', 'fff', 'gpr', 'rwl', 'mef']) e: [_photos, _gimp],
+  for (final e in ['svg', 'svgz', 'emf', 'wmf', 'emz', 'wmz', 'cgm', 'hpgl', 'plt', 'hgl', 'dia', 'odg', 'otg', 'fodg', 'sxd', 'ipe', 'drw', 'wpg', 'cmx']) e: [_inkscape, _illustrator],
+  for (final e in ['vsd', 'vsdx', 'vss', 'vssx', 'vst', 'vstx', 'vdx', 'vsdm', 'vssm', 'vstm'])
+    e: [_visio],
+  'xmind': [_xmind],
+  'drawio': [_drawio, _vscode],
+  'dio': [_drawio, _vscode],
+  for (final e in ['mmd', 'mermaid', 'puml', 'plantuml', 'pu', 'iuml', 'wsd', 'dot', 'gv', 'gml', 'graphml', 'gexf', 'excalidraw', 'excalidrawlib', 'tldraw', 'tldr', 'opml', 'mm'])
+    e: [_vscode],
   'tar': [_sevenZip, _winrar],
   'gz': [_sevenZip, _winrar],
   for (final e in ['ttf', 'otf', 'woff', 'woff2']) e: [_fontview],

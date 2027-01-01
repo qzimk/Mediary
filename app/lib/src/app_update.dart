@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 app_update.dart 已声明的公开接口及其现有单一职责。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +13,7 @@ import 'plat/net.dart';
 import 'plat/update.dart';
 
 /// 当前版本，与 pubspec.yaml version 同步（改版本时两处一起改）。
-const kAppVersion = '0.3.6+13';
+const kAppVersion = '0.3.7+14';
 
 /// 发布源：GitHub Releases。仓库私有/未发 Release 时接口 404，
 /// 状态落 noSource（链路完整、诚实标注未接发布），不假装已是最新。
@@ -56,7 +63,7 @@ int compareVersions(String a, String b) {
   return ba.compareTo(bb);
 }
 
-/// 远程版本号：Release 名带构建号（如「Mediary 0.3.5+12」）优先，
+/// 远程版本号：Release 名带构建号（如「Mediary 0.3.4+11」）优先，
 /// tag 只有三段。两者都解析不出返回 null（不误报有更新）。
 String? remoteVersionOf({String? tag, String? name}) {
   final m = RegExp(r'(\d+\.\d+\.\d+\+\d+)').firstMatch(name ?? '');

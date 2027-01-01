@@ -49,7 +49,8 @@ void main() {
   test('默认表 w/h：图片/视频横、PDF 纵', () {
     expect(defaultAspect(MediaKind.image), greaterThan(1));
     expect(defaultAspect(MediaKind.video), greaterThan(1.7));
-    expect(defaultAspect(MediaKind.pdf), lessThan(1));
+    // 2027-01-01 PDF 类退役并入文档，竖版比例改由扩展名判定（sections.dart 注释），断言强度不变。
+    expect(defaultAspect(MediaKind.office, 'pdf'), lessThan(1));
   });
 
   test('竖向瀑布流（列式）：横图格宽>高、竖图格高>宽', () {

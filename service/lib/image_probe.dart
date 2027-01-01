@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：提取图片尺寸、主色与封面信息，隔离坏图。
+// 边界：保持服务接口向后兼容；重 I/O 与解码通过 isolate/批处理隔离。
+// 红线：尺寸探测不得无意解码整图；坏图必须局部失败并保留其余索引结果。
+// 回归：dart analyze；dart test；改动接口时补对应协议/探针回归用例。
+// END CONTRACT
+
 /// 图片「看一眼」就能拿到的东西：尺寸、总色、明度、dHash。
 ///
 /// 为什么放在索引服务里而不是前端：这些值一旦算出来就是**可搜索的元数据**
@@ -103,7 +110,9 @@ class ImageMeta {
 
 /// 能解码的扩展名。HEIC/AVIF 暂不在内（`package:image` 不认）。
 const Set<String> kProbeExts = {
-  'jpg', 'jpeg', 'jpe', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'ico',
+  'jpg', 'jpeg', 'jpe', 'jfif', 'png', 'apng', 'webp', 'gif', 'bmp', 'dib',
+  'tif', 'tiff', 'ico', 'cur', 'tga', 'icb', 'vda', 'pnm', 'pbm', 'pgm',
+  'ppm', 'exr', 'pvr',
 };
 
 /// 超过这个体积不读：本机索引里 >48MB 的图基本是拼接大图或原始素材，

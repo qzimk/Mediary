@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Three presentation centres (目标书 v3.3).
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// Three presentation centres (目标书 v3.3).
 ///
 /// The split is not "by file format family" but by *how a person consumes it*:
@@ -32,8 +39,10 @@ const Set<String> kPresentationExts = {
 /// 分类按能力上限，不按本机装没装 LibreOffice（没装回退应用图标）。
 const Set<String> kPageDocExts = {'doc', 'docx', 'odt', 'rtf'};
 
-/// 展示文档全集：演示稿 + 分页文档。
-const Set<String> kShowcaseExts = {...kPresentationExts, ...kPageDocExts};
+/// 展示文档全集：演示稿 + 分页文档 + PDF（2027-01-01 业主定
+/// PDF 全部收入文档：kind 归 office，靠本表进视觉展示文档，
+/// 首页缩略图/mustThumb/分类相关性只认视觉一侧）。
+const Set<String> kShowcaseExts = {...kPresentationExts, ...kPageDocExts, 'pdf'};
 
 /// 电子书（2026-12-31 业主定）：需单独打开阅读，另归类，不进文稿。
 const Set<String> kEbookExts = {
@@ -61,7 +70,6 @@ MediaCenter centerOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
     case MediaKind.image:
     case MediaKind.svg:
     case MediaKind.video:
-    case MediaKind.pdf:
     case MediaKind.model:
       return MediaCenter.visual;
     case MediaKind.audio:
@@ -90,7 +98,6 @@ bool kindRelevantToCenter(MediaKind kind, MediaCenter center) =>
     switch (kind) {
       MediaKind.image ||
       MediaKind.svg ||
-      MediaKind.pdf ||
       MediaKind.model =>
         center == MediaCenter.visual,
       MediaKind.video =>
@@ -241,8 +248,6 @@ MediaGroup groupOfKind(MediaKind kind, String ext, {bool? htmlDisplayable}) {
       return MediaGroup.image;
     case MediaKind.video:
       return MediaGroup.video;
-    case MediaKind.pdf:
-      return MediaGroup.showcase;
     case MediaKind.model:
       return MediaGroup.model;
     case MediaKind.audio:

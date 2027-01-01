@@ -62,3 +62,11 @@ service/.waves/
 
 # 本地测试素材（不入库）
 /test-assets/
+
+# 业主 2027-01-01 定：截图与成片产物不入库
+/shots/
+/介绍片成品/
+/promo-video/
+/_crash_forensics/
+/ev_*.png
+/fx_*.png

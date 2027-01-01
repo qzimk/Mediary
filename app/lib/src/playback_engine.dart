@@ -1,8 +1,16 @@
+// MED-IARY CONTRACT
+// 职责：维护 playback_engine.dart 已声明的公开接口及其现有单一职责。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'core/errors/mediary_error.dart';
 import 'imps/local_service.dart';
 import 'models.dart';
 import 'plat/dom.dart';
@@ -179,18 +187,42 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
     if (_url != null) revokeObjectUrl(_url!);
     _url = url;
     _clip?.dispose();
-    _clip = url == null ? null : openAudioClip(url, volume: volume, equalizer: eq);
+    _clip = url == null
+        ? null
+        : openAudioClip(url, volume: volume, equalizer: eq, onError: () {
+            // 异步解码失败（2027-01-01）：文件在、后端开不出。
+            // 只认当前条目，旧 clip 的迟到错误不许污染新条目。
+            if (gen != _generation || current?.id != item.id) return;
+            item.decodeError = const MediaryError(
+              code: MediaryErrorCode.decodeFailed,
+              message: '音频解码失败：播放后端打不开这个文件',
+            );
+            error = '解码失败：${item.name}';
+            playing = false;
+            notifyListeners();
+          });
     boot = false;
     if (_clip == null) {
       playing = false;
-      item.missing = item.absPath != null;
-      error = item.absPath != null
-          ? '文件已丢失：${item.name}（${item.absPath} 不在了，可能已删除或移动）'
-          : '无法播放：${item.name}';
+      // url 为空且有本地路径 = 查实文件不在（_urlFor 已验存在）；
+      // url 有、clip 开不出 = 解码失败，不许再冒充文件丢失。
+      if (url == null && item.absPath != null) {
+        item.missing = true;
+        error = '文件已丢失：${item.name}（${item.absPath} 不在了，可能已删除或移动）';
+      } else {
+        item.missing = false;
+        item.decodeError = const MediaryError(
+          code: MediaryErrorCode.decodeFailed,
+          message: '音频解码失败：播放后端打不开这个文件',
+        );
+        error = '解码失败：${item.name}';
+      }
       notifyListeners();
       return;
     }
     item.missing = false;
+    // 播放成功恢复：清解码失败状态（2027-01-01）。
+    item.decodeError = null;
     _clip!.setRate?.call(rate);
     if (startAt > 0) _clip!.seek(startAt);
     if (autoplay) _clip!.play();

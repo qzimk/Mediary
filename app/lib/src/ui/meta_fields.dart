@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 meta_fields.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
@@ -59,7 +66,9 @@ class MetaGroup {
 /// （20:47），面板不再重复一行「所在文件夹」。
 List<MetaGroup> metaGroupsOf(MediaItem item) {
   final file = <MetaField>[
-    MetaField('类型', '${item.kind.label} · ${item.ext.toUpperCase()}'),
+    // 类型只读维持元数据/分类结论，格式读真格式（brand/签名），
+    // 判不出明示按后缀（2027-01-01 业主定，见 MediaItem.typeLabel）。
+    MetaField('类型', item.typeLabel),
     MetaField('MIME', item.mime, mono: true),
     MetaField('大小', humanSize(item.size)),
     if (item.shotAt != null) MetaField('拍摄时间', fmtDateTime(item.shotAt!)),
@@ -93,6 +102,9 @@ List<MetaGroup> metaGroupsOf(MediaItem item) {
 
   final audio = item.audio;
   final sound = <MetaField>[
+    // 解码失败明示（2027-01-01）：结构化错误码直出，不装无波形正常。
+    if (item.decodeError != null)
+      MetaField('解码状态', '失败 · ${item.decodeError!.code.wire}'),
     if (audio?.artist != null) MetaField('艺人', audio!.artist!),
     if (audio?.album != null) MetaField('专辑', audio!.album!),
     if (audio?.bitrateKbps != null)

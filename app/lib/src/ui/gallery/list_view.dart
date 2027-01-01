@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：列表视图
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 列表视图
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -29,7 +36,7 @@ class _ListView extends StatelessWidget {
   final ScrollController? controller;
 
   static bool _isDoc(MediaItem item) =>
-      item.isTextLike || item.kind == MediaKind.pdf || isOther(item);
+      item.isTextLike || item.isPdf || isOther(item);
 
   @override
   Widget build(BuildContext context) {
@@ -151,7 +158,7 @@ class _ListView extends StatelessWidget {
                             ? const SizedBox.shrink()
                             : item.language != null
                                 ? Text(item.language!, style: Tx.faint)
-                                : Text(item.ext.toUpperCase(),
+                                : Text(item.formatLabel,
                                     style:
                                         Tx.faint.copyWith(letterSpacing: 0.6)),
                       ),

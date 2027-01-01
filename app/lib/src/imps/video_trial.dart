@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：视频卡片内试放，不入播放队列、不开影幕
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 视频卡片内试放：点卡内小播放，在卡片里放一段，不入播放队列、不开影幕。
 ///
 /// 绿色约束（为什么可取）：
@@ -50,6 +57,10 @@ class VideoTrial extends ChangeNotifier {
   bool _suspending = false;
   int _generation = 0;
 
+  /// 内核所有权代次（VideoKernel.claim），与本地 _generation 并行：
+  /// 本地管试放状态，内核代次管播放器操作串行/过期跳过。
+  int? _kernelGen;
+
   String? get playingId => _playingId;
   bool isPlaying(MediaItem item) => _playingId == item.id;
 
@@ -85,9 +96,10 @@ class VideoTrial extends ChangeNotifier {
     stop(restore: false);
     _suspendedItemId = carriedSuspended;
     final gen = ++_generation;
-
-    await VideoKernel.applyGuard(path, item.ext);
-    if (gen != _generation) return true;
+    // 认领内核：上一路（预热/旧试放）的排队操作过期跳过，
+    // 本路 stop→改档→open 在串行队列内完成，不竞态。
+    final kernelGen = VideoKernel.claim(path);
+    _kernelGen = kernelGen;
     final player = VideoKernel.player;
     final start = videoTrialStart(item);
     _end = start + kVideoTrialSeconds;
@@ -100,18 +112,26 @@ class VideoTrial extends ChangeNotifier {
 
     _playingId = item.id;
     _playingPath = path;
-    VideoKernel.activePath = path;
     notifyListeners();
     try {
-      markVideoOpening(path);
-      await player.open(Media(path), play: false);
-      if (gen != _generation) return true;
-      if (start > 0) {
-        await player.seek(Duration(milliseconds: (start * 1000).round()));
-      }
-      await player.setVolume(PlaybackEngine.i.volume * 100);
-      _startedAt = DateTime.now();
-      await player.play();
+      final opened = await VideoKernel.openOwned(
+        kernelGen,
+        path,
+        play: false,
+        prepare: () async {
+          await VideoKernel.applyGuard(path, item.ext);
+          markVideoOpening(path);
+        },
+        afterOpen: (p) async {
+          if (start > 0) {
+            await p.seek(Duration(milliseconds: (start * 1000).round()));
+          }
+          await p.setVolume(PlaybackEngine.i.volume * 100);
+          _startedAt = DateTime.now();
+          await p.play();
+        },
+      );
+      if (!opened || gen != _generation) return true;
     } catch (_) {
       clearVideoOpening(path);
       stop();
@@ -150,9 +170,12 @@ class VideoTrial extends ChangeNotifier {
     _playingId = null;
     _playingPath = null;
     _startedAt = null;
-    if (path != null && VideoKernel.activePath == path) {
-      VideoKernel.activePath = null;
-      unawaited(VideoKernel.player.stop().catchError((_) {}));
+    // 释放内核代次：stop 排进串行队列排在下一个 open 前；
+    // 已被影幕接管则 no-op，不停影幕那一份。
+    final kernelGen = _kernelGen;
+    _kernelGen = null;
+    if (path != null && kernelGen != null) {
+      VideoKernel.release(kernelGen, path);
     }
     final suspended = _suspendedItemId;
     _suspendedItemId = null;

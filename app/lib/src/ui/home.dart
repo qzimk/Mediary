@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 home.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import '../library.dart';
@@ -313,8 +320,8 @@ class _HomeSplit extends StatelessWidget {
   final void Function(MediaItem) onOpen;
 
   static bool _isAudio(MediaItem i) => i.kind == MediaKind.audio;
+  // PDF 已收入文档（office），不再单列。
   static bool _isDoc(MediaItem i) => const {
-        MediaKind.pdf,
         MediaKind.office,
         MediaKind.text,
         MediaKind.markdown,
@@ -715,8 +722,7 @@ class _BrowseBody extends StatelessWidget {
       case 'audio':
         return i.kind == MediaKind.audio;
       case 'doc':
-        return i.kind == MediaKind.pdf ||
-            i.kind == MediaKind.text ||
+        return i.kind == MediaKind.text ||
             i.kind == MediaKind.markdown ||
             i.kind == MediaKind.office ||
             i.kind == MediaKind.code ||

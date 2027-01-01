@@ -198,7 +198,13 @@ const Map<String, String> kQuickFilters = {
   'longform': '长时 ≥10 分钟',
 };
 
-const Set<String> _losslessExts = {'flac', 'wav', 'aiff', 'aif', 'alac', 'ape'};
+// 无损音频全集（2027-01-01 全系统审计扩）：此前只有 6 个，新格式
+// shn/tta/wv/tak/dsf 等无损不在快捷筛选里，等于没一席之地。
+const Set<String> _losslessExts = {
+  'flac', 'wav', 'aiff', 'aif', 'aifc', 'alac', 'ape', 'shn', 'tta',
+  'wv', 'tak', 'ofr', 'ofs', 'dsf', 'dff', 'bwf', 'rf64', 'w64', 'amb',
+  'sd2', 'au', 'snd', 'mlp', 'thd', 'dtshd', 'dtsma',
+};
 
 bool matchQuick(MediaItem i, String id, {required List<String> ownTags}) {
   return switch (id) {

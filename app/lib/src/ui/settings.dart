@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 settings.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -29,7 +36,8 @@ IconData _storageIcon(StorageSourceKind kind) => switch (kind) {
       StorageSourceKind.cloudDrive ||
       StorageSourceKind.objectBucket ||
       StorageSourceKind.s3 ||
-      StorageSourceKind.ftp =>
+      StorageSourceKind.ftp ||
+        StorageSourceKind.webdav =>
         Icons.cloud_outlined,
     };
 
@@ -905,7 +913,6 @@ class _TypeRow extends StatelessWidget {
         MediaKind.video => Icons.videocam_outlined,
         MediaKind.audio => Icons.audiotrack_outlined,
         MediaKind.svg => Icons.polyline,
-        MediaKind.pdf => Icons.picture_as_pdf_outlined,
         MediaKind.markdown => Icons.notes_outlined,
         MediaKind.text => Icons.subject,
         MediaKind.html => Icons.language,

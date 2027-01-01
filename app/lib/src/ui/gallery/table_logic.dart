@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 table_logic.dart 已声明的公开接口及其现有单一职责。
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 // ignore_for_file: invalid_use_of_protected_member
 
 part of '../gallery.dart';
@@ -225,7 +232,7 @@ extension on _TableViewState {
         return p == null || p <= 0 ? '—' : '$p';
       case '格式':
         // 签名说了算：`.png` 里装 GIF 时这里显示 GIF，跟文件名无关。
-        return item.formatExt.toUpperCase();
+        return item.formatLabel;
       case '大小':
         return humanSize(item.size);
       case '修改时间':
@@ -565,6 +572,8 @@ extension on _TableViewState {
       };
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    // 单格编辑是实时交互：编辑中键盘全归输入框（退格删字、方向键移光标、
+    // 回车提交），表格层不拦截——否则退格会被当成「清空单元格」写盘。
     if (_edit != null) return KeyEventResult.ignored;
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.delete ||

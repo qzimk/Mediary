@@ -25,6 +25,7 @@ import 'package:mediary_service/app_icon.dart';
 import 'package:mediary_service/audio_probe.dart';
 import 'package:mediary_service/dir_enum.dart';
 import 'package:mediary_service/image_probe.dart';
+import 'package:mediary_service/mediary_error.dart';
 import 'package:mediary_service/query.dart';
 import 'package:mediary_service/singleton.dart';
 import 'package:mediary_service/thumb_gen.dart';
@@ -1177,6 +1178,28 @@ const Set<String> _mediaExts = {
   // images
   'jpg', 'jpeg', 'jpe', 'png', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'avif',
   'heic', 'ico', 'svg',
+  // 位图/矢量全格式（2027-01-01，与 app extKindMap 同步，矩阵测试守）
+  'jfif', 'pjpeg', 'pjp', 'jfi', 'apng', 'cur', 'ani', 'dib',
+  'heif', 'heics', 'heifs', 'hif', 'avifs', 'jxl', 'jp2', 'j2k',
+  'jpf', 'jpx', 'jpm', 'j2c', 'jpc', 'tga', 'icb', 'vda',
+  'pcx', 'pnm', 'pbm', 'pgm', 'ppm', 'pam', 'pfm', 'exr',
+  'hdr', 'rgbe', 'qoi', 'dds', 'ktx', 'ktx2', 'xbm', 'xpm',
+  'mpo', 'wbmp', 'jxr', 'hdp', 'wdp', 'jng', 'mng', 'fpx',
+  'pcd', 'pict', 'pct', 'ras', 'sun', 'sgi', 'rgb', 'rgba',
+  'bw', 'int', 'inta', 'xwd', 'cin', 'dpx', 'fits', 'fit',
+  'fts', 'flif', 'bpg', 'miff', 'otb', 'sct', 'vtf', 'astc',
+  'pvr', 'basis', 'iff', 'ilbm', 'lbm', 'koa', 'ora', 'icns',
+  'ecw', 'jls', 'cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw',
+  'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'srw', 'pef',
+  'erf', 'kdc', 'dcr', 'mos', 'mrw', 'x3f', 'iiq', '3fr',
+  'fff', 'gpr', 'rwl', 'mef', 'svgz', 'emf', 'wmf', 'emz',
+  'wmz', 'vsd', 'vsdx', 'vss', 'vssx', 'vst', 'vstx', 'vdx',
+  'vsdm', 'vssm', 'vstm', 'drawio', 'dio', 'mmd', 'mermaid', 'puml',
+  'plantuml', 'pu', 'iuml', 'wsd', 'dot', 'gv', 'xmind', 'mm',
+  'mindnode', 'mind', 'mmap', 'opml', 'excalidraw', 'excalidrawlib', 'tldraw', 'tldr',
+  'dia', 'odg', 'otg', 'fodg', 'sxd', 'graffle', 'cgm', 'hpgl',
+  'plt', 'hgl', 'ipe', 'gml', 'graphml', 'gexf', 'drw', 'wpg',
+  'cmx',
   // video
   'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv', 'asf',
   'mpg', 'mpeg', 'mpe', 'm2ts', 'mts', '3gp', '3g2', 'f4v',
@@ -1189,6 +1212,7 @@ const Set<String> _mediaExts = {
   'mpeg4', 'mpg4', 'mpv', 'mtv', 'mve', 'mxf', 'nut', 'ogx', 'pva', 'rec',
   'roq', 'smk', 'swf', 'tod', 'tp', 'trp', 'viv', 'vivo', 'vmd', 'vp8',
   'vp9', 'vro', 'wm', 'wtv', 'xvid', 'y4m',
+  'crf', 'drc', 'gvi', 'mp2v', 'mpeg1', 'mpeg2', 'mpv2', 'mxg', 'nsv', 'nuv', 'ogm', 'ps', 'rpl', 'thp', 'tts', 'txd', 'xesc', 'r3d', 'braw', 'ari', 'arx', 'crm', 'nev', 'h266', 'vvc', 'jxs',
   // audio
   'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif',
   '669', '8svx', 'aa', 'aax', 'ac3', 'ac4', 'adx', 'aifc', 'amb', 'amr',
@@ -1201,6 +1225,7 @@ const Set<String> _mediaExts = {
   'psm', 'ptm', 'ra', 'ram', 'rf64', 'rmi', 's3m', 'sap', 'sd2', 'shn',
   'sid', 'snd', 'son', 'spc', 'spx', 'stm', 'tak', 'thd', 'tta', 'ult',
   'uni', 'vgm', 'vgz', 'voc', 'vox', 'w64', 'weba', 'wv', 'xi', 'xm',
+  '3ga', 'a52', 'adt', 'adts', 'aob', 'm5p', 'mpga', 'mus', 'qcp', 'vqf', 'xa', 'iamf', 'mha1', 'mhm1', 'alac',
   // documents
   'pdf', 'md', 'markdown', 'txt', 'log', 'epub',
   'docx', 'doc', 'rtf', 'xlsx', 'xls', 'pptx', 'ppt', 'pps', 'ppsx', 'key',
@@ -2609,6 +2634,60 @@ const Map<String, String> _mimeByExt = {
   'csv': 'text/csv; charset=utf-8',
   'tsv': 'text/tab-separated-values; charset=utf-8',
   'svg': 'image/svg+xml',
+  'jfif': 'image/jpeg', 'pjpeg': 'image/jpeg', 'pjp': 'image/jpeg',
+  'jfi': 'image/jpeg', 'apng': 'image/apng', 'cur': 'image/x-icon',
+  'ani': 'image/x-icon', 'dib': 'image/bmp', 'heif': 'image/heif',
+  'heics': 'image/heif', 'heifs': 'image/heif', 'hif': 'image/heif',
+  'avifs': 'image/avif', 'jxl': 'image/jxl', 'jp2': 'image/jp2',
+  'j2k': 'image/jp2', 'jpf': 'image/jpx', 'jpx': 'image/jpx',
+  'jpm': 'image/jpm', 'j2c': 'image/jp2', 'jpc': 'image/jp2',
+  'tga': 'image/x-tga', 'icb': 'image/x-tga', 'vda': 'image/x-tga',
+  'pcx': 'image/x-pcx', 'pnm': 'image/x-portable-anymap', 'pbm': 'image/x-portable-bitmap',
+  'pgm': 'image/x-portable-graymap', 'ppm': 'image/x-portable-pixmap', 'pam': 'image/x-portable-arbitrarymap',
+  'pfm': 'image/x-portable-floatmap', 'exr': 'image/x-exr', 'hdr': 'image/vnd.radiance',
+  'rgbe': 'image/vnd.radiance', 'qoi': 'image/qoi', 'dds': 'image/vnd-ms.dds',
+  'ktx': 'image/ktx', 'ktx2': 'image/ktx2', 'xbm': 'image/x-xbitmap',
+  'xpm': 'image/x-xpixmap', 'mpo': 'image/jpeg', 'wbmp': 'image/vnd.wap.wbmp',
+  'jxr': 'image/jxr', 'hdp': 'image/jxr', 'wdp': 'image/jxr',
+  'jng': 'image/x-jng', 'mng': 'video/x-mng', 'fpx': 'image/vnd.fpx',
+  'pcd': 'image/x-photo-cd', 'pict': 'image/x-pict', 'pct': 'image/x-pict',
+  'ras': 'image/x-cmu-raster', 'sun': 'image/x-cmu-raster', 'sgi': 'image/sgi',
+  'rgb': 'image/sgi', 'rgba': 'image/sgi', 'bw': 'image/sgi',
+  'int': 'image/sgi', 'inta': 'image/sgi', 'xwd': 'image/x-xwindowdump',
+  'cin': 'image/x-cineon', 'dpx': 'image/x-dpx', 'fits': 'image/fits',
+  'fit': 'image/fits', 'fts': 'image/fits', 'flif': 'image/flif',
+  'bpg': 'image/bpg', 'miff': 'image/x-miff', 'otb': 'image/x-otb',
+  'sct': 'image/x-sct', 'vtf': 'image/x-vtf', 'astc': 'image/x-astc',
+  'pvr': 'image/x-pvr', 'basis': 'image/x-basis', 'iff': 'image/x-iff',
+  'ilbm': 'image/x-ilbm', 'lbm': 'image/x-ilbm', 'koa': 'image/x-koa',
+  'ora': 'image/openraster', 'icns': 'image/x-icns', 'ecw': 'image/x-ecw',
+  'jls': 'image/jls', 'cr2': 'image/x-dcraw', 'cr3': 'image/x-dcraw',
+  'crw': 'image/x-dcraw', 'nef': 'image/x-dcraw', 'nrw': 'image/x-dcraw',
+  'arw': 'image/x-dcraw', 'srf': 'image/x-dcraw', 'sr2': 'image/x-dcraw',
+  'dng': 'image/x-dcraw', 'orf': 'image/x-dcraw', 'rw2': 'image/x-dcraw',
+  'raf': 'image/x-dcraw', 'srw': 'image/x-dcraw', 'pef': 'image/x-dcraw',
+  'erf': 'image/x-dcraw', 'kdc': 'image/x-dcraw', 'dcr': 'image/x-dcraw',
+  'mos': 'image/x-dcraw', 'mrw': 'image/x-dcraw', 'x3f': 'image/x-dcraw',
+  'iiq': 'image/x-dcraw', '3fr': 'image/x-dcraw', 'fff': 'image/x-dcraw',
+  'gpr': 'image/x-dcraw', 'rwl': 'image/x-dcraw', 'mef': 'image/x-dcraw',
+  'svgz': 'image/svg+xml', 'emf': 'image/emf', 'wmf': 'image/wmf',
+  'emz': 'image/emf', 'wmz': 'image/wmf', 'vsd': 'application/vnd.visio',
+  'vsdx': 'application/vnd.ms-visio.drawing', 'vss': 'application/vnd.visio', 'vssx': 'application/vnd.ms-visio.stencil',
+  'vst': 'application/vnd.visio', 'vstx': 'application/vnd.ms-visio.template', 'vdx': 'application/vnd.ms-visio.viewer',
+  'vsdm': 'application/vnd.ms-visio.drawing.macroEnabled.12', 'vssm': 'application/vnd.ms-visio.stencil.macroEnabled.12', 'vstm': 'application/vnd.ms-visio.template.macroEnabled.12',
+  'drawio': 'application/vnd.jgraph.mxfile', 'dio': 'application/vnd.jgraph.mxfile', 'mmd': 'text/vnd.mermaid',
+  'mermaid': 'text/vnd.mermaid', 'puml': 'text/x-plantuml', 'plantuml': 'text/x-plantuml',
+  'pu': 'text/x-plantuml', 'iuml': 'text/x-plantuml', 'wsd': 'text/x-plantuml',
+  'dot': 'text/vnd.graphviz', 'gv': 'text/vnd.graphviz', 'xmind': 'application/vnd.xmind.workbook',
+  'mm': 'application/x-freemind', 'mindnode': 'application/x-mindnode', 'mind': 'application/x-mindmap',
+  'mmap': 'application/vnd.mindjet.mindmanager', 'opml': 'text/x-opml', 'excalidraw': 'application/vnd.excalidraw+json',
+  'excalidrawlib': 'application/vnd.excalidrawlib+json', 'tldraw': 'application/vnd.tldraw+json', 'tldr': 'application/vnd.tldraw+json',
+  'dia': 'application/x-dia-diagram', 'odg': 'application/vnd.oasis.opendocument.graphics', 'otg': 'application/vnd.oasis.opendocument.graphics-template',
+  'fodg': 'application/vnd.oasis.opendocument.graphics-flat-xml', 'sxd': 'application/vnd.sun.xml.draw', 'graffle': 'application/x-graffle',
+  'cgm': 'image/cgm', 'hpgl': 'application/vnd.hp-hpgl', 'plt': 'application/vnd.hp-hpgl',
+  'hgl': 'application/vnd.hp-hpgl', 'ipe': 'application/x-ipe', 'gml': 'text/x-gml',
+  'graphml': 'application/graphml+xml', 'gexf': 'application/gexf+xml', 'drw': 'image/x-drw',
+  'wpg': 'image/x-wpg', 'cmx': 'image/x-cmx',
   'png': 'image/png',
   'jpg': 'image/jpeg',
   'jpeg': 'image/jpeg',
@@ -2710,6 +2789,47 @@ const Map<String, String> _mimeByExt = {
   'vgm': 'audio/x-vgm', 'vgz': 'audio/x-vgz', 'voc': 'audio/x-voc',
   'vox': 'audio/x-vox', 'w64': 'audio/x-w64', 'weba': 'audio/webm',
   'wv': 'audio/x-wavpack', 'xi': 'audio/x-xi', 'xm': 'audio/x-xm',
+  'crf': 'video/x-crf',
+  'drc': 'video/x-drc',
+  'gvi': 'video/x-gvi',
+  'mp2v': 'video/mpeg',
+  'mpeg1': 'video/mpeg',
+  'mpeg2': 'video/mpeg',
+  'mpv2': 'video/mpeg',
+  'mxg': 'video/x-mxg',
+  'nsv': 'video/x-nsv',
+  'nuv': 'video/x-nuv',
+  'ogm': 'video/ogg',
+  'ps': 'video/mp2t',
+  'rpl': 'video/x-rpl',
+  'thp': 'video/x-thp',
+  'tts': 'video/mp2t',
+  'txd': 'video/x-txd',
+  'xesc': 'video/x-xesc',
+  'r3d': 'video/x-red',
+  'braw': 'video/x-braw',
+  'ari': 'video/x-arriraw',
+  'arx': 'video/x-arriraw',
+  'crm': 'video/x-canon-raw',
+  'nev': 'video/x-nikon-raw',
+  'h266': 'video/h266',
+  'vvc': 'video/vvc',
+  'jxs': 'video/jxs',
+  '3ga': 'audio/3gpp',
+  'a52': 'audio/ac3',
+  'adt': 'audio/aac',
+  'adts': 'audio/aac',
+  'aob': 'audio/x-aob',
+  'm5p': 'audio/x-m5p',
+  'mpga': 'audio/mpeg',
+  'mus': 'audio/x-mus',
+  'qcp': 'audio/qcelp',
+  'vqf': 'audio/x-vqf',
+  'xa': 'audio/x-xa',
+  'iamf': 'audio/iamf',
+  'mha1': 'audio/mpeg-h',
+  'mhm1': 'audio/mpeg-h',
+  'alac': 'audio/alac',
   'pdf': 'application/pdf',
   'ttf': 'font/ttf',
   'otf': 'font/otf',
@@ -2968,8 +3088,11 @@ class ApiServer {
           return;
         case '/api/scan/start':
           if (req.method != 'POST') {
-            res.statusCode = HttpStatus.methodNotAllowed;
-            await res.close();
+            await _error(res,
+                status: HttpStatus.methodNotAllowed,
+                code: kErrorMethodNotAllowed,
+                message: '该接口只接受 POST',
+                legacy: 'POST only');
             return;
           }
           final d = (req.uri.queryParameters['d'] ?? '').trim().toUpperCase();
@@ -2978,8 +3101,12 @@ class ApiServer {
           if (d.length != 1 ||
               d.codeUnitAt(0) < 0x41 ||
               d.codeUnitAt(0) > 0x5A) {
-            res.statusCode = HttpStatus.badRequest;
-            await _json(res, {'accepted': false, 'error': 'drive required'});
+            await _error(res,
+                status: HttpStatus.badRequest,
+                code: kErrorBadRequest,
+                message: '必须指定要索引的盘',
+                legacy: 'drive required',
+                extra: {'accepted': false});
             return;
           }
           kStaleDrives.remove(d);
@@ -2994,8 +3121,11 @@ class ApiServer {
         case '/api/backfill/prioritize':
           // 界面报可见区路径，补算队列提到最前（与缩略图同一优先级口径）。
           if (req.method != 'POST') {
-            res.statusCode = HttpStatus.methodNotAllowed;
-            await res.close();
+            await _error(res,
+                status: HttpStatus.methodNotAllowed,
+                code: kErrorMethodNotAllowed,
+                message: '该接口只接受 POST',
+                legacy: 'POST only');
             return;
           }
           try {
@@ -3027,8 +3157,11 @@ class ApiServer {
           // 退出应用顺手关服务（自制标题栏实验）：先回话再退出，
           // 给索引落盘留一拍，不直接 exit 砍在写一半的缓存上。
           if (req.method != 'POST') {
-            res.statusCode = HttpStatus.methodNotAllowed;
-            await res.close();
+            await _error(res,
+                status: HttpStatus.methodNotAllowed,
+                code: kErrorMethodNotAllowed,
+                message: '该接口只接受 POST',
+                legacy: 'POST only');
             return;
           }
           await _json(res, {'ok': true});
@@ -3043,8 +3176,11 @@ class ApiServer {
           return;
         case '/api/rescan':
           if (req.method != 'POST') {
-            res.statusCode = HttpStatus.methodNotAllowed;
-            await res.close();
+            await _error(res,
+                status: HttpStatus.methodNotAllowed,
+                code: kErrorMethodNotAllowed,
+                message: '该接口只接受 POST',
+                legacy: 'POST only');
             return;
           }
           // 同 scan/start：必须指定单块盘，不许无参全盘。
@@ -3052,8 +3188,12 @@ class ApiServer {
           if (d.length != 1 ||
               d.codeUnitAt(0) < 0x41 ||
               d.codeUnitAt(0) > 0x5A) {
-            res.statusCode = HttpStatus.badRequest;
-            await _json(res, {'accepted': false, 'error': 'drive required'});
+            await _error(res,
+                status: HttpStatus.badRequest,
+                code: kErrorBadRequest,
+                message: '必须指定要索引的盘',
+                legacy: 'drive required',
+                extra: {'accepted': false});
             return;
           }
           final queued = scanner.requestScan(drives: [d], kind: 'manual');
@@ -3074,8 +3214,11 @@ class ApiServer {
           return;
         case '/api/excludes/remove':
           if (req.method != 'POST') {
-            res.statusCode = HttpStatus.methodNotAllowed;
-            await res.close();
+            await _error(res,
+                status: HttpStatus.methodNotAllowed,
+                code: kErrorMethodNotAllowed,
+                message: '该接口只接受 POST',
+                legacy: 'POST only');
             return;
           }
           final p = (req.uri.queryParameters['p'] ?? '')
@@ -3110,14 +3253,22 @@ class ApiServer {
           await _thumb(req, res);
           return;
         default:
-          res.statusCode = HttpStatus.notFound;
-          await _json(res, {'error': 'not found'});
+          await _error(res,
+              status: HttpStatus.notFound,
+              code: kErrorUnknown,
+              message: '接口不存在',
+              legacy: 'not found',
+              details: {'reason': 'route_not_found'});
           return;
       }
     } catch (e) {
       try {
-        res.statusCode = HttpStatus.internalServerError;
-        await _json(res, {'error': '$e'});
+        await _error(res,
+            status: HttpStatus.internalServerError,
+            code: kErrorUnknown,
+            message: '索引服务内部错误',
+            legacy: '$e',
+            retryable: true);
       } catch (_) {
         await res.close();
       }
@@ -3212,20 +3363,30 @@ class ApiServer {
   Future<void> _cover(HttpRequest req, HttpResponse res) async {
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p');
       return;
     }
     final path = raw.replaceAll('\\', '/');
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'});
       return;
     }
     final file = File(path);
     if (!file.existsSync()) {
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'error': 'file missing'});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing');
       return;
     }
 
@@ -3299,20 +3460,30 @@ class ApiServer {
   Future<void> _thumb(HttpRequest req, HttpResponse res) async {
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p');
       return;
     }
     final path = raw.replaceAll('\\', '/');
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'});
       return;
     }
     final file = File(path);
     if (!file.existsSync()) {
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'error': 'file missing'});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing');
       return;
     }
     final w = (int.tryParse(req.uri.queryParameters['w'] ?? '') ?? 360)
@@ -3372,20 +3543,30 @@ class ApiServer {
   Future<void> _wave(HttpRequest req, HttpResponse res) async {
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p');
       return;
     }
     final path = raw.replaceAll('\\', '/');
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'});
       return;
     }
     final file = File(path);
     if (!file.existsSync()) {
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'error': 'file missing'});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing');
       return;
     }
     final segs = (int.tryParse(req.uri.queryParameters['segs'] ?? '') ?? 1024)
@@ -3443,8 +3624,11 @@ class ApiServer {
   Future<void> _appIcon(HttpRequest req, HttpResponse res) async {
     final ext = (req.uri.queryParameters['ext'] ?? '').toLowerCase();
     if (!RegExp(r'^[a-z0-9]{1,12}$').hasMatch(ext)) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'bad ext'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorUnsupportedFormat,
+          message: '不支持的文件格式',
+          legacy: 'bad ext');
       return;
     }
     Uint8List? bytes;
@@ -3485,20 +3669,30 @@ class ApiServer {
   Future<void> _webSnap(HttpRequest req, HttpResponse res) async {
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p');
       return;
     }
     final path = raw.replaceAll('\\', '/');
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'});
       return;
     }
     final file = File(path);
     if (!file.existsSync()) {
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'error': 'file missing'});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing');
       return;
     }
     final stat = file.statSync();
@@ -3609,21 +3803,34 @@ class ApiServer {
   /// 重算出来的值必然一样，却是整条链路里唯一真正耗时的一步。
   Future<void> _patch(HttpRequest req, HttpResponse res) async {
     if (req.method != 'POST') {
-      res.statusCode = HttpStatus.methodNotAllowed;
-      await _json(res, {'ok': false, 'error': 'POST only'});
+      await _error(res,
+          status: HttpStatus.methodNotAllowed,
+          code: kErrorMethodNotAllowed,
+          message: '该接口只接受 POST',
+          legacy: 'POST only',
+          extra: {'ok': false});
       return;
     }
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'ok': false, 'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p',
+          extra: {'ok': false});
       return;
     }
     final path = raw.replaceAll('\\', '/');
     // 与 /api/file 同一条边界：只处理索引里登记过的路径，不接受任意路径。
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'ok': false, 'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'},
+          extra: {'ok': false});
       return;
     }
     final full = (req.uri.queryParameters['full'] ?? '') == '1';
@@ -3632,8 +3839,12 @@ class ApiServer {
       // 文件不在了：从索引里摘掉，别留一条指向空文件的记录。
       store.remove(path);
       scanner.saveCacheSoon();
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'ok': false, 'error': 'file missing', 'removed': true});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing',
+          extra: {'ok': false, 'removed': true});
       return;
     }
     store.put(next);
@@ -3648,21 +3859,31 @@ class ApiServer {
   Future<void> _file(HttpRequest req, HttpResponse res) async {
     final raw = req.uri.queryParameters['p'];
     if (raw == null || raw.isEmpty) {
-      res.statusCode = HttpStatus.badRequest;
-      await _json(res, {'error': 'missing p'});
+      await _error(res,
+          status: HttpStatus.badRequest,
+          code: kErrorBadRequest,
+          message: '缺少文件路径参数',
+          legacy: 'missing p');
       return;
     }
     final path = raw.replaceAll('\\', '/');
     // 安全边界：只服务索引里登记过的文件，拒绝任意路径读取。
     if (!store.entries.containsKey(path)) {
-      res.statusCode = HttpStatus.forbidden;
-      await _json(res, {'error': 'not indexed'});
+      await _error(res,
+          status: HttpStatus.forbidden,
+          code: kErrorPermissionDenied,
+          message: '该文件不在索引中',
+          legacy: 'not indexed',
+          details: {'reason': 'not_indexed'});
       return;
     }
     final file = File(path);
     if (!file.existsSync()) {
-      res.statusCode = HttpStatus.notFound;
-      await _json(res, {'error': 'file missing'});
+      await _error(res,
+          status: HttpStatus.notFound,
+          code: kErrorFileMissing,
+          message: '文件已不存在',
+          legacy: 'file missing');
       return;
     }
 
@@ -3728,6 +3949,31 @@ class ApiServer {
       ..set(HttpHeaders.contentLengthHeader, '${bytes.length}');
     res.add(bytes);
     await res.close();
+  }
+
+  /// 结构化错误响应（0.4 迁移，2027-01-01）：形状与客户端
+  /// `MediaryError.toJson()` 同构 `{code, message, retryable, details}`，
+  /// 另保留旧 `error` 字符串字段兼容旧客户端（信息只加不减）。
+  /// [legacy] 是旧口径的英文短串，原样保留；[message] 是给人看的中文。
+  Future<void> _error(
+    HttpResponse res, {
+    required int status,
+    required String code,
+    required String message,
+    required String legacy,
+    bool retryable = false,
+    Map<String, Object?> details = const {},
+    Map<String, Object?> extra = const {},
+  }) async {
+    res.statusCode = status;
+    await _json(res, {
+      ...extra,
+      'error': legacy,
+      'code': code,
+      'message': message,
+      'retryable': retryable,
+      if (details.isNotEmpty) 'details': details,
+    });
   }
 }
 

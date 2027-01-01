@@ -61,7 +61,7 @@ void main() {
     // 宽度账：280 - 左20 - 右34 - 卡内距24 = 卡内 202，
     // 标签64 + 间距10 + 值128，两列必须成立。
     for (final (label, value) in const [
-      ('类型', '视频 · MP4'),
+      ('类型', '视频 · MP4（按后缀）'),
       ('大小', '3.46 MB'),
       ('分辨率', '1920 × 1080'),
     ]) {
@@ -94,7 +94,7 @@ void main() {
     // 230 宽两列挤不进，退上下堆叠；标签与值左缘必须同列（32），
     // 旧版 Column 默认 center 把每行收缩居中，左缘各飘一截。
     final l = tester.getRect(find.text('类型'));
-    final v = tester.getRect(find.text('视频 · MP4'));
+    final v = tester.getRect(find.text('视频 · MP4（按后缀）'));
     expect(v.top, greaterThan(l.bottom), reason: '窄宽应上下堆叠');
     expect(l.left, 32, reason: '堆叠标签左对齐');
     expect(v.left, 32, reason: '堆叠值左对齐，不居中');

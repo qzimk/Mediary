@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：生产、缓存和调度各显示面的缩略图成品。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：direct 只能经 _directEligible；边长不得超过 480，禁止绕过重编码输出超大原图。
+// 回归：flutter test --no-pub test/media_visual_thumb_test.dart；滚动 trace 复核 direct 尺寸。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:collection' show Queue;
 import 'dart:convert';
@@ -9,6 +16,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier, compute;
 import 'package:flutter/painting.dart' show HSLColor;
 import 'package:image/image.dart' as img;
 
+import 'core/errors/mediary_error.dart';
 import 'models.dart';
 import 'classify.dart';
 import 'imps/audition.dart';
@@ -559,7 +567,7 @@ class ThumbEngine {
     }
     if (TaskScheduler.instance.hasFocus && !prioritySurface) {
       return Future.value(ThumbResult(
-        aspect: item.aspect ?? _defaultAspect(item.kind),
+        aspect: item.aspect ?? _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
         width: item.width,
         height: item.height,
@@ -600,7 +608,7 @@ class ThumbEngine {
       build,
       Duration(seconds: _isHeavy(item) ? 30 : 15),
       () => ThumbResult(
-        aspect: item.aspect ?? _defaultAspect(item.kind),
+        aspect: item.aspect ?? _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
         width: item.width,
         height: item.height,
@@ -660,7 +668,7 @@ class ThumbEngine {
       return hit.$1;
     }
     return ThumbResult(
-      aspect: item.aspect ?? _defaultAspect(item.kind),
+      aspect: item.aspect ?? _defaultAspect(item.kind, item.ext),
       color: _hueColor(item),
       width: item.width,
       height: item.height,
@@ -876,7 +884,6 @@ class ThumbEngine {
       case MediaKind.image:
       case MediaKind.svg:
       case MediaKind.video:
-      case MediaKind.pdf:
       case MediaKind.model:
         return true;
       case MediaKind.office:
@@ -924,7 +931,7 @@ class ThumbEngine {
         _build(job.item, job.surface, prefetch: true),
         const Duration(seconds: 45),
         () => ThumbResult(
-              aspect: job.item.aspect ?? _defaultAspect(job.item.kind),
+              aspect: job.item.aspect ?? _defaultAspect(job.item.kind, job.item.ext),
               color: _hueColor(job.item),
               failed: true,
             )).then((result) {
@@ -938,7 +945,7 @@ class ThumbEngine {
       _failCount++;
       job.item.thumbFailed = true;
       return ThumbResult(
-        aspect: job.item.aspect ?? _defaultAspect(job.item.kind),
+        aspect: job.item.aspect ?? _defaultAspect(job.item.kind, job.item.ext),
         color: _hueColor(job.item),
         failed: true,
       );
@@ -980,7 +987,6 @@ class ThumbEngine {
   static bool _shellIconRisk(MediaItem item) => switch (item.kind) {
         MediaKind.image ||
         MediaKind.video ||
-        MediaKind.pdf ||
         MediaKind.office =>
           false,
         _ => true,
@@ -1105,7 +1111,6 @@ class ThumbEngine {
       case MediaKind.image:
         break;
       case MediaKind.video:
-      case MediaKind.pdf:
       case MediaKind.model:
         break;
       case MediaKind.office:
@@ -1151,18 +1156,29 @@ class ThumbEngine {
       switch (item.kind) {
         case MediaKind.image:
           return await _imageThumb(item, surface, urgent: urgent);
-        // 矢量图走 canvas：浏览器的 <img> 认得 svg，Flutter 的编解码器不认。
         case MediaKind.svg:
-          return await _rasterThumb(item) ?? _noThumb(item);
+          // svg/svgz 真渲染栅格化；代码文本类文本透视；其余矢量
+          // （emf/vsd/xmind 等）先取包内预览，取不到骨架+回退图标，
+          // 不为解不了的格式硬造解码链（2027-01-01 业主定）。
+          if (item.ext == 'svg' || item.ext == 'svgz') {
+            return await _rasterThumb(item) ?? _noThumb(item);
+          }
+          if (kTextVectorExts.contains(item.ext)) {
+            return await _textThumb(item);
+          }
+          if (kEmbeddedPreviewExts.contains(item.ext)) {
+            return await _embeddedThumb(item);
+          }
+          return _noThumb(item);
         case MediaKind.video:
           return await _videoThumb(item, surface);
         case MediaKind.audio:
           return await _audioThumb(item);
-        case MediaKind.pdf:
-          return await _pdfThumb(item);
         case MediaKind.model:
           return await _modelThumb(item);
         case MediaKind.office:
+          // PDF 收入文档后首页渲染不变（按 isPdf）。
+          if (item.isPdf) return await _pdfThumb(item);
           if (kPageDocExts.contains(item.ext)) {
             return await _pageDocThumb(item);
           }
@@ -1188,7 +1204,7 @@ class ThumbEngine {
       perfMark('thumbThrow',
           data: {'n': item.name, 'k': '${item.kind}', 'e': '$e'});
       return ThumbResult(
-        aspect: _defaultAspect(item.kind),
+        aspect: _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
         failed: true,
       );
@@ -1199,7 +1215,6 @@ class ThumbEngine {
   static bool _isHeavy(MediaItem item) {
     switch (item.kind) {
       case MediaKind.model:
-      case MediaKind.pdf:
       case MediaKind.video:
         return true;
       case MediaKind.office:
@@ -1340,6 +1355,8 @@ class ThumbEngine {
       final raster = await _rasterThumb(item);
       if (raster != null) return raster;
     }
+    // ora 包内 mergedimage 是现成合成图，走内嵌预览档。
+    if (item.ext == 'ora') return await _embeddedThumb(item);
     // Shell 缓存已在 _build 队列外先查（全视觉类），这里只剩自有管线。
     // EXIF 内嵌缩略图快路：只读文件前缀，拿到现成小图就跳过整文件
     // 读取与原图解码。对不上/不够大/方向不为 1 时返回 null 走冷解码。
@@ -1411,8 +1428,21 @@ class ThumbEngine {
     // One decode serves three jobs: the thumbnail bitmap, the dominant colour
     // and the subject-analysis probe (box-downscaled from the same pixels).
     // The old second full decode of the source was the dominant per-card cost.
-    final codec = await ui.instantiateImageCodec(bytes,
-        targetWidth: _thumbW(item, surface));
+    ui.Codec codec;
+    try {
+      codec = await ui.instantiateImageCodec(bytes,
+          targetWidth: _thumbW(item, surface));
+    } catch (_) {
+      // Flutter codec 不认的位图（tga/pnm/exr/qoi/hdr/RAW 等）：
+      // image 包 isolate 兜底，再不行问服务端 /api/thumb
+      // （ffmpeg），都解不了抛错走必出重试+应用回退图标，
+      // 不冒充出图（2027-01-01）。
+      final pkg = await _imagePackageThumb(item, bytes, surface);
+      if (pkg != null) return pkg;
+      final served = await _servedThumb(item, surface);
+      if (served != null) return served;
+      rethrow;
+    }
     final frame = await traceSpanAsync(
         'thumbGetFrame', () => codec.getNextFrame(),
         thresholdMs: 5);
@@ -1552,6 +1582,54 @@ class ThumbEngine {
     }
   }
 
+  /// image 包兜底解码（isolate 后台，不卡主线程）：tga/pnm/exr/
+  /// ico/cur/pvr 等 Flutter codec 不认、image 包认的格式。
+  Future<ThumbResult?> _imagePackageThumb(
+      MediaItem item, Uint8List bytes, String surface) async {
+    if (bytes.length > 64 * 1024 * 1024) return null;
+    try {
+      final r = await _PixelGate.run(() => compute(
+          decodeImagePackageThumb, (bytes, _thumbW(item, surface))));
+      if (r == null) return null;
+      item.width = r.$2;
+      item.height = r.$3;
+      return ThumbResult(
+        bytes: r.$1,
+        aspect: r.$2 / r.$3,
+        color: _hueColor(item),
+        width: r.$2,
+        height: r.$3,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 服务端成品兜底：/api/thumb 里 image 包+本机 ffmpeg 解
+  /// qoi/hdr/pcx/xbm/jp2 等，应用只收几十 KB。
+  Future<ThumbResult?> _servedThumb(MediaItem item, String surface) async {
+    final path = item.absPath;
+    if (path == null || path.isEmpty) return null;
+    try {
+      final served =
+          await LocalService.thumbBytes(path, targetWidthOf(surface));
+      if (served == null) return null;
+      final probe = await probeImage(served, mime: 'image/jpeg');
+      if (probe == null || probe.width <= 0 || probe.height <= 0) {
+        return null;
+      }
+      return ThumbResult(
+        bytes: served,
+        aspect: probe.width / probe.height,
+        color: _hueColor(item),
+        width: item.width ?? probe.width,
+        height: item.height ?? probe.height,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<ThumbResult?> _exifThumb(MediaItem item, String surface) async {
     try {
       final path = item.absPath;
@@ -1644,7 +1722,7 @@ class ThumbEngine {
   /// 拿不到真图时的收尾结果。关键在 `failed: true`：卡片据此停止转圈，
   /// 显示底色和扩展名，而不是让人对着一个永远转的圈等。
   ThumbResult _noThumb(MediaItem item) => ThumbResult(
-        aspect: _defaultAspect(item.kind),
+        aspect: _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
         failed: true,
       );
@@ -1777,7 +1855,7 @@ class ThumbEngine {
       if (traceEnabled)
         traceLog('THUMB video ${item.ext} no-sampler abs=${abs != null}');
       return ThumbResult(
-        aspect: _defaultAspect(item.kind),
+        aspect: _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
         failed: true,
       );
@@ -1914,6 +1992,9 @@ class ThumbEngine {
 
   Future<void> ensureWave(MediaItem item) {
     if (item.kind != MediaKind.audio) return Future.value();
+    // 已定论解码失败：不自动无限重试（2027-01-01）。恢复靠用户
+    // 打开影幕/播放时重新探针，成功即清状态（preview/playback）。
+    if (item.decodeFailed) return Future.value();
     if ((item.peaks?.isNotEmpty ?? false) ||
         (item.audio?.bars?.isNotEmpty ?? false)) {
       return Future.value();
@@ -1926,10 +2007,12 @@ class ThumbEngine {
     }
     return _wavePending.putIfAbsent(item.id, () async {
       try {
-        final peaks =
-            await _waveGate.run(() => LocalService.waveOf(path, segs: 96));
+        final probe =
+            await _waveGate.run(() => LocalService.waveProbe(path, segs: 96));
+        final peaks = probe.peaks;
         if (peaks != null && peaks.isNotEmpty) {
           item.peaks = peaks;
+          item.decodeError = null;
           _waveRetryAt.remove(item.id);
           final d = item.duration;
           if (d != null && d.isFinite && d > 0) {
@@ -1941,6 +2024,18 @@ class ThumbEngine {
         } else {
           _waveRetryAt[item.id] =
               DateTime.now().add(const Duration(seconds: 60));
+          // 探针定论解析不出 + 索引侧也没有任何音频元数据（时长/
+          // 采样率全无）= 解码失败明示；索引有元数据说明解码链
+          // 曾经通，波形取不到多半是 ffmpeg 缺席，不判文件死。
+          // 没问到（settled=false，服务未连）同样不判。
+          final a = item.audio;
+          if (probe.settled &&
+              (a == null || (a.durationMs == null && a.sampleRate == null))) {
+            item.decodeError = const MediaryError(
+              code: MediaryErrorCode.decodeFailed,
+              message: '音频解码失败：探针解析不出这个文件',
+            );
+          }
         }
       } catch (_) {
         _waveRetryAt[item.id] = DateTime.now().add(const Duration(seconds: 60));
@@ -2155,6 +2250,42 @@ class ThumbEngine {
     }
   }
 
+  /// 真格式嗅探（2027-01-01 业主定）：音视频缩略图走服务取帧/波形，
+  /// 不读原文件字节，签名一直为空，.mp4 里装 M4V 永远判不出、类型
+  /// 只能落后缀。卡片上屏时补读 8KB 前缀判 brand/签名：并发闸 4、
+  /// 同条目去重、判过（含判不出）不再读，滚动不放大成读盘风暴。
+  /// 云占位不探针（内容不在本机，取回后 demoBytes 路径自然判）。
+  final Map<String, Future<void>> _sigPending = {};
+  final Set<String> _sigTried = {};
+  final _Gate _sigGate = _Gate(4);
+
+  Future<void> ensureSignature(MediaItem item) {
+    if (item.signature != null || item.cloudPlaceholder) {
+      return Future.value();
+    }
+    if (item.kind != MediaKind.image &&
+        item.kind != MediaKind.video &&
+        item.kind != MediaKind.audio &&
+        !item.isPdf) {
+      return Future.value();
+    }
+    if (_sigTried.contains(item.cacheKey)) return Future.value();
+    return _sigPending.putIfAbsent(item.id, () async {
+      try {
+        await _sigGate.run(() async {
+          final bytes = await _bytesOf(item, maxBytes: 8192);
+          _sniff(item, bytes);
+        });
+        _sigTried.add(item.cacheKey);
+      } catch (_) {
+        // 读不到（服务未连/文件丢失）不是结论，不记 tried，
+        // 下次上屏再试；类型先明示按后缀。
+      } finally {
+        _sigPending.remove(item.id);
+      }
+    });
+  }
+
   Future<ThumbResult> _textThumb(MediaItem item) async {
     // Only the head of the file feeds the preview (we show ≤120k chars), so a
     // capped range read keeps giant logs from stalling the grid.
@@ -2190,10 +2321,10 @@ class ThumbEngine {
       if (before != item.htmlDisplayable) markDerivedChanged();
     }
     return ThumbResult(
-      aspect: _defaultAspect(item.kind),
+      aspect: _defaultAspect(item.kind, item.ext),
       color: _hueColor(item),
       width: 640,
-      height: (640 * _defaultAspect(item.kind)).round(),
+      height: (640 * _defaultAspect(item.kind, item.ext)).round(),
     );
   }
 
@@ -2216,7 +2347,7 @@ class ThumbEngine {
     } catch (_) {
       item.thumbFailed = true;
       return ThumbResult(
-          aspect: _defaultAspect(item.kind),
+          aspect: _defaultAspect(item.kind, item.ext),
           color: _hueColor(item),
           failed: true);
     }
@@ -2227,12 +2358,14 @@ class ThumbEngine {
   /// aspect 全系统统一 = 宽/高（w/h，2026-12-31 统一）：索引、ThumbResult、
   /// 瀑布流几何、默认表同口径。旧口径分裂（索引 w/h、缩略图 h/w、列式
   /// 几何按 w/h、行式按 h/w）让极横图在竖向瀑布流里变纵向格。
-  double _defaultAspect(MediaKind kind) => switch (kind) {
-        MediaKind.image => 1.39,
-        MediaKind.svg => 1.25,
-        MediaKind.video => 1.78,
-        MediaKind.audio => 1.0,
-        MediaKind.pdf => 0.76,
+  double _defaultAspect(MediaKind kind, [String ext = '']) =>
+      ext == 'pdf'
+          ? 0.76 // PDF 收入文档后默认比例仍是纸张竖版
+          : switch (kind) {
+              MediaKind.image => 1.39,
+              MediaKind.svg => 1.25,
+              MediaKind.video => 1.78,
+              MediaKind.audio => 1.0,
         MediaKind.markdown ||
         MediaKind.text ||
         MediaKind.code ||
@@ -2242,7 +2375,7 @@ class ThumbEngine {
       };
 
   ThumbResult _placeholder(MediaItem item) => ThumbResult(
-        aspect: _defaultAspect(item.kind),
+        aspect: _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
       );
 
@@ -3004,4 +3137,28 @@ _ThumbPixelsResult _thumbPixelWorker(_ThumbPixels job) {
   );
   final jpg = img.encodeJpg(src, quality: 85, chroma: img.JpegChroma.yuv420);
   return _ThumbPixelsResult(jpg, 'jpeg', dominant, minAlpha, fx, fy, note);
+}
+
+/// image 包解码 worker（isolate）：解任意 image 包认的位图，
+/// 缩到目标宽出 JPEG（带 alpha 出 PNG）。影幕查看同链复用。
+/// 解不了返回 null，不抛错冒充。
+(Uint8List, int, int)? decodeImagePackageThumb((Uint8List, int) job) {
+  try {
+    final (bytes, targetW) = job;
+    final decoded = img.decodeImage(bytes);
+    if (decoded == null || decoded.width <= 0 || decoded.height <= 0) {
+      return null;
+    }
+    final oriented = img.bakeOrientation(decoded);
+    final w = oriented.width, h = oriented.height;
+    final resized =
+        w > targetW ? img.copyResize(oriented, width: targetW) : oriented;
+    final hasAlpha = resized.hasAlpha;
+    final out = hasAlpha
+        ? img.encodePng(resized)
+        : img.encodeJpg(resized, quality: 85);
+    return (Uint8List.fromList(out), w, h);
+  } catch (_) {
+    return null;
+  }
 }

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 models.dart 已声明的公开接口及其现有单一职责。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -5,6 +12,7 @@ import 'package:flutter/material.dart';
 /// ------------------------------------------------------------
 /// Media kinds: drive both grouping and the preview provider.
 /// ------------------------------------------------------------
+import 'core/errors/mediary_error.dart';
 import 'kinds.dart';
 import 'centers.dart';
 import 'imps/local_service.dart';
@@ -93,7 +101,8 @@ String baseOf(String name) {
 const Map<String, String> _extMime = {
   'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
   'gif': 'image/gif', 'webp': 'image/webp', 'bmp': 'image/bmp',
-  'svg': 'image/svg+xml', 'ico': 'image/x-icon', 'tif': 'image/tiff',
+  'svg': 'image/svg+xml', 'ico': 'image/x-icon', 'jpe': 'image/jpeg',
+  'heic': 'image/heic', 'tif': 'image/tiff',
   'tiff': 'image/tiff', 'avif': 'image/avif', 'apng': 'image/apng',
   'mp4': 'video/mp4', 'webm': 'video/webm',
   'mov': 'video/quicktime', 'mp3': 'audio/mpeg', 'wav': 'audio/wav',
@@ -166,7 +175,103 @@ const Map<String, String> _extMime = {
   'vgm': 'audio/x-vgm', 'vgz': 'audio/x-vgz', 'voc': 'audio/x-voc',
   'vox': 'audio/x-vox', 'w64': 'audio/x-w64', 'weba': 'audio/webm',
   'wv': 'audio/x-wavpack', 'xi': 'audio/x-xi', 'xm': 'audio/x-xm',
-  'ogg': 'audio/ogg', 'flac': 'audio/flac',   'pdf': 'application/pdf',
+  'crf': 'video/x-crf',
+  'drc': 'video/x-drc',
+  'gvi': 'video/x-gvi',
+  'mp2v': 'video/mpeg',
+  'mpeg1': 'video/mpeg',
+  'mpeg2': 'video/mpeg',
+  'mpv2': 'video/mpeg',
+  'mxg': 'video/x-mxg',
+  'nsv': 'video/x-nsv',
+  'nuv': 'video/x-nuv',
+  'ogm': 'video/ogg',
+  'ps': 'video/mp2t',
+  'rpl': 'video/x-rpl',
+  'thp': 'video/x-thp',
+  'tts': 'video/mp2t',
+  'txd': 'video/x-txd',
+  'xesc': 'video/x-xesc',
+  'r3d': 'video/x-red',
+  'braw': 'video/x-braw',
+  'ari': 'video/x-arriraw',
+  'arx': 'video/x-arriraw',
+  'crm': 'video/x-canon-raw',
+  'nev': 'video/x-nikon-raw',
+  'h266': 'video/h266',
+  'vvc': 'video/vvc',
+  'jxs': 'video/jxs',
+  '3ga': 'audio/3gpp',
+  'a52': 'audio/ac3',
+  'adt': 'audio/aac',
+  'adts': 'audio/aac',
+  'aob': 'audio/x-aob',
+  'm5p': 'audio/x-m5p',
+  'mpga': 'audio/mpeg',
+  'mus': 'audio/x-mus',
+  'qcp': 'audio/qcelp',
+  'vqf': 'audio/x-vqf',
+  'xa': 'audio/x-xa',
+  'iamf': 'audio/iamf',
+  'mha1': 'audio/mpeg-h',
+  'mhm1': 'audio/mpeg-h',
+  'alac': 'audio/alac',
+  'ogg': 'audio/ogg', 'opus': 'audio/opus', 'flac': 'audio/flac',   'pdf': 'application/pdf',
+  'jfif': 'image/jpeg', 'pjpeg': 'image/jpeg', 'pjp': 'image/jpeg',
+  'jfi': 'image/jpeg', 'cur': 'image/x-icon',
+  'ani': 'image/x-icon', 'dib': 'image/bmp', 'heif': 'image/heif',
+  'heics': 'image/heif', 'heifs': 'image/heif', 'hif': 'image/heif',
+  'avifs': 'image/avif', 'jxl': 'image/jxl', 'jp2': 'image/jp2',
+  'j2k': 'image/jp2', 'jpf': 'image/jpx', 'jpx': 'image/jpx',
+  'jpm': 'image/jpm', 'j2c': 'image/jp2', 'jpc': 'image/jp2',
+  'tga': 'image/x-tga', 'icb': 'image/x-tga', 'vda': 'image/x-tga',
+  'pcx': 'image/x-pcx', 'pnm': 'image/x-portable-anymap', 'pbm': 'image/x-portable-bitmap',
+  'pgm': 'image/x-portable-graymap', 'ppm': 'image/x-portable-pixmap', 'pam': 'image/x-portable-arbitrarymap',
+  'pfm': 'image/x-portable-floatmap', 'exr': 'image/x-exr', 'hdr': 'image/vnd.radiance',
+  'rgbe': 'image/vnd.radiance', 'qoi': 'image/qoi', 'dds': 'image/vnd-ms.dds',
+  'ktx': 'image/ktx', 'ktx2': 'image/ktx2', 'xbm': 'image/x-xbitmap',
+  'xpm': 'image/x-xpixmap', 'mpo': 'image/jpeg', 'wbmp': 'image/vnd.wap.wbmp',
+  'jxr': 'image/jxr', 'hdp': 'image/jxr', 'wdp': 'image/jxr',
+  'jng': 'image/x-jng', 'mng': 'video/x-mng', 'fpx': 'image/vnd.fpx',
+  'pcd': 'image/x-photo-cd', 'pict': 'image/x-pict', 'pct': 'image/x-pict',
+  'ras': 'image/x-cmu-raster', 'sun': 'image/x-cmu-raster', 'sgi': 'image/sgi',
+  'rgb': 'image/sgi', 'rgba': 'image/sgi', 'bw': 'image/sgi',
+  'int': 'image/sgi', 'inta': 'image/sgi', 'xwd': 'image/x-xwindowdump',
+  'cin': 'image/x-cineon', 'dpx': 'image/x-dpx', 'fits': 'image/fits',
+  'fit': 'image/fits', 'fts': 'image/fits', 'flif': 'image/flif',
+  'bpg': 'image/bpg', 'miff': 'image/x-miff', 'otb': 'image/x-otb',
+  'sct': 'image/x-sct', 'vtf': 'image/x-vtf', 'astc': 'image/x-astc',
+  'pvr': 'image/x-pvr', 'basis': 'image/x-basis', 'iff': 'image/x-iff',
+  'ilbm': 'image/x-ilbm', 'lbm': 'image/x-ilbm', 'koa': 'image/x-koa',
+  'ora': 'image/openraster', 'icns': 'image/x-icns', 'ecw': 'image/x-ecw',
+  'jls': 'image/jls', 'cr2': 'image/x-dcraw', 'cr3': 'image/x-dcraw',
+  'crw': 'image/x-dcraw', 'nef': 'image/x-dcraw', 'nrw': 'image/x-dcraw',
+  'arw': 'image/x-dcraw', 'srf': 'image/x-dcraw', 'sr2': 'image/x-dcraw',
+  'dng': 'image/x-dcraw', 'orf': 'image/x-dcraw', 'rw2': 'image/x-dcraw',
+  'raf': 'image/x-dcraw', 'srw': 'image/x-dcraw', 'pef': 'image/x-dcraw',
+  'erf': 'image/x-dcraw', 'kdc': 'image/x-dcraw', 'dcr': 'image/x-dcraw',
+  'mos': 'image/x-dcraw', 'mrw': 'image/x-dcraw', 'x3f': 'image/x-dcraw',
+  'iiq': 'image/x-dcraw', '3fr': 'image/x-dcraw', 'fff': 'image/x-dcraw',
+  'gpr': 'image/x-dcraw', 'rwl': 'image/x-dcraw', 'mef': 'image/x-dcraw',
+  'svgz': 'image/svg+xml', 'emf': 'image/emf', 'wmf': 'image/wmf',
+  'emz': 'image/emf', 'wmz': 'image/wmf', 'vsd': 'application/vnd.visio',
+  'vsdx': 'application/vnd.ms-visio.drawing', 'vss': 'application/vnd.visio', 'vssx': 'application/vnd.ms-visio.stencil',
+  'vst': 'application/vnd.visio', 'vstx': 'application/vnd.ms-visio.template', 'vdx': 'application/vnd.ms-visio.viewer',
+  'vsdm': 'application/vnd.ms-visio.drawing.macroEnabled.12', 'vssm': 'application/vnd.ms-visio.stencil.macroEnabled.12', 'vstm': 'application/vnd.ms-visio.template.macroEnabled.12',
+  'drawio': 'application/vnd.jgraph.mxfile', 'dio': 'application/vnd.jgraph.mxfile', 'mmd': 'text/vnd.mermaid',
+  'mermaid': 'text/vnd.mermaid', 'puml': 'text/x-plantuml', 'plantuml': 'text/x-plantuml',
+  'pu': 'text/x-plantuml', 'iuml': 'text/x-plantuml', 'wsd': 'text/x-plantuml',
+  'dot': 'text/vnd.graphviz', 'gv': 'text/vnd.graphviz', 'xmind': 'application/vnd.xmind.workbook',
+  'mm': 'application/x-freemind', 'mindnode': 'application/x-mindnode', 'mind': 'application/x-mindmap',
+  'mmap': 'application/vnd.mindjet.mindmanager', 'opml': 'text/x-opml', 'excalidraw': 'application/vnd.excalidraw+json',
+  'excalidrawlib': 'application/vnd.excalidrawlib+json', 'tldraw': 'application/vnd.tldraw+json', 'tldr': 'application/vnd.tldraw+json',
+  'dia': 'application/x-dia-diagram', 'odg': 'application/vnd.oasis.opendocument.graphics', 'otg': 'application/vnd.oasis.opendocument.graphics-template',
+  'fodg': 'application/vnd.oasis.opendocument.graphics-flat-xml', 'sxd': 'application/vnd.sun.xml.draw', 'graffle': 'application/x-graffle',
+  'cgm': 'image/cgm', 'hpgl': 'application/vnd.hp-hpgl', 'plt': 'application/vnd.hp-hpgl',
+  'hgl': 'application/vnd.hp-hpgl', 'ipe': 'application/x-ipe', 'gml': 'text/x-gml',
+  'graphml': 'application/graphml+xml', 'gexf': 'application/gexf+xml', 'drw': 'image/x-drw',
+  'wpg': 'image/x-wpg', 'cmx': 'image/x-cmx',
+
   'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
   'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
   'json': 'application/json', 'csv': 'text/csv', 'tsv': 'text/tab-separated-values',
@@ -214,6 +319,8 @@ class MediaItem {
     this.file,
     this.demoBytes,
     this.absPath,
+    this.cloudPlaceholder = false,
+    this.cloudEntryId,
     this.shotAt,
     this.camera,
     this.pixelWidth,
@@ -253,7 +360,16 @@ class MediaItem {
   /// 用户手动挑进来的本地文件句柄。Web 是浏览器 `File`，桌面是磁盘路径；
   /// 两者只在「能被异步读成字节」这一点上一致，所以类型就是 [PickedFile]。
   PickedFile? file;
-  final Uint8List? demoBytes;
+  /// 内存字节：demo 资产，或云端占位打开时取回的内容（取回后填入，
+  /// 故非 final）。取回字节只活本次会话，不落盘冒充本地文件。
+  Uint8List? demoBytes;
+
+  /// 云端占位（0.4）：只有元数据、内容在远端，absPath 为空。
+  /// 索引/缩略图只记账不探针，打开先明示取回（进度+取消）。
+  final bool cloudPlaceholder;
+
+  /// provider 内条目 id（WebDAV 为相对根的路径），取回时用。
+  final String? cloudEntryId;
 
   /// Absolute path on this machine when the item came from the local index
   /// service (`File Access Layer`, desktop backend). Null for the browser
@@ -278,6 +394,14 @@ class MediaItem {
   /// 原文件已确认不在路径上（删除/移动/盘未挂载）。打开/播放时查实后置位，
   /// 卡片/影幕/队列据此显示丢失异常态；查实还在时清掉。不是索引删除标记。
   bool missing = false;
+
+  /// 音频解码失败状态（2027-01-01 业主定）：探针（波形解析定论失败
+  /// 且索引无音频元数据）或播放（文件在、解码后端开不出）失败时置位，
+  /// 结构化错误 decode_failed 一份，卡片/影幕/信息栏共读。不装无波形
+  /// 正常、不自动无限重试（ensureWave 见此位即停）；播放或探针成功
+  /// 即清。文件内容换了（rebind）也清——旧结论不许冻结新文件。
+  MediaryError? decodeError;
+  bool get decodeFailed => decodeError != null;
   int viewCount = 0;
 
   /// 音频探针结果（索引 v7 起）：时长 / 码率 / 采样率 / 标签 / 响度 / 包络。
@@ -399,17 +523,75 @@ late final String ext = extOf(name);
         'JPEG' => 'jpg',
         'GIF' => 'gif',
         'WEBP' => 'webp',
+        'BMP' => 'bmp',
+        'TIFF' => 'tiff',
+        'PSD' => 'psd',
         'PDF' => 'pdf',
         'MP4' => 'mp4',
+        'M4V' => 'm4v',
+        'MOV' => 'mov',
+        'M4A' => 'm4a',
+        'HEIC' => 'heic',
+        'HEIF' => 'heif',
+        'AVIF' => 'avif',
+        '3GP' => '3gp',
+        '3G2' => '3g2',
+        'MKV' => 'mkv',
+        'WEBM' => 'webm',
         'MKV/WebM' => 'webm',
         'ASF/WMV' => 'wmv',
         'FLV' => 'flv',
         'AVI' => 'avi',
+        'RM' => 'rm',
+        'MPEG' => 'mpg',
+        'TS' => 'ts',
+        'FLAC' => 'flac',
+        'OGG' => 'ogg',
+        'OPUS' => 'opus',
+        'AAC' => 'aac',
         'MP3' => 'mp3',
         'WAV' => 'wav',
         'AIFF' => 'aiff',
         _ => ext,
       };
+
+  /// 格式结论是不是内容判出来的（签名/brand），而不是落后缀。
+  /// ISO-BMFF（brand 不认识）/ZIP/HTML/JSON 这类只知容器不知格式的
+  /// 签名不算——那种 formatExt 仍是后缀，必须明示「按后缀」。
+  bool get formatFromContent => switch (signature) {
+        null ||
+        'ISO-BMFF' ||
+        'ZIP/OOXML' ||
+        'HTML/XML' ||
+        'JSON' ||
+        'MKV/WebM' =>
+          false,
+        _ => true,
+      };
+
+  /// 给用户看的格式名：真格式优先（.mp4 里是 M4V 就写 M4V），
+  /// 判不出才写后缀。所有只读类型/格式显示点共读这一份，
+  /// 不许各处再写 ext.toUpperCase()（2027-01-01 真格式业主定）。
+  String get formatLabel {
+    const pretty = {
+      'jpg': 'JPEG', 'jpeg': 'JPEG', 'webm': 'WebM', 'mkv': 'MKV',
+      'mov': 'MOV', 'tiff': 'TIFF', 'tif': 'TIFF',
+    };
+    final f = formatExt;
+    return pretty[f] ?? f.toUpperCase();
+  }
+
+  /// 只读「类型」行：种类维持元数据/分类结论不改，格式读真格式；
+  /// 真格式与后缀不一致时把后缀也明示（用户对得上磁盘文件名），
+  /// 判不出真格式时明示「按后缀」，不冒充解码结论。
+  String get typeLabel {
+    final base = '${kind.label} · $formatLabel';
+    if (!formatFromContent) return '$base（按后缀）';
+    if (formatExt != ext && ext.isNotEmpty) {
+      return '$base（后缀 .${ext.toUpperCase()}）';
+    }
+    return base;
+  }
 
   /// 这份**内容**是不是动图。只有它说了算，不看扩展名。
   bool get isAnimatedImage {
@@ -423,15 +605,8 @@ late final String ext = extOf(name);
 
   /// 给用户看的「真实格式」，例如 `.png` 里其实是 GIF；格式与文件名一致时为 null。
   String? get trueFormatLabel {
-    final f = formatExt;
-    if (f == ext) return null;
-    const map = {
-      'jpg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP',
-      'pdf': 'PDF', 'mp4': 'MP4', 'webm': 'WebM', 'mp3': 'MP3', 'wav': 'WAV',
-      'wmv': 'WMV', 'flv': 'FLV', 'avi': 'AVI',
-      'aiff': 'AIFF',
-    };
-    return map[f] ?? f.toUpperCase();
+    if (!formatFromContent || formatExt == ext) return null;
+    return formatLabel;
   }
 
   /// 写元数据之后只改"磁盘事实"，不动内容身份。
@@ -512,12 +687,20 @@ late final String ext = extOf(name);
     signature = null;
     mismatch = null;
     thumbFailed = false;
+    decodeError = null;
   }
 
   String get mime => mimeFor(name);
   /// 3D 只有 stl / obj / glb 有内置解析器（ADR-0003），其余模型扩展名仍不可预览。
-  bool get previewable =>
-      kind == MediaKind.model ? kMeshExts.contains(ext) : kind.previewable;
+  /// PDF 单源判断（2027-01-01 PDF 收入文档）：kind 已归 office，
+  /// 阅读器/首页图/mustThumb 等行为只认扩展名，不认旧 kind。
+  bool get isPdf => ext == 'pdf';
+
+  bool get previewable => isPdf
+      ? true
+      : kind == MediaKind.model
+          ? kMeshExts.contains(ext)
+          : kind.previewable;
   bool get isImage => kind == MediaKind.image || kind == MediaKind.svg;
   /// Formats we can turn into a real picture: photos, SVG, a video frame, a
   /// rasterised 3D mesh, or a deck's embedded first-slide preview.
@@ -536,7 +719,8 @@ late final String ext = extOf(name);
   /// 视口组件销毁、退出呈现），不许终态落应用图标收场；真损坏
   /// 多次失败后标注「无法解码」但仍慢速重试。音频波形/封面与
   /// 文本透视同地位但走 ContentThumb 自有链，不在此列。
-  bool get mustThumb => hasFrameThumb || kind == MediaKind.pdf;
+  // 文本矢量走文本透视自有链，不进必出重试（同文本口径）。
+  bool get mustThumb => hasFrameThumb && !kTextVectorExts.contains(ext);
   bool get hasLocalBytes => file != null || demoBytes != null || absPath != null;
 
   /// True when the bytes live behind the local index service instead of a
@@ -566,7 +750,7 @@ late final String ext = extOf(name);
 
   List<Capability> get capabilities {
     final caps = <Capability>[Capability.indexed, Capability.metadata];
-    if (hasFrameThumb || isTextLike || kind == MediaKind.pdf || kind == MediaKind.audio) {
+    if (hasFrameThumb || isTextLike || kind == MediaKind.audio) {
       caps.add(Capability.thumbnail);
     }
     if (previewable) caps.add(Capability.preview);

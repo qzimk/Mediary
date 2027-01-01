@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：提取音频元数据与波形，隔离解码失败。
+// 边界：保持服务接口向后兼容；重 I/O 与解码通过 isolate/批处理隔离。
+// 红线：整文件读取与解码必须留在 isolate；单个坏文件不得拖垮索引进程。
+// 回归：dart analyze；dart test；改动接口时补对应协议/探针回归用例。
+// END CONTRACT
+
 // Mediary · 音频探针
 //
 // 为什么音频也要在索引侧解码：和图片完全同一个道理。
@@ -25,7 +32,18 @@ import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 
 /// 探针认识的音频扩展名。和扫描器的 `_mediaExts` 对齐，避免「能扫到但不理解」。
 const Set<String> kAudioExts = {
-  'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif', 'ape',
+  'mp3',
+  'm4a',
+  'aac',
+  'flac',
+  'wav',
+  'ogg',
+  'oga',
+  'opus',
+  'wma',
+  'aiff',
+  'aif',
+  'ape',
   '669', '8svx', 'aa', 'aax', 'ac3', 'ac4', 'adx', 'aifc', 'amb', 'amr',
   'amf', 'ast', 'at3', 'at9', 'au', 'awb', 'bfstm', 'bonk', 'brstm', 'bwf',
   'c2', 'caf', 'dff', 'dsf', 'dsm', 'dss', 'dts', 'dtshd', 'dtsma', 'dvf',
@@ -36,16 +54,36 @@ const Set<String> kAudioExts = {
   'ptm', 'ra', 'ram', 'rf64', 'rmi', 's3m', 'sap', 'sd2', 'shn', 'sid',
   'snd', 'son', 'spc', 'spx', 'stm', 'tak', 'thd', 'tta', 'ult', 'uni',
   'vgm', 'vgz', 'voc', 'vox', 'w64', 'weba', 'wv', 'xi', 'xm',
-  };
+  '3ga', 'a52', 'adt', 'adts', 'aob', 'm5p', 'mpga', 'mus', 'qcp', 'vqf', 'xa', 'iamf', 'mha1', 'mhm1', 'alac',
+};
 
 /// 带音轨视频的容器扩展名（2026-12-27）：听觉中心收带音频的视频，
 /// 解析不出音频的不进。探针必须认这些扩展名——此前只在调用处放行、
 /// probeAudio 内部仍按 kAudioExts 拦截，视频恒返回 null，听觉永远为空；
 /// 且 kVideoAudioExts 当时根本没定义，服务编不过。
 const Set<String> kVideoAudioExts = {
-  'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv', 'asf',
-  'mpg', 'mpeg', 'mpe', 'm2ts', 'mts', '3gp', '3g2', 'f4v',
-  'rm', 'rmvb', 'vob', 'qt',
+  'mp4',
+  'mov',
+  'm4v',
+  'webm',
+  'mkv',
+  'avi',
+  'ogv',
+  'wmv',
+  'flv',
+  'asf',
+  'mpg',
+  'mpeg',
+  'mpe',
+  'm2ts',
+  'mts',
+  '3gp',
+  '3g2',
+  'f4v',
+  'rm',
+  'rmvb',
+  'vob',
+  'qt',
   '264', '265', '360', '3gp2', '3gpp', '3gpp2', 'amv', 'av1', 'avc', 'axv',
   'bik', 'bk2', 'cine', 'cpk', 'dif', 'divx', 'dpg', 'dv', 'dvr', 'dvr-ms',
   'dxa', 'evo', 'f4p', 'film', 'flc', 'fli', 'gifv', 'gxf', 'h261', 'h263',
@@ -54,7 +92,8 @@ const Set<String> kVideoAudioExts = {
   'mpeg4', 'mpg4', 'mpv', 'mtv', 'mve', 'mxf', 'nut', 'ogx', 'pva', 'rec',
   'roq', 'smk', 'swf', 'tod', 'tp', 'trp', 'viv', 'vivo', 'vmd', 'vp8',
   'vp9', 'vro', 'wm', 'wtv', 'xvid', 'y4m',
-  };
+  'crf', 'drc', 'gvi', 'mp2v', 'mpeg1', 'mpeg2', 'mpv2', 'mxg', 'nsv', 'nuv', 'ogm', 'ps', 'rpl', 'thp', 'tts', 'txd', 'xesc', 'r3d', 'braw', 'ari', 'arx', 'crm', 'nev', 'h266', 'vvc', 'jxs',
+};
 
 /// 超过这个大小不解析标签：库里有整轨 FLAC，`readMetadata` 会把文件读进内存。
 const int kAudioMaxBytes = 160 * 1024 * 1024;
@@ -76,16 +115,16 @@ class AudioMeta {
 
   /// 只有容器信息、没有标签时的最小结果。
   const AudioMeta.durationOnly(this.durationMs)
-      : sampleRate = null,
-        bitrateKbps = null,
-        channels = null,
-        title = null,
-        artist = null,
-        album = null,
-        year = null,
-        loudness = null,
-        wave = null,
-        hasTrack = false;
+    : sampleRate = null,
+      bitrateKbps = null,
+      channels = null,
+      title = null,
+      artist = null,
+      album = null,
+      year = null,
+      loudness = null,
+      wave = null,
+      hasTrack = false;
 
   final int? durationMs;
   final int? sampleRate;
@@ -109,38 +148,39 @@ class AudioMeta {
   bool get hasWave => wave != null;
 
   Map<String, Object?> toJson() => {
-        if (durationMs != null) 'd': durationMs,
-        if (sampleRate != null) 'sr': sampleRate,
-        if (bitrateKbps != null) 'br': bitrateKbps,
-        if (channels != null) 'ch': channels,
-        if (title != null) 'ti': title,
-        if (artist != null) 'ar': artist,
-        if (album != null) 'al': album,
-        if (year != null) 'yr': year,
-        if (loudness != null) 'lo': loudness,
-        if (wave != null) 'wv': wave,
-        if (hasTrack) 'at': 1,
-      };
+    if (durationMs != null) 'd': durationMs,
+    if (sampleRate != null) 'sr': sampleRate,
+    if (bitrateKbps != null) 'br': bitrateKbps,
+    if (channels != null) 'ch': channels,
+    if (title != null) 'ti': title,
+    if (artist != null) 'ar': artist,
+    if (album != null) 'al': album,
+    if (year != null) 'yr': year,
+    if (loudness != null) 'lo': loudness,
+    if (wave != null) 'wv': wave,
+    if (hasTrack) 'at': 1,
+  };
 
   static AudioMeta fromJson(Map<String, Object?> m) => AudioMeta(
-        durationMs: (m['d'] as num?)?.toInt(),
-        sampleRate: (m['sr'] as num?)?.toInt(),
-        bitrateKbps: (m['br'] as num?)?.toInt(),
-        channels: (m['ch'] as num?)?.toInt(),
-        title: m['ti'] as String?,
-        artist: m['ar'] as String?,
-        album: m['al'] as String?,
-        year: (m['yr'] as num?)?.toInt(),
-        loudness: (m['lo'] as num?)?.toInt(),
-        wave: m['wv'] as String?,
-        hasTrack: m['at'] == 1,
-      );
+    durationMs: (m['d'] as num?)?.toInt(),
+    sampleRate: (m['sr'] as num?)?.toInt(),
+    bitrateKbps: (m['br'] as num?)?.toInt(),
+    channels: (m['ch'] as num?)?.toInt(),
+    title: m['ti'] as String?,
+    artist: m['ar'] as String?,
+    album: m['al'] as String?,
+    year: (m['yr'] as num?)?.toInt(),
+    loudness: (m['lo'] as num?)?.toInt(),
+    wave: m['wv'] as String?,
+    hasTrack: m['at'] == 1,
+  );
 }
 
 /// 探测一个音频文件。失败一律返回 null——扫描不该因为一个坏文件停下。
 Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
-  if (kVideoAudioExts.contains(ext)) return _probeVideoAudio(path, ext, size: size);
+  if (kVideoAudioExts.contains(ext))
+    return _probeVideoAudio(path, ext, size: size);
   if (!kAudioExts.contains(ext)) return null;
   if (size != null && size > kAudioMaxBytes) return null;
 
@@ -151,7 +191,9 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
       durationMs: m.duration?.inMilliseconds,
       sampleRate: m.sampleRate,
       // 包里给的是 bps（PCM 直接报 705600），索引里统一存 kbps。
-      bitrateKbps: m.bitrate == null ? null : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
+      bitrateKbps: m.bitrate == null
+          ? null
+          : (m.bitrate! > 10000 ? (m.bitrate! / 1000).round() : m.bitrate),
       title: _clean(m.title),
       artist: _clean(m.artist),
       album: _clean(m.album),
@@ -165,7 +207,9 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   if (ext == 'wav' || ext == 'aiff' || ext == 'aif') {
     // AIFF 与 WAV 同为 PCM 容器（2027-01-01 业主定配解码器）：索引期
     // 直接解包络/响度/时长，不借 ffmpeg、不等播放。
-    final pcm = ext == 'wav' ? await _probeWavPcm(path) : await _probeAiffPcm(path);
+    final pcm = ext == 'wav'
+        ? await _probeWavPcm(path)
+        : await _probeAiffPcm(path);
     if (pcm != null) {
       meta ??= AudioMeta.durationOnly(pcm.durationMs);
       // WAV 的时长由头里的字节数算，比标签可靠，直接覆盖。
@@ -236,12 +280,15 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   return meta;
 }
 
-
 /// 视频音轨探测（2026-12-27 实测）：audio_metadata_reader 对 mp4/mkv/webm
 /// 能解析，sampleRate 有值即有音轨（无音轨 mp4 时长仍有、sampleRate 为空，
 /// 所以时长不能当音轨证据）。小文件走它；超过上限的大文件不能整读进内存，
 /// 改扫容器头：MP4 家族找 moov 里的 soun/mp4a，MKV/WebM 找音频 CodecID。
-Future<AudioMeta?> _probeVideoAudio(String path, String ext, {int? size}) async {
+Future<AudioMeta?> _probeVideoAudio(
+  String path,
+  String ext, {
+  int? size,
+}) async {
   final bytes = size ?? await File(path).length().catchError((_) => 0);
   if (bytes <= kAudioMaxBytes) {
     try {
@@ -267,15 +314,19 @@ Future<AudioMeta?> _probeVideoAudio(String path, String ext, {int? size}) async 
     // MP4/MKV 头扫描零进程优先；其余旧容器走 ffprobe 解容器头
     // （时长+音轨），与取帧同一解码链。没装 ffprobe 返回 null，
     // 不冒充无音轨之外的事实，播放仍走 mpv。
-    if (ext == 'mkv' || ext == 'webm' || ext == 'mp4' || ext == 'mov' || ext == 'm4v') {
-      return await _scanVideoHeader(path, ext) ?? await _probeVideoFfprobe(path);
+    if (ext == 'mkv' ||
+        ext == 'webm' ||
+        ext == 'mp4' ||
+        ext == 'mov' ||
+        ext == 'm4v') {
+      return await _scanVideoHeader(path, ext) ??
+          await _probeVideoFfprobe(path);
     }
     return await _probeVideoFfprobe(path);
   } catch (_) {
     return null;
   }
 }
-
 
 String? _ffprobeExeCache;
 bool _ffprobeLookedUp = false;
@@ -289,13 +340,17 @@ Future<String?> _ffprobeExe() async {
       r'C:\ffmpeg\bin\ffprobe.exe',
       r'C:\Program Files\ffmpeg\bin\ffprobe.exe',
     ],
-    if (Platform.isMacOS) ...['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe'],
+    if (Platform.isMacOS) ...[
+      '/opt/homebrew/bin/ffprobe',
+      '/usr/local/bin/ffprobe',
+    ],
     if (Platform.isLinux) '/usr/bin/ffprobe',
   ];
   for (final c in candidates) {
     try {
-      final r = await Process.run(c, ['-version'])
-          .timeout(const Duration(seconds: 5));
+      final r = await Process.run(c, [
+        '-version',
+      ]).timeout(const Duration(seconds: 5));
       if (r.exitCode == 0) return _ffprobeExeCache = c;
     } catch (_) {}
   }
@@ -310,18 +365,21 @@ Future<AudioMeta?> _probeVideoFfprobe(String path) async {
   if (exe == null) return null;
   try {
     final r = await Process.run(exe, [
-      '-v', 'error',
+      '-v',
+      'error',
       '-show_entries',
       'stream=codec_type,sample_rate,channels,bit_rate:format=duration,bit_rate',
-      '-of', 'json',
+      '-of',
+      'json',
       path,
     ]).timeout(const Duration(seconds: 15));
     if (r.exitCode != 0) return null;
     final j = jsonDecode('${r.stdout}') as Map<String, dynamic>;
     final fmt = j['format'] as Map<String, dynamic>?;
     final durSec = double.tryParse('${fmt?['duration'] ?? ''}');
-    final durationMs =
-        durSec != null && durSec > 0 ? (durSec * 1000).round() : null;
+    final durationMs = durSec != null && durSec > 0
+        ? (durSec * 1000).round()
+        : null;
     Map<String, dynamic>? audio;
     for (final st in (j['streams'] as List? ?? const [])) {
       final m = st as Map<String, dynamic>;
@@ -333,7 +391,9 @@ Future<AudioMeta?> _probeVideoFfprobe(String path) async {
     if (durationMs == null && audio == null) return null;
     final sr = int.tryParse('${audio?['sample_rate'] ?? ''}');
     final ch = (audio?['channels'] as num?)?.toInt();
-    final brRaw = int.tryParse('${audio?['bit_rate'] ?? fmt?['bit_rate'] ?? ''}');
+    final brRaw = int.tryParse(
+      '${audio?['bit_rate'] ?? fmt?['bit_rate'] ?? ''}',
+    );
     return AudioMeta(
       durationMs: durationMs,
       sampleRate: sr != null && sr > 0 ? sr : null,
@@ -355,7 +415,18 @@ Future<AudioMeta?> _scanVideoHeader(String path, String ext) async {
       final n = math.min(len, 16 * 1024 * 1024);
       await raf.setPosition(0);
       final head = await raf.read(n);
-      const codecs = ['A_AAC', 'A_OPUS', 'A_VORBIS', 'A_MPEG/L3', 'A_AC3', 'A_EAC3', 'A_FLAC', 'A_PCM', 'A_DTS', 'A_TRUEHD'];
+      const codecs = [
+        'A_AAC',
+        'A_OPUS',
+        'A_VORBIS',
+        'A_MPEG/L3',
+        'A_AC3',
+        'A_EAC3',
+        'A_FLAC',
+        'A_PCM',
+        'A_DTS',
+        'A_TRUEHD',
+      ];
       final text = String.fromCharCodes(head);
       for (final c in codecs) {
         if (text.contains(c)) return const AudioMeta(hasTrack: true);
@@ -396,11 +467,19 @@ Future<AudioMeta?> _scanVideoHeader(String path, String ext) async {
         if (j >= 0 && j + 32 <= moov.length) {
           final bd = ByteData.sublistView(moov);
           final version = moov[j + 4];
-          final timescale = version == 1 ? bd.getUint32(j + 24) : bd.getUint32(j + 16);
-          final duration = version == 1 ? bd.getUint64(j + 28) : bd.getUint32(j + 20);
+          final timescale = version == 1
+              ? bd.getUint32(j + 24)
+              : bd.getUint32(j + 16);
+          final duration = version == 1
+              ? bd.getUint64(j + 28)
+              : bd.getUint32(j + 20);
           if (timescale > 0) durationMs = (duration * 1000 / timescale).round();
         }
-        return AudioMeta(durationMs: durationMs, sampleRate: sampleRate, hasTrack: true);
+        return AudioMeta(
+          durationMs: durationMs,
+          sampleRate: sampleRate,
+          hasTrack: true,
+        );
       }
       pos += boxSize;
     }
@@ -451,7 +530,9 @@ AudioCover? _embeddedCover(String path) {
     }
     front ??= m.pictures.first;
     if (front.bytes.isEmpty) return null;
-    final mime = front.mimetype.trim().isEmpty ? 'image/jpeg' : front.mimetype.trim().toLowerCase();
+    final mime = front.mimetype.trim().isEmpty
+        ? 'image/jpeg'
+        : front.mimetype.trim().toLowerCase();
     return AudioCover(front.bytes, mime);
   } catch (_) {
     return null;
@@ -466,7 +547,12 @@ AudioCover? _folderCover(String path) {
     final dir = File(path).parent;
     if (!dir.existsSync()) return null;
     const names = {'cover', 'folder', 'front', 'album', 'albumart'};
-    const exts = {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp'};
+    const exts = {
+      'jpg': 'image/jpeg',
+      'jpeg': 'image/jpeg',
+      'png': 'image/png',
+      'webp': 'image/webp',
+    };
     File? best;
     String? bestMime;
     for (final e in dir.listSync()) {
@@ -500,11 +586,21 @@ String? _clean(String? s) {
   final t = s.trim();
   if (t.isEmpty) return null;
   // 标签里的换行会把索引 JSON 撑成多行日志，也会污染搜索高亮。
-  return t.replaceAll(RegExp(r'\s+'), ' ').substring(0, math.min(120, t.replaceAll(RegExp(r'\s+'), ' ').length));
+  return t
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .substring(0, math.min(120, t.replaceAll(RegExp(r'\s+'), ' ').length));
 }
 
 class _WavInfo {
-  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave, this.peaks, this.bitrateKbps});
+  const _WavInfo({
+    this.durationMs,
+    this.sampleRate,
+    this.channels,
+    this.loudness,
+    this.wave,
+    this.peaks,
+    this.bitrateKbps,
+  });
   final int? bitrateKbps;
   final int? durationMs;
   final int? sampleRate;
@@ -516,7 +612,11 @@ class _WavInfo {
 
 /// 手解 WAV：RIFF 结构简单到不值得引依赖，而 PCM 恰好是唯一
 /// 能「真的听懂一点」的部分（响度、包络、是否几乎静音）。
-Future<_WavInfo?> _probeWavPcm(String path, {int segs = 32, int perSeg = 512}) async {
+Future<_WavInfo?> _probeWavPcm(
+  String path, {
+  int segs = 32,
+  int perSeg = 512,
+}) async {
   RandomAccessFile? raf;
   try {
     raf = await File(path).open();
@@ -552,7 +652,11 @@ Future<_WavInfo?> _probeWavPcm(String path, {int segs = 32, int perSeg = 512}) a
       }
       at += 8 + size + (size.isOdd ? 1 : 0);
     }
-    if (fmtTag == null || channels == null || sampleRate == null || dataOffset == null || dataLength == null) {
+    if (fmtTag == null ||
+        channels == null ||
+        sampleRate == null ||
+        dataOffset == null ||
+        dataLength == null) {
       return null;
     }
     // 提成不可空的局部量：Dart 的流程分析不认 `== null` 之后的跨语句提升，
@@ -564,9 +668,13 @@ Future<_WavInfo?> _probeWavPcm(String path, {int segs = 32, int perSeg = 512}) a
     final dataLen = dataLength;
     final bitDepth = bits ?? 0;
     // 只认 PCM（1）与 IEEE float（3）；其他（ADPCM 等）跳过响度计算。
-    final pcmOk = (fmt == 1 || fmt == 3) && (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32);
+    final pcmOk =
+        (fmt == 1 || fmt == 3) &&
+        (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32);
     final bytesPerSample = bitDepth ~/ 8;
-    final frameBytes = (blockAlign != null && blockAlign > 0) ? blockAlign : bytesPerSample * ch;
+    final frameBytes = (blockAlign != null && blockAlign > 0)
+        ? blockAlign
+        : bytesPerSample * ch;
     final frames = frameBytes > 0 ? dataLen ~/ frameBytes : 0;
     final durationMs = sr > 0 ? (frames * 1000 / sr).round() : null;
     if (!pcmOk || frames == 0) {
@@ -649,7 +757,11 @@ double _sample(Uint8List b, int bits, int fmtTag) {
 /// 手解 AIFF/AIFC PCM（2027-01-01）：FORM/COMM/SSND 大端结构，
 /// 采样率是 80 位扩展浮点。支持 NONE（大端有符号）、sowt（小端）、
 /// fl32/fl64（大端浮点）；压缩型（ima4 等）只报时长/采样率，不冒充波形。
-Future<_WavInfo?> _probeAiffPcm(String path, {int segs = 32, int perSeg = 512}) async {
+Future<_WavInfo?> _probeAiffPcm(
+  String path, {
+  int segs = 32,
+  int perSeg = 512,
+}) async {
   RandomAccessFile? raf;
   try {
     raf = await File(path).open();
@@ -690,7 +802,12 @@ Future<_WavInfo?> _probeAiffPcm(String path, {int segs = 32, int perSeg = 512}) 
       }
       at += 8 + size + (size.isOdd ? 1 : 0);
     }
-    if (channels == null || frames == null || bits == null || sampleRate == null || dataOffset == null || dataLength == null) {
+    if (channels == null ||
+        frames == null ||
+        bits == null ||
+        sampleRate == null ||
+        dataOffset == null ||
+        dataLength == null) {
       return null;
     }
     final ch = channels, sr = sampleRate, bitDepth = bits;
@@ -699,11 +816,23 @@ Future<_WavInfo?> _probeAiffPcm(String path, {int segs = 32, int perSeg = 512}) 
     final bitrate = (sr * bitDepth * ch / 1000).round();
     final bytesPerSample = (bitDepth + 7) ~/ 8;
     final frameBytes = bytesPerSample * ch;
-    final totalFrames = frameBytes > 0 ? math.min(frames, dataLen ~/ frameBytes) : 0;
-    final pcmOk = const {'NONE', 'sowt', 'fl32', 'fl64'}.contains(compression) &&
-        (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32 || bitDepth == 64);
+    final totalFrames = frameBytes > 0
+        ? math.min(frames, dataLen ~/ frameBytes)
+        : 0;
+    final pcmOk =
+        const {'NONE', 'sowt', 'fl32', 'fl64'}.contains(compression) &&
+        (bitDepth == 8 ||
+            bitDepth == 16 ||
+            bitDepth == 24 ||
+            bitDepth == 32 ||
+            bitDepth == 64);
     if (!pcmOk || totalFrames == 0) {
-      return _WavInfo(durationMs: durationMs, sampleRate: sr, channels: ch, bitrateKbps: bitrate);
+      return _WavInfo(
+        durationMs: durationMs,
+        sampleRate: sr,
+        channels: ch,
+        bitrateKbps: bitrate,
+      );
     }
     final peaks = List<int>.filled(segs, 0);
     final peaks01 = List<double>.filled(segs, 0);
@@ -720,7 +849,11 @@ Future<_WavInfo?> _probeAiffPcm(String path, {int segs = 32, int perSeg = 512}) 
       final block = await raf.read(want);
       var peak = 0.0;
       for (var k = 0; k + bytesPerSample <= block.length; k += frameBytes) {
-        final v = _sampleAiff(block.sublist(k, k + bytesPerSample), bitDepth, compression);
+        final v = _sampleAiff(
+          block.sublist(k, k + bytesPerSample),
+          bitDepth,
+          compression,
+        );
         final a = v.abs();
         if (a > peak) peak = a;
         sumSq += v * v;
@@ -809,13 +942,17 @@ Future<String?> _ffmpegExe() async {
       r'C:\ffmpeg\bin\ffmpeg.exe',
       r'C:\Program Files\ffmpeg\bin\ffmpeg.exe',
     ],
-    if (Platform.isMacOS) ...['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+    if (Platform.isMacOS) ...[
+      '/opt/homebrew/bin/ffmpeg',
+      '/usr/local/bin/ffmpeg',
+    ],
     if (Platform.isLinux) '/usr/bin/ffmpeg',
   ];
   for (final c in candidates) {
     try {
-      final r = await Process.run(c, ['-version'])
-          .timeout(const Duration(seconds: 5));
+      final r = await Process.run(c, [
+        '-version',
+      ]).timeout(const Duration(seconds: 5));
       if (r.exitCode == 0) return _ffmpegExeCache = c;
     } catch (_) {}
   }
@@ -830,9 +967,19 @@ Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
   Process? proc;
   try {
     proc = await Process.start(exe, [
-      '-v', 'error', '-i', path,
-      '-map', '0:a:0', '-ac', '1', '-ar', '16000',
-      '-f', 'f32le', '-',
+      '-v',
+      'error',
+      '-i',
+      path,
+      '-map',
+      '0:a:0',
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      '-f',
+      'f32le',
+      '-',
     ]);
     final windows = <double>[];
     var carry = Uint8List(0);
@@ -840,7 +987,12 @@ Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
     var winCount = 0;
     const winSamples = 320; // 0.02s @16k，窗太粗细段只是拉伸
     final done = proc.stdout.listen((chunk) {
-      final buf = carry.isEmpty ? chunk : (BytesBuilder()..add(carry)..add(chunk)).takeBytes();
+      final buf = carry.isEmpty
+          ? chunk
+          : (BytesBuilder()
+                  ..add(carry)
+                  ..add(chunk))
+                .takeBytes();
       final usable = buf.length - (buf.length % 4);
       final bd = ByteData.sublistView(Uint8List.fromList(buf), 0, usable);
       for (var i = 0; i < usable; i += 4) {
@@ -855,11 +1007,13 @@ Future<List<double>?> _ffmpegPeaks(String path, int segs) async {
       carry = Uint8List.fromList(buf.sublist(usable));
     }).asFuture<void>();
     proc.stderr.drain<void>().ignore();
-    final code = await proc.exitCode.timeout(const Duration(seconds: 60),
-        onTimeout: () {
-      proc?.kill();
-      return -1;
-    });
+    final code = await proc.exitCode.timeout(
+      const Duration(seconds: 60),
+      onTimeout: () {
+        proc?.kill();
+        return -1;
+      },
+    );
     await done.timeout(const Duration(seconds: 5), onTimeout: () {});
     if (winCount > 0) windows.add(winPeak.clamp(0.0, 1.0));
     if (code != 0 || windows.isEmpty) return null;

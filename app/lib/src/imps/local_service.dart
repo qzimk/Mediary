@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import '../core/errors/mediary_error.dart';
 import '../plat/net.dart';
 import '../plat/perms.dart';
 
@@ -35,6 +36,12 @@ class LocalService {
   static String? _base;
   static String? _platform;
   static List<int>? _cachedPorts;
+
+  /// 最近一次服务错误（结构化，0.4 迁移）：旧路径仍返回 null/false
+  /// 保行为不变，错误原因收在这里供界面按码分流，不再靠字符串猜。
+  /// 成功请求不清它——它记的是「最近一次失败」，不是当前状态。
+  static MediaryError? lastError;
+
 
   static String? get base => _base;
   static String? get platform => _platform;
@@ -331,7 +338,12 @@ class LocalService {
     if (!await probe()) return null;
     final result =
         await httpText(fileUrl(absPath), timeout: const Duration(seconds: 15));
-    if (result == null || result.status != 200) return null;
+    if (result == null) return null;
+    if (result.status != 200) {
+      lastError =
+          MediaryError.fromServiceResponse(result.status, result.body);
+      return null;
+    }
     return result.body;
   }
 
@@ -392,11 +404,23 @@ class LocalService {
   /// 服务端 isolate/ffmpeg 解析+落盘缓存，应用主线程只等结果。
   /// null = 解析不出/服务未连，影幕退回索引 32 段包络。
   static Future<List<double>?> waveOf(String absPath, {int segs = 4096}) async {
-    if (!await probe()) return null;
-    var text = await _getText(
-        '$_base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
+    final r = await waveProbe(absPath, segs: segs);
+    return r.peaks;
+  }
+
+  /// 波形探针定论语义（2027-01-01 解码失败状态）：200 有峰值、
+  /// 204 服务端解析不出（坏文件/无 ffmpeg）都是结论 settled=true；
+  /// 服务未连/超时/旧服务无此端点是没问到 settled=false，不许把
+  /// 「没问到」当解码失败判死，与 coverOf 同口径。
+  static Future<({bool settled, List<double>? peaks})> waveProbe(
+      String absPath,
+      {int segs = 4096}) async {
+    if (!await probe()) return (settled: false, peaks: null);
+    Future<HttpText?> ask(String base) => httpText(
+        '$base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
         timeout: const Duration(seconds: 45));
-    if (text == null) {
+    var result = await ask(_base!);
+    if (result == null || (result.status != 200 && result.status != 204)) {
       // 多个旧服务进程抢端口时，探活可能钉在没有 /api/wave 的旧进程上。
       // 逐端口找能回波形的那个，并把 _base 切过去，后续请求不再走旧的。
       for (final port in ports) {
@@ -405,26 +429,31 @@ class LocalService {
         final health = await _getText('$base/api/health',
             timeout: const Duration(milliseconds: 900));
         if (health == null || !health.contains('"$tag"')) continue;
-        text = await _getText(
-            '$base/api/wave?p=${Uri.encodeComponent(absPath)}&segs=$segs',
-            timeout: const Duration(seconds: 45));
-        if (text != null) {
+        result = await ask(base);
+        if (result != null && (result.status == 200 || result.status == 204)) {
           _base = base;
           _cachedPorts = [port];
           break;
         }
       }
     }
-    if (text == null) return null;
+    if (result == null) return (settled: false, peaks: null);
+    if (result.status == 204) return (settled: true, peaks: null);
+    if (result.status != 200) return (settled: false, peaks: null);
     try {
-      final m = _decodeObject(text);
+      final m = _decodeObject(result.body);
       final raw = m['peaks'];
-      if (raw is! List || raw.isEmpty) return null;
-      return [
-        for (final v in raw) ((v as num).toDouble()).clamp(0.0, 1.0),
-      ];
+      if (raw is! List || raw.isEmpty) {
+        return (settled: true, peaks: null);
+      }
+      return (
+        settled: true,
+        peaks: [
+          for (final v in raw) ((v as num).toDouble()).clamp(0.0, 1.0),
+        ],
+      );
     } catch (_) {
-      return null;
+      return (settled: false, peaks: null);
     }
   }
 
@@ -432,7 +461,12 @@ class LocalService {
     // 无超时 = 服务假死时无限等待，所有路径默认 8 秒封顶。
     final result =
         await httpText(url, timeout: timeout ?? const Duration(seconds: 8));
-    if (result == null || result.status != 200) return null;
+    if (result == null) return null;
+    if (result.status != 200) {
+      lastError =
+          MediaryError.fromServiceResponse(result.status, result.body);
+      return null;
+    }
     return result.body;
   }
 }

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 common.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -721,6 +728,10 @@ class _MiniThumbState extends State<MiniThumb>
           // _failed 不置终态，占位继续；多次失败后标注无法解码。
           _failTries++;
           if (mounted) setState(() => _failed = false);
+          // 多次失败后落应用回退图标（2027-01-01 全系统审计）：工程
+          // RAW/VVC 等无解码格式帧永远出不来，骨架+重试中不是终态；
+          // 图标面出现后仍慢速重试，帧到了即替换（_bytes 优先渲染）。
+          if (_failTries >= 6) _fetchIcon(item);
           _scheduleMustRetry();
         } else if (result.bytes == null &&
             item.kind != MediaKind.audio &&
@@ -766,15 +777,13 @@ class _MiniThumbState extends State<MiniThumb>
   /// 负缓存 60 秒后必须重试（.sesx 一直占位不回退 AU 图标的根源，
   /// 2026-12-28）。有界重试 3 次，间隔盖过负缓存。
   void _fetchIcon(MediaItem item) {
-    // 必出格式不落应用图标（2026-12-31 业主定，含音频/视频旧规）：
-    // 可见期间退避重试取图，见 _scheduleMustRetry。
-    if (item.mustThumb ||
-        item.kind == MediaKind.audio ||
-        item.kind == MediaKind.video) {
-      return;
-    }
+    // 必出格式先重试取图（2026-12-31 业主定）；但多次失败定论无
+    // 解码后须落应用回退图标（2027-01-01 全系统审计，工程 RAW 等），
+    // 不许骨架无限。音频走波形卡不进 MiniThumb，仍不取图标。
+    if (item.kind == MediaKind.audio) return;
+    if (item.mustThumb && _failTries < 6) return;
     unawaited(() async {
-      final icon = await widget.thumbs.appIconFor(item.ext);
+      final icon = await widget.thumbs.appIconFor(item.formatExt);
       if (!mounted || item.id != widget.item.id) return;
       if (icon != null) {
         setState(() => _iconBytes = icon);
@@ -934,7 +943,7 @@ class _MiniThumbState extends State<MiniThumb>
         else if (_iconBytes != null)
           // 与 ContentThumb 同口径走 AppIconFace：扩展名条带与图标硬分界。
           AppIconFace(
-            ext: widget.item.ext,
+            ext: widget.item.formatExt,
             icon: Image.memory(
               _iconBytes!,
               fit: BoxFit.contain,
@@ -945,30 +954,13 @@ class _MiniThumbState extends State<MiniThumb>
         else if (_waiting)
           // 能出缩略图：骨架占位等它来替；定论出不来：内置真应用图标。
           // 必出格式多次失败仍重试，标注无法解码不冒充应用图标收场。
-          if (_thumbConcluded)
+          if (_thumbConcluded ||
+              (widget.item.mustThumb && _failTries >= 6))
+            // 定论无图/多次失败无解码：应用回退图标（音视频→VLC 真图），
+            // 后台仍慢速重试取帧，到了替换图标。
             BundledAppIcon(item: widget.item)
           else ...[
             MediaPlaceholder(item: widget.item),
-            if (widget.item.mustThumb && _failTries >= 6)
-              Positioned(
-                left: 6,
-                right: 6,
-                bottom: 6,
-                child: Center(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Pal.mediaWellSoft,
-                      borderRadius: BorderRadius.circular(Radii.pill),
-                    ),
-                    child: Text('缩略图无法生成 · 重试中',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Tx.faint.copyWith(color: Pal.text2)),
-                  ),
-                ),
-              ),
           ],
       ],
     );

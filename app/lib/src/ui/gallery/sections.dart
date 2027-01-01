@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：日期分组：头、行式对齐、双击判定
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 日期分组：头、行式对齐、双击判定
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -49,14 +56,14 @@ class _SectionBlockState extends State<SectionBlock> {
       if (row.isEmpty) return;
       rows.add(_JustifiedRow(row, h, [
         for (final it in row)
-          h * (it.aspect ?? defaultAspect(it.kind)).clamp(0.42, 2.1),
+          h * (it.aspect ?? defaultAspect(it.kind, it.ext)).clamp(0.42, 2.1),
       ]));
       row = <MediaItem>[];
       sumAspect = 0;
     }
 
     for (final item in widget.section.items) {
-      final aspect = (item.aspect ?? defaultAspect(item.kind)).clamp(0.42, 2.1);
+      final aspect = (item.aspect ?? defaultAspect(item.kind, item.ext)).clamp(0.42, 2.1);
       final n = row.length + 1;
       final h = (width - gap * (n - 1)) / (sumAspect + aspect);
       row.add(item);
@@ -213,12 +220,13 @@ double audioWidthOf(MediaItem item) {
 double audioAspectOf(MediaItem item) => 1.9;
 
 /// aspect = 宽/高（w/h），与索引/ThumbResult/几何统一（2026-12-31）。
-double defaultAspect(MediaKind kind) => switch (kind) {
-      MediaKind.image => 1.39,
-      MediaKind.svg => 1.25,
-      MediaKind.video => 1.78,
-      MediaKind.audio => 1.0,
-      MediaKind.pdf => 0.76,
+double defaultAspect(MediaKind kind, [String ext = '']) => ext == 'pdf'
+    ? 0.76 // PDF 收入文档后默认比例仍是纸张竖版
+    : switch (kind) {
+        MediaKind.image => 1.39,
+        MediaKind.svg => 1.25,
+        MediaKind.video => 1.78,
+        MediaKind.audio => 1.0,
       MediaKind.markdown ||
       MediaKind.text ||
       MediaKind.code ||

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：用有界实体卡片呈现全库虚拟网格。
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：实体卡片数与帧内工作必须有界，禁止退化为全库 Widget 或全量同步布局。
+// 回归：flutter test --no-pub test/virtual_grid_widget_test.dart test/gallery_geometry_test.dart。
+// END CONTRACT
+
 /// 全量虚拟网格：稳定几何计划 + 视口卡片实体化。
 ///
 /// 不再让 SliverList 管理巨大占位带，也不在滚动监听里迁移数据窗口。
@@ -368,7 +375,7 @@ class _VirtualGridState extends State<VirtualGrid> {
       final audio = item.kind == MediaKind.audio;
       // 同一个「比例回退」原来在下面算了两遍（行比例和列比例各一次），
       // 14.7 万条就是 14.7 万次多余的分支与查表。
-      final fallbackAspect = item.aspect ?? defaultAspect(item.kind);
+      final fallbackAspect = item.aspect ?? defaultAspect(item.kind, item.ext);
       audioFlags[i] = audio ? 1 : 0;
       rowAspects[i] = audio
           ? audioAspectOf(item).clamp(0.55, 4.2)

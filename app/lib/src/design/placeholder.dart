@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 placeholder.dart 已声明的公开接口及其现有单一职责。
+// 边界：只放设计令牌与通用视觉原语，不承载业务状态或文件访问。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import '../models.dart';
@@ -87,7 +94,7 @@ class MediaPlaceholder extends StatelessWidget {
                         // 字号与 AppIconFace 小卡条带同档 9，不再只画图标。
                         if (item!.ext.isNotEmpty) ...[
                           SizedBox(height: small ? 3 : 6),
-                          Text(item!.ext.toUpperCase(),
+                          Text(item!.formatLabel,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -119,8 +126,18 @@ class BundledAppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ext = item.ext.toLowerCase();
-    final app = kExtStandardApp[ext];
+    // 图标与条带文字读真格式：.mp4 里是 M4V 就按 M4V 找图标/写字。
+    final ext = item.formatExt;
+    // 音视频定论出不来帧/波形时的应用回退（2027-01-01 全系统审计）：
+    // 此前 kExtStandardApp 无一音视频条目，vlc.png 打包了却永远用不上，
+    // 工程 RAW 等无解码格式只能停骨架。默认仍帧/波形优先（业主定），
+    // 这里只在调用方已定论无图时出现。
+    final app = kExtStandardApp[ext] ??
+        (item.kind == MediaKind.video || item.kind == MediaKind.audio
+            ? 'vlc'
+            : item.kind == MediaKind.image
+                ? 'photos'
+                : null);
     final asset = app == null ? null : kBundledAppIconAsset[app];
     if (asset == null) return MediaPlaceholder(item: item);
     return AppIconFace(

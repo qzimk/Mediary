@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：装配 Flutter 桌面入口、全局止损、调度与外壳。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不得移除冷启动安静期、imageCache 上限、RSS 探测或原生崩溃取证。
+// 回归：flutter analyze --no-pub；test/run_all.ps1 与冷启动、滚动压测。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -12,6 +19,8 @@ import 'src/design/palette.dart';
 import 'src/design/theme_controller.dart';
 import 'src/design/tokens.dart';
 import 'src/library.dart';
+import 'src/core/cloud/cloud_provider.dart';
+import 'src/core/errors/mediary_error.dart';
 import 'src/core/library/storage_source.dart';
 import 'src/meta/edit.dart';
 import 'src/models.dart';
@@ -34,6 +43,7 @@ import 'src/plat/trace.dart';
 import 'src/plat/tray.dart';
 import 'src/ui/common.dart';
 import 'src/ui/feature_preview.dart';
+import 'src/ui/webdav_dialog.dart';
 import 'src/ui/context_menu.dart';
 import 'src/ui/file_panel.dart';
 import 'src/ui/gallery.dart';
@@ -192,9 +202,11 @@ void main(List<String> args) {
     // 不再交付帧——两者的修法完全相反，没有这一行只能猜。
     Timer.periodic(const Duration(seconds: 2), (_) {
       final s = SchedulerBinding.instance;
-      traceLog('PROBE life=${s.lifecycleState} frames=${s.framesEnabled}'
-          ' sched=${s.hasScheduledFrame ? 1 : 0}'
-          ' trans=${s.transientCallbackCount}');
+      traceLog(
+        'PROBE life=${s.lifecycleState} frames=${s.framesEnabled}'
+        ' sched=${s.hasScheduledFrame ? 1 : 0}'
+        ' trans=${s.transientCallbackCount}',
+      );
     });
     // 心跳：250ms 一次。若某一跳迟到很久，说明 UI 线程被同步任务堵住了。
     var last = DateTime.now();
@@ -212,7 +224,8 @@ void main(List<String> args) {
       }
       if (gap > 600)
         traceLog(
-            'STALL ${gap}ms phase=${tracePhase.isEmpty ? '-' : tracePhase}');
+          'STALL ${gap}ms phase=${tracePhase.isEmpty ? '-' : tracePhase}',
+        );
     });
   }
   // 首帧之前就按窗口给 grid 面估一个成品宽度：第一屏的缩略图在卡片完成
@@ -223,8 +236,13 @@ void main(List<String> args) {
   // 有它就开机直接落到那个文件的预览（见 `_ShellState.openPath`），没有就是
   // 普通启动。浏览器端这条永远是 null。
   final startupFile = startupFileFromArgs(args);
-  runApp(a11yGuardedRoot(ShotServer(
-      child: FrameProbe(child: MediaryApp(initialFile: startupFile)))));
+  runApp(
+    a11yGuardedRoot(
+      ShotServer(
+        child: FrameProbe(child: MediaryApp(initialFile: startupFile)),
+      ),
+    ),
+  );
   // 音频内核预热：首帧之后再建（见 `prewarmAudioEngine` 的注释）。早于首帧会
   // 和首屏抢时间，晚到用户点开音频就等于没做——1.5 秒是「骨架已经铺上、用户
   // 还没开始操作」的那段窗口。
@@ -273,11 +291,12 @@ String _pt(PointerEvent e) =>
 /// 未缩放宽排版再放大，右/下直接怼出窗口（140%/175% 实测）。
 /// Align 把约束松开，SizedBox 才真按缩小后的逻辑尺寸排版重排。
 class UiScale extends StatelessWidget {
-  const UiScale(
-      {super.key,
-      required this.scale,
-      this.debugTextScale,
-      required this.child});
+  const UiScale({
+    super.key,
+    required this.scale,
+    this.debugTextScale,
+    required this.child,
+  });
   final double scale;
   final double? debugTextScale;
   final Widget child;
@@ -399,8 +418,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           for (final c in ThemeChoice.values) {
             if (c.id == v) themeController.set(c);
           }
-          traceLog('DBG theme=${themeController.choice.id} '
-              'palette=${themeController.palette.name}');
+          traceLog(
+            'DBG theme=${themeController.choice.id} '
+            'palette=${themeController.palette.name}',
+          );
         } else if (line.startsWith('textscale=')) {
           // 字号验收：把全局 textScaler 钉到指定倍率（1 = 正常，2 = 200%）。
           final v = double.tryParse(line.substring(10).trim());
@@ -409,46 +430,54 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         } else if (line == 'demo=1') {
           // 取图用：载入示例库并直接切到「示例库」这页。截图要对着同一批素材，
           // 不受本机索引内容与修改时间排序影响。
-          unawaited(lib.loadDemo().then((_) {
-            // 注意是 sources 不是存储源清单：这里要的正是示例库那个来源。
-            for (final s in lib.sources) {
-              if (s.isDemo) {
-                final p = 'source:${s.id}';
-                lib.setPage(p);
-                // 取图脚本靠这行拿到示例库的页面 id，直接切过去。
-                traceLog('DBG demo page=$p');
-                break;
+          unawaited(
+            lib.loadDemo().then((_) {
+              // 注意是 sources 不是存储源清单：这里要的正是示例库那个来源。
+              for (final s in lib.sources) {
+                if (s.isDemo) {
+                  final p = 'source:${s.id}';
+                  lib.setPage(p);
+                  // 取图脚本靠这行拿到示例库的页面 id，直接切过去。
+                  traceLog('DBG demo page=$p');
+                  break;
+                }
               }
-            }
-          }));
+            }),
+          );
           traceLog('DBG demo requested');
         } else if (line.startsWith('focus=')) {
           // 手动起/停一个焦点：验证「焦点在时 visible/bulk 真的归零」。
           final v = line.substring(6).trim();
           _manualFocus?.end();
-          _manualFocus =
-              v == 'on' ? TaskScheduler.instance.beginFocus('manual') : null;
+          _manualFocus = v == 'on'
+              ? TaskScheduler.instance.beginFocus('manual')
+              : null;
           traceLog(
-              'DBG focus manual=${_manualFocus != null} active=${TaskScheduler.instance.hasFocus}');
+            'DBG focus manual=${_manualFocus != null} active=${TaskScheduler.instance.hasFocus}',
+          );
         } else if (line == 'pace=1') {
           // 一行读数：焦点、各档实际并发、构视图走到哪、缓存命中几次。
-          traceLog('DBG pace focus=${TaskScheduler.instance.hasFocus ? 1 : 0} '
-              'vis=${TaskScheduler.instance.limitOf(TaskTier.visible)} '
-              'bulk=${TaskScheduler.instance.limitOf(TaskTier.bulk)} '
-              'stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()} '
-              'cache=${lib.viewCacheHits} loading=${lib.viewLoading ? 1 : 0} '
-              'q="${lib.query}" total=${lib.filteredTotal}');
+          traceLog(
+            'DBG pace focus=${TaskScheduler.instance.hasFocus ? 1 : 0} '
+            'vis=${TaskScheduler.instance.limitOf(TaskTier.visible)} '
+            'bulk=${TaskScheduler.instance.limitOf(TaskTier.bulk)} '
+            'stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()} '
+            'cache=${lib.viewCacheHits} loading=${lib.viewLoading ? 1 : 0} '
+            'q="${lib.query}" total=${lib.filteredTotal}',
+          );
         } else if (line.startsWith('preempt=')) {
           // 起焦点 → 等 N ms → 收掉，前后各打一行 stage/pct。
           // 「焦点期构视图推进了多少」就是这两行之差。
           final ms = int.tryParse(line.substring(8).trim()) ?? 300;
           final h = TaskScheduler.instance.beginFocus('manual');
           traceLog(
-              'DBG preempt start ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+            'DBG preempt start ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}',
+          );
           Timer(Duration(milliseconds: ms), () {
             h.end();
             traceLog(
-                'DBG preempt end ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}');
+              'DBG preempt end ms=$ms stage=${lib.viewStage} pct=${(lib.viewProgress * 100).round()}',
+            );
           });
         } else if (line.startsWith('muterule=')) {
           final rest = line.substring(9).trim();
@@ -458,7 +487,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
             final pat = rest.substring(cut + 1);
             lib.addMuteRule(pat, byName: scope == 'name');
             traceLog(
-                'DBG muterule scope=$scope pat=$pat muted=${lib.mutedTotal} inView=${lib.mutedInView}');
+              'DBG muterule scope=$scope pat=$pat muted=${lib.mutedTotal} inView=${lib.mutedInView}',
+            );
           }
         } else if (line.startsWith('mute=')) {
           // 沉底开关：取证要能证明「不关注目录的文件确实还在，只是排在末尾」。
@@ -466,11 +496,13 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           if (m == 'inline' && lib.muteSink) lib.toggleMuteSink();
           if (m == 'sink' && !lib.muteSink) lib.toggleMuteSink();
           traceLog(
-              'DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}');
+            'DBG mute sink=${lib.muteSink} mutedTotal=${lib.mutedTotal} inView=${lib.mutedInView}',
+          );
         } else if (line.startsWith('step=')) {
           // 预览里连按 N 次「下一张」。
-          Shell.debugStepPreview
-              ?.call(int.tryParse(line.substring(5).trim()) ?? 1);
+          Shell.debugStepPreview?.call(
+            int.tryParse(line.substring(5).trim()) ?? 1,
+          );
         } else if (line == 'openvideo') {
           Shell.debugOpenFirstVideo?.call();
         } else if (line.startsWith('openfirst=')) {
@@ -486,19 +518,22 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           final v = line.substring(10).trim();
           Shell.debugSetInspector?.call(v != 'closed');
           traceLog(
-              'DBG inspector cmd=$v ready=${Shell.debugSetInspector != null}');
+            'DBG inspector cmd=$v ready=${Shell.debugSetInspector != null}',
+          );
         } else if (line.startsWith('inspectorw=')) {
           // 信息面板宽度：取 264 / 560 两档的截图时用。
           final w = double.tryParse(line.substring(11).trim());
           if (w != null) Shell.debugSetInspectorWidth?.call(w);
           traceLog(
-              'DBG inspectorw cmd=$w ready=${Shell.debugSetInspectorWidth != null}');
+            'DBG inspectorw cmd=$w ready=${Shell.debugSetInspectorWidth != null}',
+          );
         } else if (line.startsWith('railw=')) {
           // 灯箱右栏宽度：取 220 / 268 两档的截图时用。
           final w = double.tryParse(line.substring(6).trim());
           if (w != null) PreviewOverlay.debugSetRailWidth?.call(w);
           traceLog(
-              'DBG railw cmd=$w ready=${PreviewOverlay.debugSetRailWidth != null}');
+            'DBG railw cmd=$w ready=${PreviewOverlay.debugSetRailWidth != null}',
+          );
         } else if (line == 'info=panel') {
           // 面板顶部「信息」那颗按钮：滚到元数据区并聚焦第一个可写字段。
           // 按钮坐标会随窗口/DPI 漂移，这里调的是同一个处理函数。
@@ -511,7 +546,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
           // 页面回退：回归脚本要能验「点了侧栏、按了回退，回到原来那页」。
           final ok = lib.goBack();
           traceLog(
-              'DBG back cmd ok=$ok page=${lib.page} depth=${lib.navDepth}');
+            'DBG back cmd ok=$ok page=${lib.page} depth=${lib.navDepth}',
+          );
         } else if (line.startsWith('stat=')) {
           // 分段帧统计：测试用「先标记、只做滚动、再标记」把进页重建和
           // 持续交互分开量，避免一次性重建被算进滚动预算。
@@ -635,7 +671,9 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
     final href = Uri.base.toString();
     if (href.contains('demo=1')) {
       Future<void>.delayed(
-          const Duration(milliseconds: 300), () => lib.loadDemo());
+        const Duration(milliseconds: 300),
+        () => lib.loadDemo(),
+      );
     }
     // 托盘常驻：关窗只是收进托盘，真正退出走托盘菜单。菜单里的「暂停索引」
     // 直接打服务端的暂停开关——索引是服务进程的活，界面只是个遥控器。
@@ -723,7 +761,8 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
         lib.notify();
         break;
       }
-      lib.localScanning = !state.isTerminal || state.queuedDrives.isNotEmpty;
+      lib.localScanning =
+          !state.isTerminal || state.queuedDrives.isNotEmpty;
       lib.localNote = lib.stableScanNote(state);
       lib.notify();
       if (state.isTerminal && state.queuedDrives.isEmpty) break;
@@ -766,7 +805,7 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
             _debugTextScale,
             mq.padding,
             mq.viewInsets,
-            identityHashCode(child)
+            identityHashCode(child),
           );
           if (_scaleCacheKey == cacheKey && _scaleCacheChild != null) {
             return _scaleCacheChild!;
@@ -803,11 +842,10 @@ class _MediaryAppState extends State<MediaryApp> with WidgetsBindingObserver {
 
   /// 全局旁听「用户正在动手」：按下和滚轮都算。后台批量任务据此让路。
   Widget _shell() => Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (_) => TaskScheduler.instance.noteInteraction(),
-        onPointerSignal: (_) => TaskScheduler.instance.noteInteraction(),
-        child: WindowResizeFrame(
-            child: Shell(
-                lib: lib, thumbs: thumbs, initialFile: widget.initialFile)),
-      );
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => TaskScheduler.instance.noteInteraction(),
+    onPointerSignal: (_) => TaskScheduler.instance.noteInteraction(),
+    child: WindowResizeFrame(
+        child: Shell(lib: lib, thumbs: thumbs, initialFile: widget.initialFile)),
+  );
 }

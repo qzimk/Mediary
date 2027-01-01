@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Web 实现：真正的 DOM 元素 + platform view。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// Web 实现：真正的 DOM 元素 + platform view。
 ///
 /// 这里的每个 `host*` 都返回一个已注册的 view type，调用方丢给
@@ -70,7 +77,7 @@ String? hostPdf({required String url, required Uint8List bytes}) {
       iframe.style.width = '100%';
       iframe.style.height = '100%';
       iframe.style.border = 'none';
-      iframe.style.background = '#16191D';
+      iframe.style.background = '#181818';
       final payload = base64Encode(bytes);
       iframe.onload = ((web.Event e) {
         final win = iframe.contentWindow;
@@ -86,7 +93,7 @@ String? hostPdf({required String url, required Uint8List bytes}) {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#16191D';
+    iframe.style.background = '#181818';
     return _register(iframe);
   } catch (_) {
     return null;
@@ -102,7 +109,7 @@ String? hostHtmlDocument(String html, {String sandbox = ''}) {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#0d1014';
+    iframe.style.background = '#101010';
     return _register(iframe);
   } catch (_) {
     return null;
@@ -118,7 +125,7 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
-    iframe.style.background = '#0d1014';
+    iframe.style.background = '#101010';
     iframe.style.pointerEvents = 'none';
     iframe.addEventListener(
       'load',
@@ -144,11 +151,15 @@ String? hostHtmlProbing(String html, {required void Function(bool painted) onPai
   }
 }
 
+/// 浏览器里解码器由 `<audio>` 元素自己管，没有「先装载内核」这一步。
+void prewarmAudioEngine() {}
+
 AudioClip? openAudioClip(
   String url, {
   double volume = 1,
   List<double> equalizer = const <double>[],
   bool dedicated = false,
+  void Function()? onError,
 }) {
   try {
     final el = web.HTMLAudioElement();
@@ -157,6 +168,11 @@ AudioClip? openAudioClip(
     el.volume = volume;
     el.style.display = 'none';
     web.document.body?.append(el);
+    // 解码失败回传（2027-01-01）：error 事件即浏览器解不出。
+    if (onError != null) {
+      el.addEventListener(
+          'error', ((web.Event _) => onError()).toJS);
+    }
     return AudioClip(
       play: () async {
         try {
@@ -260,4 +276,13 @@ Future<void> openHtmlInNewWindow(String html) async {
 Future<bool> openItemExternally(String? absPath) async {
   if (absPath == null || absPath.isEmpty) return false;
   return openWithSystem(absPath);
+}
+
+/// Web 没有「资源管理器」与系统「打开方式」，明确返回不支持。
+Future<ExternalOpenResult> revealInFileManager(String? absPath) async {
+  return ExternalOpenResult.unsupported;
+}
+
+Future<ExternalOpenResult> openWithOtherApp(String? absPath) async {
+  return ExternalOpenResult.unsupported;
 }
