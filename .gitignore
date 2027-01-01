@@ -65,7 +65,7 @@ _trace.enabled
 # 一次性取证目录（截图批次、探针、源码备份）
 /shots/
 /_scope_probe/
-.backup-*/
+/.backup-*/
 
 # app 侧的一次性草稿（`/_*.txt` 只匹配根目录，这里单独写）
 /app/_*.txt
