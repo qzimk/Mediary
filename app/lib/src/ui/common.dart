@@ -1256,6 +1256,10 @@ class FieldInput extends StatelessWidget {
     this.onSubmitted,
     this.cursorColor,
     this.keyboardType,
+    this.fontSize = kFieldFontSize,
+    this.autofocus = false,
+    this.readOnly = false,
+    this.onTapOutside,
   });
 
   final TextEditingController controller;
@@ -1268,15 +1272,22 @@ class FieldInput extends StatelessWidget {
   final Color? cursorColor;
   final TextInputType? keyboardType;
 
+  /// 字号（默认搜索框档）。表格活动编辑用格内 11.5，避免进编辑跳字号；
+  /// 行盒/墨迹校正按此比例缩放，口径仍只有这一份（2027-01-01）。
+  final double fontSize;
+  final bool autofocus;
+  final bool readOnly;
+  final void Function(PointerDownEvent)? onTapOutside;
+
   @override
   Widget build(BuildContext context) {
     // 行盒与墨迹校正都跟字号一起放大：行盒由 kFieldFontSize 的**实际**缩放后
     // 尺寸算出，校正量按同一个比例线性放大（墨迹偏移是字体的几何属性，正比于
     // 字号）。字被放大而这两个数不动，就是「搜索框上下裁字」的成因。
-    final scaledFont = MediaQuery.textScalerOf(context).scale(kFieldFontSize);
+    final scaledFont = MediaQuery.textScalerOf(context).scale(fontSize);
     final ratio = scaledFont / kFieldFontSize;
     TextStyle metrics(TextStyle? base) => (base ?? Tx.dim).copyWith(
-          fontSize: kFieldFontSize,
+          fontSize: fontSize,
           height: kFieldLineHeight,
           leadingDistribution: TextLeadingDistribution.even,
         );
@@ -1294,14 +1305,17 @@ class FieldInput extends StatelessWidget {
           onChanged: onChanged,
           onSubmitted: onSubmitted,
           keyboardType: keyboardType,
+          autofocus: autofocus,
+          readOnly: readOnly,
+          onTapOutside: onTapOutside,
           cursorColor: cursorColor ?? Pal.accent,
           // 内容高度由行盒决定，剩下的高度交给对齐（见 [FieldBox] 的说明）。
           textAlignVertical: TextAlignVertical.center,
           // 行盒钉死：不钉的话实际行高由字体度量（中文字体常见 1.34em）说了算，
           // 壳里剩下的余量就全堆在字的一侧。forceStrutHeight + even 让行盒严格
           // 等于 1.2em、多出来的行距上下均分，剩下的偏差再交给墨迹校正。
-          strutStyle: const StrutStyle(
-            fontSize: kFieldFontSize,
+          strutStyle: StrutStyle(
+            fontSize: fontSize,
             height: kFieldLineHeight,
             forceStrutHeight: true,
             leadingDistribution: TextLeadingDistribution.even,

@@ -139,15 +139,17 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
     meta = null;
   }
 
-  if (ext == 'wav') {
-    final pcm = await _probeWavPcm(path);
+  if (ext == 'wav' || ext == 'aiff' || ext == 'aif') {
+    // AIFF 与 WAV 同为 PCM 容器（2027-01-01 业主定配解码器）：索引期
+    // 直接解包络/响度/时长，不借 ffmpeg、不等播放。
+    final pcm = ext == 'wav' ? await _probeWavPcm(path) : await _probeAiffPcm(path);
     if (pcm != null) {
       meta ??= AudioMeta.durationOnly(pcm.durationMs);
       // WAV 的时长由头里的字节数算，比标签可靠，直接覆盖。
       meta = AudioMeta(
         durationMs: pcm.durationMs ?? meta.durationMs,
         sampleRate: meta.sampleRate ?? pcm.sampleRate,
-        bitrateKbps: meta.bitrateKbps,
+        bitrateKbps: meta.bitrateKbps ?? pcm.bitrateKbps,
         channels: meta.channels ?? pcm.channels,
         title: meta.title,
         artist: meta.artist,
@@ -162,7 +164,7 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   // 标签里读不到时长（duration=0），但码率还在。按「字节 × 8 ÷ kbps」估一个：
   // 误差主要来自 ID3/封面占的几十 KB，几秒量级，总比卡上空白强，也绝不覆盖已有的准确值。
   final known = meta?.durationMs ?? 0;
-  if (ext != 'wav' && known <= 0) {
+  if (ext != 'wav' && ext != 'aiff' && ext != 'aif' && known <= 0) {
     final br = meta?.bitrateKbps;
     if (br != null && br >= 8) {
       try {
@@ -378,7 +380,8 @@ String? _clean(String? s) {
 }
 
 class _WavInfo {
-  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave, this.peaks});
+  const _WavInfo({this.durationMs, this.sampleRate, this.channels, this.loudness, this.wave, this.peaks, this.bitrateKbps});
+  final int? bitrateKbps;
   final int? durationMs;
   final int? sampleRate;
   final int? channels;
@@ -518,14 +521,152 @@ double _sample(Uint8List b, int bits, int fmtTag) {
       return 0.0;
   }
 }
+
+/// 手解 AIFF/AIFC PCM（2027-01-01）：FORM/COMM/SSND 大端结构，
+/// 采样率是 80 位扩展浮点。支持 NONE（大端有符号）、sowt（小端）、
+/// fl32/fl64（大端浮点）；压缩型（ima4 等）只报时长/采样率，不冒充波形。
+Future<_WavInfo?> _probeAiffPcm(String path, {int segs = 32, int perSeg = 512}) async {
+  RandomAccessFile? raf;
+  try {
+    raf = await File(path).open();
+    final len = await raf.length();
+    final head = await raf.read(12);
+    if (head.length < 12) return null;
+    if (String.fromCharCodes(head.sublist(0, 4)) != 'FORM') return null;
+    final form = String.fromCharCodes(head.sublist(8, 12));
+    if (form != 'AIFF' && form != 'AIFC') return null;
+    int? channels, frames, bits, sampleRate;
+    var compression = 'NONE';
+    int? dataOffset, dataLength;
+    var at = 12;
+    while (at + 8 <= len) {
+      await raf.setPosition(at);
+      final hdr = await raf.read(8);
+      if (hdr.length < 8) break;
+      final id = String.fromCharCodes(hdr.sublist(0, 4));
+      final size = ByteData.sublistView(hdr).getUint32(4);
+      if (id == 'COMM') {
+        final c = await raf.read(math.min(size, 64));
+        if (c.length < 18) return null;
+        final bd = ByteData.sublistView(c);
+        channels = bd.getInt16(0);
+        frames = bd.getUint32(2);
+        bits = bd.getInt16(6);
+        sampleRate = _extended80(c.sublist(8, 18)).round();
+        if (form == 'AIFC' && c.length >= 22) {
+          compression = String.fromCharCodes(c.sublist(18, 22));
+        }
+      } else if (id == 'SSND') {
+        final c = await raf.read(8);
+        if (c.length < 8) return null;
+        final offset = ByteData.sublistView(c).getUint32(0);
+        dataOffset = at + 8 + 8 + offset;
+        dataLength = math.min(size - 8 - offset, len - dataOffset);
+        if (channels != null) break;
+      }
+      at += 8 + size + (size.isOdd ? 1 : 0);
+    }
+    if (channels == null || frames == null || bits == null || sampleRate == null || dataOffset == null || dataLength == null) {
+      return null;
+    }
+    final ch = channels, sr = sampleRate, bitDepth = bits;
+    final dataAt = dataOffset, dataLen = dataLength;
+    final durationMs = sr > 0 ? (frames * 1000 / sr).round() : null;
+    final bitrate = (sr * bitDepth * ch / 1000).round();
+    final bytesPerSample = (bitDepth + 7) ~/ 8;
+    final frameBytes = bytesPerSample * ch;
+    final totalFrames = frameBytes > 0 ? math.min(frames, dataLen ~/ frameBytes) : 0;
+    final pcmOk = const {'NONE', 'sowt', 'fl32', 'fl64'}.contains(compression) &&
+        (bitDepth == 8 || bitDepth == 16 || bitDepth == 24 || bitDepth == 32 || bitDepth == 64);
+    if (!pcmOk || totalFrames == 0) {
+      return _WavInfo(durationMs: durationMs, sampleRate: sr, channels: ch, bitrateKbps: bitrate);
+    }
+    final peaks = List<int>.filled(segs, 0);
+    final peaks01 = List<double>.filled(segs, 0);
+    var sumSq = 0.0;
+    var count = 0;
+    for (var s = 0; s < segs; s++) {
+      final segFrames = totalFrames ~/ segs;
+      var startFrame = (totalFrames * s / segs).floor();
+      if (segFrames > perSeg) startFrame += (segFrames - perSeg) ~/ 2;
+      final byteAt = dataAt + startFrame * frameBytes;
+      final want = math.min(perSeg * frameBytes, dataAt + dataLen - byteAt);
+      if (want <= 0) break;
+      await raf.setPosition(byteAt);
+      final block = await raf.read(want);
+      var peak = 0.0;
+      for (var k = 0; k + bytesPerSample <= block.length; k += frameBytes) {
+        final v = _sampleAiff(block.sublist(k, k + bytesPerSample), bitDepth, compression);
+        final a = v.abs();
+        if (a > peak) peak = a;
+        sumSq += v * v;
+        count++;
+      }
+      peaks[s] = (peak * 15).round().clamp(0, 15);
+      peaks01[s] = peak.clamp(0.0, 1.0);
+    }
+    final rms = count > 0 ? math.sqrt(sumSq / count) : 0.0;
+    final dbfs = rms <= 0.000001 ? -100.0 : 20 * (math.log(rms) / math.ln10);
+    final loudness = ((dbfs + 60) / 60 * 100).round().clamp(0, 100);
+    return _WavInfo(
+      durationMs: durationMs,
+      sampleRate: sr,
+      channels: ch,
+      loudness: loudness,
+      wave: peaks.map((e) => e.toRadixString(16)).join(),
+      peaks: peaks01,
+      bitrateKbps: bitrate,
+    );
+  } catch (_) {
+    return null;
+  } finally {
+    await raf?.close();
+  }
+}
+
+/// 80 位 IEEE 扩展浮点（AIFF 采样率）。
+double _extended80(Uint8List b) {
+  final bd = ByteData.sublistView(b);
+  final sign = (b[0] & 0x80) != 0 ? -1.0 : 1.0;
+  final exp = bd.getUint16(0) & 0x7FFF;
+  if (exp == 0) return 0;
+  var mantissa = 0.0;
+  for (var i = 0; i < 8; i++) {
+    mantissa = mantissa * 256 + b[2 + i];
+  }
+  return sign * mantissa / math.pow(2, 63) * math.pow(2, exp - 16383);
+}
+
+double _sampleAiff(Uint8List b, int bits, String compression) {
+  if (compression == 'fl32') {
+    final f = ByteData.sublistView(b).getFloat32(0);
+    return f.isFinite ? f.clamp(-1.0, 1.0) : 0.0;
+  }
+  if (compression == 'fl64') {
+    final f = ByteData.sublistView(b).getFloat64(0);
+    return f.isFinite ? f.clamp(-1.0, 1.0) : 0.0;
+  }
+  final little = compression == 'sowt';
+  int byteAt(int i) => little ? b[b.length - 1 - i] : b[i];
+  var v = 0;
+  for (var i = 0; i < b.length; i++) {
+    v = (v << 8) | byteAt(i);
+  }
+  final signBit = 1 << (bits - 1);
+  if (v & signBit != 0) v -= 1 << bits;
+  return v / signBit;
+}
+
 /// 影幕高密波形（2026-12-28 业主定）：打开影幕即解析，段数远高于索引期
 /// 32 段包络。WAV 直接解 PCM；其它格式借本机 ffmpeg 解码（不内置解码器，
 /// 与网页截图借本机浏览器同一口径），没装 ffmpeg 返回 null，影幕退回
 /// 索引包络。调用方放 isolate / 服务进程跑，不卡应用主线程。
 Future<List<double>?> probeWavePeaks(String path, {int segs = 1024}) async {
   final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
-  if (ext == 'wav') {
-    final info = await _probeWavPcm(path, segs: segs, perSeg: 2048);
+  if (ext == 'wav' || ext == 'aiff' || ext == 'aif') {
+    final info = ext == 'wav'
+        ? await _probeWavPcm(path, segs: segs, perSeg: 2048)
+        : await _probeAiffPcm(path, segs: segs, perSeg: 2048);
     return info?.peaks;
   }
   if (!kAudioExts.contains(ext) && !kVideoAudioExts.contains(ext)) return null;

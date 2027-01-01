@@ -1176,7 +1176,7 @@ const Set<String> _mediaExts = {
   // video
   'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv',
   // audio
-  'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus', 'wma', 'aiff',
+  'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'aif',
   // documents
   'pdf', 'md', 'markdown', 'txt', 'log', 'epub',
   'docx', 'doc', 'rtf', 'xlsx', 'xls', 'pptx', 'ppt', 'pps', 'ppsx', 'key',
@@ -2601,6 +2601,10 @@ const Map<String, String> _mimeByExt = {
   'mkv': 'video/x-matroska',
   'mp3': 'audio/mpeg',
   'wav': 'audio/wav',
+  'aiff': 'audio/aiff',
+  'aif': 'audio/aiff',
+  'oga': 'audio/ogg',
+  'wma': 'audio/x-ms-wma',
   'm4a': 'audio/mp4',
   'aac': 'audio/aac',
   'flac': 'audio/flac',

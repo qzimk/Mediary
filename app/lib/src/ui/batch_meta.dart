@@ -557,7 +557,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
                       border: InputBorder.none,
                       contentPadding: EdgeInsets.zero,
                       hintText: spec.hint ?? '未设置',
-                      hintStyle: TextStyle(fontSize: 10, color: Pal.text4),
+                      // 提示字与值同字体同行高（2027-01-01 全量对齐），裸 10px 必偏。
+                      hintStyle: Tx.faint.copyWith(color: Pal.text4),
                     ),
                     onChanged: (_) => _onFieldManualEdit(spec.field),
                   ),

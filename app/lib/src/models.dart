@@ -97,7 +97,8 @@ const Map<String, String> _extMime = {
   'tiff': 'image/tiff', 'avif': 'image/avif', 'apng': 'image/apng',
   'mp4': 'video/mp4', 'webm': 'video/webm',
   'mov': 'video/quicktime', 'mp3': 'audio/mpeg', 'wav': 'audio/wav',
-  'm4a': 'audio/mp4', 'aac': 'audio/aac', 'm4v': 'video/x-m4v',
+  'm4a': 'audio/mp4', 'aac': 'audio/aac', 'aiff': 'audio/aiff',
+  'aif': 'audio/aiff', 'oga': 'audio/ogg', 'wma': 'audio/x-ms-wma', 'm4v': 'video/x-m4v',
   'ogg': 'audio/ogg', 'flac': 'audio/flac', 'pdf': 'application/pdf',
   'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
   'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
@@ -328,6 +329,7 @@ late final String ext = extOf(name);
         'MKV/WebM' => 'webm',
         'MP3' => 'mp3',
         'WAV' => 'wav',
+        'AIFF' => 'aiff',
         _ => ext,
       };
 
@@ -348,6 +350,7 @@ late final String ext = extOf(name);
     const map = {
       'jpg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP',
       'pdf': 'PDF', 'mp4': 'MP4', 'webm': 'WebM', 'mp3': 'MP3', 'wav': 'WAV',
+      'aiff': 'AIFF',
     };
     return map[f] ?? f.toUpperCase();
   }
@@ -462,7 +465,7 @@ late final String ext = extOf(name);
       return const {'mp4', 'm4v', 'webm', 'ogv'}.contains(ext);
     }
     if (kind == MediaKind.audio) {
-      return const {'mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac'}.contains(ext);
+      return const {'mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'aiff', 'aif'}.contains(ext);
     }
     return false;
   }

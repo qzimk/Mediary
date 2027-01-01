@@ -530,24 +530,18 @@ extension on _TableViewState {
             }
             return KeyEventResult.ignored;
           },
-          child: Row(children: [
+          // 活动编辑全量对齐（2027-01-01 业主定）：提示字/值/光标统一走
+          // FieldInput 行盒+墨迹校正，日历钮与文字同中线；旧版自写
+          // TextField 提示字 11 无行高、值 11.5/1.478，提示比中线矮一截。
+          child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
             Expanded(
-                child: TextField(
+                child: FieldInput(
               controller: e.controller,
               focusNode: e.focus,
               autofocus: true,
               readOnly: e.saving,
-              style:
-                  TextStyle(fontSize: 11.5, height: 17 / 11.5, color: Pal.text),
-              cursorColor: Pal.accent,
-              textAlignVertical: TextAlignVertical.center,
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.zero,
-                hintText: e.saving ? '写入中…' : '填写${e.spec.label}',
-                hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
-              ),
+              fontSize: 11.5,
+              hint: e.saving ? '写入中…' : '填写${e.spec.label}',
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
               onTapOutside: (_) => _commitEdit(),

@@ -58,10 +58,73 @@ void main() {
     expect(await probeAudio(noAudio.path, size: 999 * 1024 * 1024), isNull);
   });
 
+  aiffTests();
   test('MKV 音频 CodecID 头扫描', () async {
     final f = File('${dir.path}/c.mkv');
     await f.writeAsBytes([...'....A_OPUS....'.codeUnits]);
     final m = await probeAudio(f.path, size: 999 * 1024 * 1024);
     expect(m?.hasTrack, isTrue);
+  });
+}
+
+// AIFF 解码回归（2027-01-01）：合成 FORM/AIFF 16bit 立体声，
+// 索引探针须给时长/采样率/声道/波形/响度，高密波形不借 ffmpeg。
+Future<File> fakeAiff(Directory dir, String name) async {
+  final frames = 44100;
+  final ssnd = BytesBuilder();
+  final ssndHead = ByteData(8);
+  ssnd.add(ssndHead.buffer.asUint8List());
+  for (var i = 0; i < frames; i++) {
+    final v = i < frames ~/ 2 ? 16384 : 0;
+    for (var ch = 0; ch < 2; ch++) {
+      ssnd.add([(v >> 8) & 0xff, v & 0xff]);
+    }
+  }
+  final comm = ByteData(18);
+  comm.setInt16(0, 2);
+  comm.setUint32(2, frames);
+  comm.setInt16(6, 16);
+  // 44100 的 80 位扩展：指数 16398，尾数 44100 * 2^48
+  comm.setUint16(8, 16398);
+  var mantissa = 44100 << 48;
+  for (var i = 7; i >= 0; i--) {
+    comm.setUint8(10 + i, mantissa & 0xff);
+    mantissa >>= 8;
+  }
+  BytesBuilder chunk(String id, List<int> body) => BytesBuilder()
+    ..add(id.codeUnits)
+    ..add((ByteData(4)..setUint32(0, body.length)).buffer.asUint8List())
+    ..add(body);
+  final body = BytesBuilder()
+    ..add('AIFF'.codeUnits)
+    ..add(chunk('COMM', comm.buffer.asUint8List()).toBytes())
+    ..add(chunk('SSND', ssnd.toBytes()).toBytes());
+  final out = BytesBuilder()
+    ..add('FORM'.codeUnits)
+    ..add((ByteData(4)..setUint32(0, body.length)).buffer.asUint8List())
+    ..add(body.toBytes());
+  final f = File('${dir.path}/$name');
+  await f.writeAsBytes(out.toBytes());
+  return f;
+}
+
+void aiffTests() {
+  test('AIFF PCM 解码：时长采样率波形响度', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final f = await fakeAiff(dir, 'tone.aiff');
+    final m = await probeAudio(f.path);
+    expect(m, isNotNull);
+    expect(m!.durationMs, 1000);
+    expect(m.sampleRate, 44100);
+    expect(m.channels, 2);
+    expect(m.wave, isNotNull);
+    expect(m.wave!.length, 32);
+    expect(m.wave!.substring(0, 8), '88888888');
+    expect(m.loudness, greaterThan(0));
+    final peaks = await probeWavePeaks(f.path, segs: 64);
+    expect(peaks, isNotNull);
+    expect(peaks!.first, closeTo(0.5, 0.01));
+    expect(peaks.last, 0);
   });
 }

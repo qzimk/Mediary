@@ -276,6 +276,10 @@ String? sniffSignature(Uint8List? bytes) {
     if (tag == 'WEBP') return 'WEBP';
     if (tag == 'WAVE') return 'WAV';
   }
+  if (starts([0x46, 0x4F, 0x52, 0x4D]) && b.length > 11) {
+    final tag = String.fromCharCodes(b.sublist(8, 12));
+    if (tag == 'AIFF' || tag == 'AIFC') return 'AIFF';
+  }
   if (b.length > 11) {
     final brand = String.fromCharCodes(b.sublist(4, 8));
     if (brand == 'ftyp') return 'MP4';
@@ -329,6 +333,7 @@ const Map<String, List<String>> _sigAllows = {
   'PDF': ['pdf'],
   'WEBP': ['webp'],
   'WAV': ['wav'],
+  'AIFF': ['aiff', 'aif'],
   'MP4': ['mp4', 'm4v', 'mov', 'm4a', 'aac'],
   'MKV/WebM': ['mkv', 'webm'],
   'MP3': ['mp3'],
