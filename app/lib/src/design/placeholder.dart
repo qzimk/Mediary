@@ -202,9 +202,18 @@ class AppIconFace extends StatelessWidget {
             ],
             Expanded(
               child: LayoutBuilder(builder: (context, ic) {
-                final side =
+                // 图标上方间距（2027-01-01 业主定）：稍小宽高容器
+                // 图标不许太靠上，图标顶到分界线的间距至少等于
+                // 分界线到上方文字底端的间距（条带内文字居中，
+                // 即 (headerH-fontSize)/2）；装不下就缩图标，
+                // 不许吃掉这段呼吸。
+                final minTopGap = ext.isEmpty ? 0.0 : (headerH - fontSize) / 2;
+                final availH = ic.maxHeight - (large ? 56 : 0);
+                var side =
                     (ic.maxWidth < ic.maxHeight ? ic.maxWidth : ic.maxHeight) *
                         (large ? 0.52 : 0.58);
+                final maxSide = availH - minTopGap * 2;
+                if (side > maxSide) side = maxSide < 0 ? 0 : maxSide;
                 // 大卡图标上移（2027-01-01 业主定）：大卡底部压着
                 // 文件名/大小信息层，图标按全高居中视觉偏下、挤向
                 // 信息层；大卡在信息层以上的上方区域居中（与占位图
@@ -212,7 +221,8 @@ class AppIconFace extends StatelessWidget {
                 return Padding(
                   // 底部预留信息层高度（文件名+大小两行约 56）再居中，
                   // 图标中心落在上方区域正中，不靠对齐系数凑偏移。
-                  padding: EdgeInsets.only(bottom: large ? 56 : 0),
+                  padding: EdgeInsets.only(
+                      top: minTopGap, bottom: (large ? 56 : 0) + minTopGap),
                   child: Center(
                     child: SizedBox.square(
                       dimension: side < 0 ? 0 : side,

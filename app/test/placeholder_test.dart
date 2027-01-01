@@ -1,9 +1,15 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/design/app_icon_assets.dart';
 import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/models.dart';
 import 'package:mediary/src/theme.dart';
+
+import 'test_fonts.dart';
 
 MediaItem _item(String name, MediaKind kind) => MediaItem(
     sourceId: 's',
@@ -16,6 +22,7 @@ MediaItem _item(String name, MediaKind kind) => MediaItem(
     createdAt: DateTime(2026));
 
 void main() {
+  setUpAll(loadTestFonts);
   testWidgets('占位图：图标+扩展名居中偏上，不压底部信息层', (tester) async {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
@@ -254,5 +261,66 @@ void main() {
     await tester.pump();
     await expectLater(find.byType(Row).first,
         matchesGoldenFile('goldens/smallcard-center.png'));
+  });
+
+  testWidgets('稍小容器图标上方间距不小于线到文字底端间距', (tester) async {
+    // 2027-01-01 业主定：图标不要太上面，上方至少留线到上方
+    // 文字底端那个间距。宽矮/稍小容器逐个量几何。
+    final boundary = GlobalKey();
+    tester.view.physicalSize = const Size(1520, 360);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: mediaryTheme(),
+      home: Scaffold(
+        body: RepaintBoundary(
+          key: boundary,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (w, h) in [
+                (160.0, 64.0),
+                (90.0, 64.0),
+                (72.0, 64.0),
+                (58.0, 44.0),
+              ])
+                Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: SizedBox(
+                    width: w,
+                    height: h,
+                    child: AppIconFace(
+                      ext: 'aep',
+                      icon: Container(
+                          key: ValueKey('icon-$w-$h'), color: Colors.orange),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ));
+    final texts = find.text('AEP');
+    expect(texts, findsNWidgets(4));
+    var i = 0;
+    for (final (w, h) in [(160.0, 64.0), (90.0, 64.0), (72.0, 64.0), (58.0, 44.0)]) {
+      final text = tester.getRect(texts.at(i++));
+      final icon = tester.getRect(find.byKey(ValueKey('icon-$w-$h')));
+      final headerH = w < 72 ? 18.0 : 20.0;
+      final lineY = text.top - (headerH - text.height) / 2 + headerH;
+      final lineToText = lineY - text.bottom;
+      expect(icon.top - lineY, greaterThanOrEqualTo(lineToText - 0.01),
+          reason: '${w}x$h 图标上方间距 ${icon.top - lineY} < 线到文字底端 $lineToText');
+    }
+    await tester.runAsync(() async {
+      final rb = boundary.currentContext!.findRenderObject()!
+          as RenderRepaintBoundary;
+      final img = await rb.toImage(pixelRatio: 2);
+      final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
+      await File('/tmp/appicon-topgap-verify.png')
+          .writeAsBytes(bytes!.buffer.asUint8List());
+    });
+    expect(tester.takeException(), isNull);
   });
 }
