@@ -704,7 +704,7 @@ class _TitleBarState extends State<TitleBar>
                 borderRadius: BorderRadius.circular(7),
               ),
               child: Icon(
-                left ? Icons.arrow_back : Icons.arrow_forward,
+                left ? Icons.north_west : Icons.north_east,
                 size: 13,
                 color: pinned ? Pal.accent : Pal.text3,
               ),

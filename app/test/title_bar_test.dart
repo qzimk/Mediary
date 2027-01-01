@@ -220,8 +220,8 @@ void main() {
       await openMenu(tester);
       // 最大化/最小化/关闭有置出钮，退出不许置出（2027-01-01 业主定）。
       // 置出只用单箭头示方向：最大化/最小化左箭头，关闭右箭头。
-      expect(find.byIcon(Icons.arrow_back), findsNWidgets(2));
-      expect(find.byIcon(Icons.arrow_forward), findsOneWidget);
+      expect(find.byIcon(Icons.north_west), findsNWidgets(2));
+      expect(find.byIcon(Icons.north_east), findsOneWidget);
       expect(find.bySemanticsLabel('置出退出应用'), findsNothing);
       await tester.tap(find.bySemanticsLabel('置出最小化'));
       await tester.pumpAndSettle();

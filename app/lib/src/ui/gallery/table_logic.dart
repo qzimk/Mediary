@@ -397,7 +397,13 @@ extension on _TableViewState {
       return;
     }
     final spec = _editSpec(item, c);
-    if (spec == null) return; // 只读格：双击不进编辑态（格式、拍摄参数、派生列）
+    if (spec == null) {
+      // 各自改法（2027-01-01 业主定）：文本类（相机/镜头等）双击活性
+      // 文本输入、时间类带日历钮、不可改的明示原因——双击没反应读作
+      // 坏了，不许静默装死。
+      widget.lib.toast(_readonlyReason(item, c));
+      return;
+    }
     final blocked = _ctl.blockReason(item);
     if (blocked != null) {
       // 写不进去是做不到、不是点错了：原因直出，不藏进 i 标。
@@ -424,6 +430,17 @@ extension on _TableViewState {
         focus: FocusNode(debugLabel: 'table-cell'),
       );
     });
+  }
+
+  /// 不可改格的明示原因，按类分：派生事实 / 拍摄参数只读 /
+  /// 容器不支持该字段 / 容器只读。
+  String _readonlyReason(MediaItem item, _TCol col) {
+    final fmt = formatOfName(item.name);
+    final spec = _specFor(col, fmt);
+    if (col.fields.isEmpty) return '「${col.label}」是读出来的事实，不能改';
+    if (spec == null) return '「${col.label}」在这个格式上没有可改的字段';
+    if (!spec.writable) return '「${col.label}」是拍摄参数，只读不能改';
+    return unsupportedReason(fmt) ?? '「${col.label}」在这个文件上不能改';
   }
 
   String _editText(MediaItem item, MetaFieldSpec spec) {

@@ -187,8 +187,8 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
     SelectObject(dc, old_pen);
     DeleteObject(brush);
     DeleteObject(pen);
-    // 置出图标只用一个箭头（2027-01-01 业主定）：方向暗示置出后居左
-    // 还是居右——最大化/最小化左箭头，关闭右箭头。
+    // 置出图标只用一个箭头（2027-01-01 业主定）：斜向 45 度，方向
+    // 暗示置出后居左还是居右——最大化/最小化向左上，关闭向右上。
     const int pcx = (pin_rc.left + pin_rc.right) / 2;
     const COLORREF pin_ink = item.pinned ? g_title_menu.text
                                          : g_title_menu.icon;
@@ -198,11 +198,11 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
     HGDIOBJ old_pin_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
     const bool left = item.id != 2003;  // 关闭居右，其余居左
     const int dir = left ? -1 : 1;
-    MoveToEx(dc, pcx - dir * Scaled(5), cy, nullptr);
-    LineTo(dc, pcx + dir * Scaled(5), cy);
-    MoveToEx(dc, pcx + dir * Scaled(1), cy - Scaled(4), nullptr);
-    LineTo(dc, pcx + dir * Scaled(5), cy);
-    LineTo(dc, pcx + dir * Scaled(1), cy + Scaled(4));
+    MoveToEx(dc, pcx - dir * Scaled(4), cy + Scaled(4), nullptr);
+    LineTo(dc, pcx + dir * Scaled(4), cy - Scaled(4));
+    MoveToEx(dc, pcx - dir * Scaled(1), cy - Scaled(4), nullptr);
+    LineTo(dc, pcx + dir * Scaled(4), cy - Scaled(4));
+    LineTo(dc, pcx + dir * Scaled(4), cy + Scaled(1));
     SelectObject(dc, old_pin_brush);
     SelectObject(dc, old_pin_pen);
     DeleteObject(pin_pen);
