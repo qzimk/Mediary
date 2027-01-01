@@ -541,6 +541,7 @@ extension on _TableViewState {
               autofocus: true,
               readOnly: e.saving,
               fontSize: 11.5,
+              inkShift: 0,
               hint: e.saving ? '写入中…' : '填写${e.spec.label}',
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),

@@ -778,7 +778,10 @@ class PanelActionRow extends StatelessWidget {
       // 装得下，实际每颗都差一截，于是标签被截成「打…」。
       textScaler: scaler,
     )..layout();
-    return _edgePad + _iconSize + _iconGap + tp.width.ceilToDouble();
+    // +2 边框 +1 安全量：旧版漏算边框，临界宽度（恰好进入三颗分槽档）
+    // 收藏槽比需要窄一截，两字被省略号吃掉「消失」（2027-01-01 业主报，
+    // 云端扫宽度实测 w=300/1.0、w=350/1.4 两档 didExceedMaxLines）。
+    return _edgePad + _iconSize + _iconGap + tp.width.ceilToDouble() + 3;
   }
 
   @override
@@ -834,7 +837,9 @@ class PanelActionRow extends StatelessWidget {
       }
       return Row(
         children: [
-          Expanded(child: favBtn),
+          // 窄档收藏按需要宽定宽、更多吃剩余：等分时收藏槽可能窄于
+          // 两字需要，标签被省略号吃掉。
+          SizedBox(width: needFav.clamp(0, box.maxWidth - _gap - 48), child: favBtn),
           const SizedBox(width: _gap),
           Expanded(
             child: MenuAnchor(

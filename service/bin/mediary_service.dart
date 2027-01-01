@@ -26,10 +26,14 @@ import 'package:mediary_service/audio_probe.dart';
 import 'package:mediary_service/dir_enum.dart';
 import 'package:mediary_service/image_probe.dart';
 import 'package:mediary_service/query.dart';
+import 'package:mediary_service/singleton.dart';
 import 'package:mediary_service/thumb_gen.dart';
 import 'package:mediary_service/web_snap.dart';
 
 const String kTag = 'mediary-local-scan';
+
+/// 单例锁句柄：shutdown 时释放，强杀残留由下次启动回收。
+final ServiceSingleton kSingleton = ServiceSingleton(tag: kTag);
 
 /// v3：条目多了 `t`（EXIF 拍摄时间）与 `c`（相机）。
 /// v4：条目多了 `W/H`（解码后的真实尺寸）、`x`（64 位 dHash，十六进制串）、
@@ -2934,6 +2938,7 @@ class ApiServer {
           await _json(res, {'ok': true});
           Timer(const Duration(milliseconds: 200), () async {
             await scanner._saveCache();
+            kSingleton.release();
             exit(0);
           });
           return;
@@ -3683,6 +3688,16 @@ Future<void> main(List<String> args) async {
       appExe: applyUpdate.app,
       appImagePath: applyUpdate.appImage,
     ));
+  }
+  // 单例调度：已有实例在跑就直接退出，绝不顺延端口再开一个
+  // （2027-01-01 业主杀出 6 个服务进程）。--allow-multi 仅供测试。
+  if (!args.contains('--allow-multi')) {
+    final existing = await kSingleton.acquire(
+        firstPort: kDefaultPort, span: kPortSpan);
+    if (existing != null) {
+      stdout.writeln('mediary_service 已在 127.0.0.1:$existing 运行，本进程退出');
+      return;
+    }
   }
   final priorityLabel = _setBackgroundPriority();
   final cliRoots = args

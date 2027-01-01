@@ -238,10 +238,23 @@ class LocalService {
   /// 退出应用时顺手关服务：让索引服务进程自己收尾退出。
   /// 服务没在跑 / 是旧二进制（无此接口）都安静返回 false，不挡退出。
   static Future<bool> shutdown() async {
-    if (!await probe()) return false;
-    final result = await httpText('$_base/api/shutdown',
-        method: 'POST', timeout: const Duration(seconds: 3));
-    return result?.status == 200;
+    // 关全部实例，不只探活钉住的那一个：历史多开的旧进程
+    // （2027-01-01 业主杀出 6 个）退出时一并收掉，不留后台混乱。
+    var any = false;
+    await Future.wait(ports.map((port) async {
+      final base = 'http://127.0.0.1:$port';
+      final health = await _getText('$base/api/health',
+          timeout: const Duration(milliseconds: 600));
+      if (health == null || !health.contains('"$tag"')) return;
+      final result = await httpText('$base/api/shutdown',
+          method: 'POST', timeout: const Duration(seconds: 3));
+      if (result?.status == 200) any = true;
+    }));
+    if (any) {
+      _base = null;
+      _cachedPorts = null;
+    }
+    return any;
   }
 
   /// 盘的状态面：在线 / 已索引多少 / 上次索引时间 / 需不需要整盘增量。

@@ -1260,6 +1260,7 @@ class FieldInput extends StatelessWidget {
     this.autofocus = false,
     this.readOnly = false,
     this.onTapOutside,
+    this.inkShift = kFieldInkShift,
   });
 
   final TextEditingController controller;
@@ -1278,6 +1279,12 @@ class FieldInput extends StatelessWidget {
   final bool autofocus;
   final bool readOnly;
   final void Function(PointerDownEvent)? onTapOutside;
+
+  /// 墨迹校正量，逐控件量（规范：不许一刀切套用）。
+  /// 默认值只属于 32 高搜索壳；表格活动编辑行高 40、字号 11.5，
+  /// 实测墨迹中心偏上正好一个校正量（2027-01-01 业主截图+云端量墨迹
+  /// -4.0px），该上下文传 0，字形中心与格中线重合。
+  final double inkShift;
 
   @override
   Widget build(BuildContext context) {
@@ -1298,7 +1305,7 @@ class FieldInput extends StatelessWidget {
       height: scaledFont * kFieldLineHeight,
       child: Transform.translate(
         // 光学校正：见 [kFieldInkShift]（按墨迹包围盒实测，不靠手感）。
-        offset: Offset(0, kFieldInkShift * ratio),
+        offset: Offset(0, inkShift * ratio),
         child: TextField(
           controller: controller,
           focusNode: focusNode,

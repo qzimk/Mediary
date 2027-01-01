@@ -51,6 +51,7 @@ void main() {
                       controller: controller,
                       autofocus: true,
                       fontSize: 11.5,
+                      inkShift: 0,
                       hint: '填写拍摄时间',
                     ),
                   ),
@@ -69,7 +70,7 @@ void main() {
     final btnCenter = tester.getCenter(find.byIcon(Icons.calendar_month_outlined));
     // FieldInput 墨迹校正上移，行盒中心与按钮中心差在校正量内，
     // 不再是旧版提示矮一大截（>6px）。
-    expect((hintCenter.dy - btnCenter.dy).abs(), lessThanOrEqualTo(5));
+    expect((hintCenter.dy - btnCenter.dy).abs(), lessThanOrEqualTo(1));
     final shot = await tester.runAsync(() async {
       final rb = boundary.currentContext!.findRenderObject()!
           as RenderRepaintBoundary;
