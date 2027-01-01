@@ -30,7 +30,8 @@ Write-Host "[1/4] Mediary $Version+$Build"
 $flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
 if (-not $flutter) { $flutter = "C:\Users\qq_25\flutter\bin\flutter.bat" }
 if (-not (Test-Path $flutter)) { throw "flutter not found: $flutter" }
-$dart = Join-Path (Split-Path (Split-Path $flutter)) "cache\dart-sdk\bin\dart.exe"
+# 2027-01-01 fix: dart lives under flutter\bin\cache, not flutter\cache (fallback path was untested)
+$dart = Join-Path (Split-Path $flutter) "cache\dart-sdk\bin\dart.exe"
 if (-not (Test-Path $dart)) { throw "dart not found: $dart" }
 
 Write-Host "[2/4] flutter build windows --release"

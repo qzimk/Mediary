@@ -28,6 +28,9 @@ set(CMAKE_EXE_LINKER_FLAGS_PROFILE "${CMAKE_EXE_LINKER_FLAGS_RELEASE}")
 set(CMAKE_SHARED_LINKER_FLAGS_PROFILE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}")
 set(CMAKE_C_FLAGS_PROFILE "${CMAKE_C_FLAGS_RELEASE}")
 set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
+# 2027-01-01 业主实机发现：源码含中文注释且为 UTF-8 无 BOM，MSVC 默认按系统代码页
+# (936) 读取会乱码崩语法 (C4819/C3927)，新克隆必踩。/utf-8 让编译器按 UTF-8 读源码。
+add_compile_options(/utf-8)
 
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
