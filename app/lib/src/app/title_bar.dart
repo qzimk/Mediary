@@ -684,7 +684,9 @@ class _TitleBarState extends State<TitleBar>
   List<Widget> _menuChildren() {
     // 每一项最右边一颗置出按钮（2027-01-01 业主定）：点它逐项把
     // 该动作置出到标题栏/收起，菜单项本身不消失，纯增加快捷方式。
-    Widget pin(String action, String label) {
+    // 置出图标只用一个箭头（2027-01-01 业主定）：方向暗示置出后居左
+    // 还是居右——最小化/最大化左箭头，关闭右箭头；已置出靠底色/色区分。
+    Widget pin(String action, String label, {required bool left}) {
       final pinned = _pinned.contains(action);
       return Tooltip(
         message: pinned ? '收起$label按钮' : '置出$label按钮',
@@ -702,7 +704,7 @@ class _TitleBarState extends State<TitleBar>
                 borderRadius: BorderRadius.circular(7),
               ),
               child: Icon(
-                pinned ? Icons.open_in_new : Icons.north_east,
+                left ? Icons.arrow_back : Icons.arrow_forward,
                 size: 13,
                 color: pinned ? Pal.accent : Pal.text3,
               ),
@@ -712,14 +714,16 @@ class _TitleBarState extends State<TitleBar>
       );
     }
 
-    Widget trailing(String action, String label, [String? hint]) => Row(
+    Widget trailing(String action, String label, bool left,
+            [String? hint]) =>
+        Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (hint != null) ...[
               Text(hint, style: TextStyle(fontSize: 11, color: Pal.text4)),
               const SizedBox(width: 8),
             ],
-            pin(action, label),
+            pin(action, label, left: left),
           ],
         );
 
@@ -728,14 +732,14 @@ class _TitleBarState extends State<TitleBar>
         icon: _maximized ? Icons.filter_none : Icons.crop_square,
         label: _maximized ? '还原' : '最大化',
         width: 200,
-        trailing: trailing('maximize', _maximized ? '还原' : '最大化'),
+        trailing: trailing('maximize', _maximized ? '还原' : '最大化', true),
         onPressed: _toggleMaximize,
       ),
       appMenuItem(
         icon: Icons.horizontal_rule,
         label: '最小化',
         width: 200,
-        trailing: trailing('minimize', '最小化'),
+        trailing: trailing('minimize', '最小化', true),
         onPressed: () => unawaited(_minimize()),
       ),
       appMenuDivider(),
@@ -743,7 +747,7 @@ class _TitleBarState extends State<TitleBar>
         icon: Icons.close,
         label: '关闭窗口',
         width: 200,
-        trailing: trailing('close', '关闭窗口', '收进托盘'),
+        trailing: trailing('close', '关闭窗口', false, '收进托盘'),
         onPressed: () => TrayBridge.hide(),
       ),
       appMenuItem(
