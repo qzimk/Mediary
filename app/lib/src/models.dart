@@ -99,6 +99,13 @@ const Map<String, String> _extMime = {
   'mov': 'video/quicktime', 'mp3': 'audio/mpeg', 'wav': 'audio/wav',
   'm4a': 'audio/mp4', 'aac': 'audio/aac', 'aiff': 'audio/aiff',
   'aif': 'audio/aiff', 'oga': 'audio/ogg', 'wma': 'audio/x-ms-wma', 'm4v': 'video/x-m4v',
+  'avi': 'video/x-msvideo', 'ogv': 'video/ogg', 'mkv': 'video/x-matroska',
+  'wmv': 'video/x-ms-wmv', 'flv': 'video/x-flv', 'asf': 'video/x-ms-asf',
+  'mpg': 'video/mpeg', 'mpeg': 'video/mpeg', 'mpe': 'video/mpeg',
+  'm2ts': 'video/mp2t', 'mts': 'video/mp2t', '3gp': 'video/3gpp',
+  '3g2': 'video/3gpp2', 'f4v': 'video/x-f4v',
+  'rm': 'application/vnd.rn-realmedia', 'rmvb': 'application/vnd.rn-realmedia-vbr',
+  'vob': 'video/x-ms-vob', 'qt': 'video/quicktime',
   'ogg': 'audio/ogg', 'flac': 'audio/flac', 'pdf': 'application/pdf',
   'html': 'text/html', 'htm': 'text/html', 'md': 'text/markdown',
   'markdown': 'text/markdown', 'txt': 'text/plain', 'log': 'text/plain',
@@ -327,6 +334,9 @@ late final String ext = extOf(name);
         'PDF' => 'pdf',
         'MP4' => 'mp4',
         'MKV/WebM' => 'webm',
+        'ASF/WMV' => 'wmv',
+        'FLV' => 'flv',
+        'AVI' => 'avi',
         'MP3' => 'mp3',
         'WAV' => 'wav',
         'AIFF' => 'aiff',
@@ -350,6 +360,7 @@ late final String ext = extOf(name);
     const map = {
       'jpg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP',
       'pdf': 'PDF', 'mp4': 'MP4', 'webm': 'WebM', 'mp3': 'MP3', 'wav': 'WAV',
+      'wmv': 'WMV', 'flv': 'FLV', 'avi': 'AVI',
       'aiff': 'AIFF',
     };
     return map[f] ?? f.toUpperCase();

@@ -285,6 +285,13 @@ String? sniffSignature(Uint8List? bytes) {
     if (brand == 'ftyp') return 'MP4';
   }
   if (starts([0x1A, 0x45, 0xDF, 0xA3])) return 'MKV/WebM';
+  // ASF 头 GUID（WMV/ASF 同容器）；FLV 头 'FLV'；RIFF 'AVI '。
+  if (starts([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11])) return 'ASF/WMV';
+  if (starts([0x46, 0x4C, 0x56])) return 'FLV';
+  if (starts([0x52, 0x49, 0x46, 0x46]) && b.length > 11 &&
+      String.fromCharCodes(b.sublist(8, 12)) == 'AVI ') {
+    return 'AVI';
+  }
   if (starts([0x49, 0x44, 0x33])) return 'MP3';
   if (starts([0x50, 0x4B, 0x03, 0x04])) return 'ZIP/OOXML';
   if (starts([0x3C])) return 'HTML/XML';
@@ -336,6 +343,9 @@ const Map<String, List<String>> _sigAllows = {
   'AIFF': ['aiff', 'aif'],
   'MP4': ['mp4', 'm4v', 'mov', 'm4a', 'aac'],
   'MKV/WebM': ['mkv', 'webm'],
+  'ASF/WMV': ['wmv', 'asf'],
+  'FLV': ['flv', 'f4v'],
+  'AVI': ['avi'],
   'MP3': ['mp3'],
   'ZIP/OOXML': ['zip', 'docx', 'xlsx', 'pptx', 'epub', 'jar'],
   'JSON': ['json', 'jsonc', 'json5'],

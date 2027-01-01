@@ -16,6 +16,7 @@
 //   才能拿到 PCM（纯 Dart 里没有可靠的 mp3 解码实现），这一步先不做——
 //   宁可少一个字段，也不引一个跑不动的依赖。
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -31,7 +32,11 @@ const Set<String> kAudioExts = {
 /// 解析不出音频的不进。探针必须认这些扩展名——此前只在调用处放行、
 /// probeAudio 内部仍按 kAudioExts 拦截，视频恒返回 null，听觉永远为空；
 /// 且 kVideoAudioExts 当时根本没定义，服务编不过。
-const Set<String> kVideoAudioExts = {'mp4', 'mov', 'm4v', 'webm', 'mkv'};
+const Set<String> kVideoAudioExts = {
+  'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv', 'asf',
+  'mpg', 'mpeg', 'mpe', 'm2ts', 'mts', '3gp', '3g2', 'f4v',
+  'rm', 'rmvb', 'vob', 'qt',
+};
 
 /// 超过这个大小不解析标签：库里有整轨 FLAC，`readMetadata` 会把文件读进内存。
 const int kAudioMaxBytes = 160 * 1024 * 1024;
@@ -202,7 +207,11 @@ Future<AudioMeta?> _probeVideoAudio(String path, String ext, {int? size}) async 
   if (bytes <= kAudioMaxBytes) {
     try {
       final m = readMetadata(File(path), getImage: false);
-      if (m.sampleRate == null) return null; // 解析不出音频：不进听觉
+      if (m.sampleRate == null) {
+        // 旧容器标签库常只给时长不给采样率，不能据此判无音轨。
+        return await _probeVideoFfprobe(path) ??
+            await _scanVideoHeader(path, ext);
+      }
       return AudioMeta(
         durationMs: m.duration?.inMilliseconds,
         sampleRate: m.sampleRate,
@@ -216,7 +225,83 @@ Future<AudioMeta?> _probeVideoAudio(String path, String ext, {int? size}) async 
     }
   }
   try {
-    return await _scanVideoHeader(path, ext);
+    // MP4/MKV 头扫描零进程优先；其余旧容器走 ffprobe 解容器头
+    // （时长+音轨），与取帧同一解码链。没装 ffprobe 返回 null，
+    // 不冒充无音轨之外的事实，播放仍走 mpv。
+    if (ext == 'mkv' || ext == 'webm' || ext == 'mp4' || ext == 'mov' || ext == 'm4v') {
+      return await _scanVideoHeader(path, ext) ?? await _probeVideoFfprobe(path);
+    }
+    return await _probeVideoFfprobe(path);
+  } catch (_) {
+    return null;
+  }
+}
+
+
+String? _ffprobeExeCache;
+bool _ffprobeLookedUp = false;
+
+Future<String?> _ffprobeExe() async {
+  if (_ffprobeLookedUp) return _ffprobeExeCache;
+  _ffprobeLookedUp = true;
+  final candidates = <String>[
+    'ffprobe',
+    if (Platform.isWindows) ...[
+      r'C:\ffmpeg\bin\ffprobe.exe',
+      r'C:\Program Files\ffmpeg\bin\ffprobe.exe',
+    ],
+    if (Platform.isMacOS) ...['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe'],
+    if (Platform.isLinux) '/usr/bin/ffprobe',
+  ];
+  for (final c in candidates) {
+    try {
+      final r = await Process.run(c, ['-version'])
+          .timeout(const Duration(seconds: 5));
+      if (r.exitCode == 0) return _ffprobeExeCache = c;
+    } catch (_) {}
+  }
+  return null;
+}
+
+/// ffprobe 解旧视频容器（WMV/FLV/AVI 等）：只读容器头给时长与音轨
+/// 采样率/声道/码率，不解整片。无音轨也回时长（hasTrack=false），
+/// 卡片时长不空白、听觉中心不误收。
+Future<AudioMeta?> _probeVideoFfprobe(String path) async {
+  final exe = await _ffprobeExe();
+  if (exe == null) return null;
+  try {
+    final r = await Process.run(exe, [
+      '-v', 'error',
+      '-show_entries',
+      'stream=codec_type,sample_rate,channels,bit_rate:format=duration,bit_rate',
+      '-of', 'json',
+      path,
+    ]).timeout(const Duration(seconds: 15));
+    if (r.exitCode != 0) return null;
+    final j = jsonDecode('${r.stdout}') as Map<String, dynamic>;
+    final fmt = j['format'] as Map<String, dynamic>?;
+    final durSec = double.tryParse('${fmt?['duration'] ?? ''}');
+    final durationMs =
+        durSec != null && durSec > 0 ? (durSec * 1000).round() : null;
+    Map<String, dynamic>? audio;
+    for (final st in (j['streams'] as List? ?? const [])) {
+      final m = st as Map<String, dynamic>;
+      if (m['codec_type'] == 'audio') {
+        audio = m;
+        break;
+      }
+    }
+    if (durationMs == null && audio == null) return null;
+    final sr = int.tryParse('${audio?['sample_rate'] ?? ''}');
+    final ch = (audio?['channels'] as num?)?.toInt();
+    final brRaw = int.tryParse('${audio?['bit_rate'] ?? fmt?['bit_rate'] ?? ''}');
+    return AudioMeta(
+      durationMs: durationMs,
+      sampleRate: sr != null && sr > 0 ? sr : null,
+      channels: ch != null && ch > 0 ? ch : null,
+      bitrateKbps: brRaw != null && brRaw > 0 ? (brRaw / 1000).round() : null,
+      hasTrack: audio != null,
+    );
   } catch (_) {
     return null;
   }

@@ -43,7 +43,7 @@ void main() {
   tearDown(() async => dir.delete(recursive: true));
 
   test('视频扩展名集已定义且含主流容器', () {
-    expect(kVideoAudioExts, containsAll(['mp4', 'mov', 'm4v', 'webm', 'mkv']));
+    expect(kVideoAudioExts, containsAll(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'ogv', 'wmv', 'flv', 'asf', 'mpg', 'mpeg', 'm2ts', 'mts', '3gp', 'f4v', 'rmvb', 'vob']));
   });
 
   test('大文件容器头扫描：有音轨报 hasTrack+采样率，无音轨报 null', () async {
@@ -59,6 +59,7 @@ void main() {
   });
 
   aiffTests();
+  videoContainerTests();
   test('MKV 音频 CodecID 头扫描', () async {
     final f = File('${dir.path}/c.mkv');
     await f.writeAsBytes([...'....A_OPUS....'.codeUnits]);
@@ -126,5 +127,38 @@ void aiffTests() {
     expect(peaks, isNotNull);
     expect(peaks!.first, closeTo(0.5, 0.01));
     expect(peaks.last, 0);
+  });
+}
+
+
+// WMV/FLV 解码回归（2027-01-01）：合成真文件，ffprobe 给时长+音轨。
+// 本机无 ffmpeg 时跳过（解码链依赖本机 ffmpeg，与取帧同口径）。
+void videoContainerTests() {
+  test('WMV/FLV ffprobe 时长与音轨', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    Future<bool> make(String name, String vc, String ac) async {
+      try {
+        final r = await Process.run('ffmpeg', [
+          '-v', 'error', '-y',
+          '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=2',
+          '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+          '-shortest', '-c:v', vc, '-c:a', ac, '${dir.path}/$name',
+        ]);
+        return r.exitCode == 0;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!await make('a.wmv', 'wmv2', 'wmav2')) return;
+    if (!await make('a.flv', 'flv', 'mp3')) return;
+    for (final n in ['a.wmv', 'a.flv']) {
+      final m = await probeAudio('${dir.path}/$n');
+      expect(m, isNotNull, reason: n);
+      expect(m!.durationMs, greaterThan(1500), reason: n);
+      expect(m.hasTrack, isTrue, reason: n);
+      expect(m.sampleRate, 44100, reason: n);
+    }
   });
 }

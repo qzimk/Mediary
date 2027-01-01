@@ -62,6 +62,15 @@ const Map<String, MediaKind> extKindMap = {
   'mp4': MediaKind.video, 'm4v': MediaKind.video, 'mov': MediaKind.video,
   'webm': MediaKind.video, 'mkv': MediaKind.video, 'avi': MediaKind.video,
   'ogv': MediaKind.video,
+  // 旧容器同为视频（2027-01-01 业主定）：服务扫描一直收 wmv/flv，
+  // 分类表漏了才落「其它」；播放走 mpv、取帧/时长走 ffmpeg/ffprobe，
+  // 与 mp4 同链，不许只入库不解码。.ts 与 TypeScript 撞名不收。
+  'wmv': MediaKind.video, 'flv': MediaKind.video, 'asf': MediaKind.video,
+  'mpg': MediaKind.video, 'mpeg': MediaKind.video, 'mpe': MediaKind.video,
+  'm2ts': MediaKind.video, 'mts': MediaKind.video,
+  '3gp': MediaKind.video, '3g2': MediaKind.video, 'f4v': MediaKind.video,
+  'rm': MediaKind.video, 'rmvb': MediaKind.video, 'vob': MediaKind.video,
+  'qt': MediaKind.video,
   'mp3': MediaKind.audio, 'wav': MediaKind.audio, 'aac': MediaKind.audio,
   'm4a': MediaKind.audio, 'flac': MediaKind.audio, 'ogg': MediaKind.audio,
   'opus': MediaKind.audio, 'aiff': MediaKind.audio,
