@@ -90,7 +90,7 @@ extension on _TableViewState {
           width: g.width,
           height: _kGroupH,
           color: _cGroupBar,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
           alignment: Alignment.centerLeft,
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -180,7 +180,7 @@ extension on _TableViewState {
         width: col.width,
         height: _kHeadH,
         color: inSel ? _cPick : _cHead,
-        padding: first ? EdgeInsets.zero : EdgeInsets.symmetric(horizontal: 14),
+        padding: first ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
         alignment: first
             ? Alignment.center
             : (col.right ? Alignment.centerRight : Alignment.centerLeft),
@@ -330,13 +330,10 @@ extension on _TableViewState {
     // 选择框不覆盖文件名及其左边的锁定列（行号+文件名，冻结列）：
     // 左缘钳到冻结列之后；选区全在冻结列内时不画框，活动格自有亮边。
     if (s.c1 < 2) return const _SelPainter();
-    final x0 = math.max(_xOf(s.c0, hx), _kFrozenW);
-    final x1 = _xOf(s.c1, hx) + _kCols[s.c1].width;
-    if (x1 <= x0) return const _SelPainter();
-    final y0 = s.r0 * _kRowH - vOff;
-    final y1 = (s.r1 + 1) * _kRowH - vOff;
+    final raw = TableGeom.selRect(s.r0, s.c0, s.r1, s.c1, hx, vOff);
+    if (raw.right <= raw.left) return const _SelPainter();
     // 1px 内缩：2px 的边压在格子内缘，不压到隔壁那一列的第一个字。
-    final rect = Rect.fromLTRB(x0, y0, x1, y1).deflate(Strokes.hairline);
+    final rect = raw.deflate(Strokes.hairline);
     // 拖拽时填充柄贴着指针所在的那个角（反向拖也跟手）；松手后回到右下角。
     final hxEdge =
         _dragging ? (_dragCol == s.c1 ? rect.right : rect.left) : rect.right;
@@ -429,7 +426,7 @@ extension on _TableViewState {
             )
           : Padding(
               // 六位数序号左边留间距、不换行（2027-01-01 业主定）。
-              padding: const EdgeInsets.only(left: 6),
+              padding: const EdgeInsets.only(left: TableGeom.rowNoPad),
               child: Text(
                 '${index + 1}',
                 maxLines: 1,
@@ -455,7 +452,7 @@ extension on _TableViewState {
             : (inSel ? Pal.veilSoft : Colors.transparent),
         border: active ? Border.all(color: Pal.accentLine) : null,
       ),
-      padding: const EdgeInsets.only(left: 14, right: 14),
+      padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
       child: Row(
         children: [
           // 小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
@@ -467,12 +464,12 @@ extension on _TableViewState {
           MediaSmallCard(
             item: item,
             thumbs: widget.thumbs,
-            width: 28,
-            height: 28,
+            width: TableGeom.thumb,
+            height: TableGeom.thumb,
             radius: Radii.chip,
             tiny: true,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: TableGeom.thumbGap),
           Expanded(
             child: Text(
               item.name,
@@ -517,7 +514,7 @@ extension on _TableViewState {
           color: Pal.bg2,
           border: Border.all(color: e.saving ? Pal.line : Pal.accentLine),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+        padding: const EdgeInsets.symmetric(horizontal: TableGeom.editPad),
         alignment: Alignment.centerLeft,
         child: Focus(
           onKeyEvent: (node, event) {
@@ -571,7 +568,7 @@ extension on _TableViewState {
     return Container(
       width: col.width,
       height: _kRowH,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
       alignment: col.right ? Alignment.centerRight : Alignment.centerLeft,
       decoration: BoxDecoration(
         color: bg,

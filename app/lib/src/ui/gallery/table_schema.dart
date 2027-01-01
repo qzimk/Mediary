@@ -38,6 +38,54 @@ const double _kBarCornerInset = Radii.panel;
 const double _kRowNoW = 48;
 const double _kNameW = 300;
 
+// ─────────────────────────── 单源几何（2027-01-01 业主定，一劳永逸） ───────────────────────────
+//
+// 点击命中层、显示层、选中框层共用这一份布局计算：间距/尺寸只改这里的
+// 单一常量，三层自动跟随，禁止任何一层再写死自己的 padding/宽高副本
+// （加间距后三层错位即源于此）。几何断言锁死：任一格的显示矩形、
+// 命中反查、选中框矩形必须同宽高同位置（table_geom_test）。
+// 显示清晰口径：几何只用逻辑像素整数落位，不靠 FittedBox/Transform
+// 缩放凑尺寸，文字按原字号光栅化，不糊。
+abstract final class TableGeom {
+  static const double rowH = _kRowH;
+  static const double headH = _kHeadH;
+  static const double groupH = _kGroupH;
+  static const double barW = _kBarW;
+  static const double cellPad = 14; // 格内左右边距，唯一出处
+  static const double editPad = 12; // 编辑态内边距
+  static const double thumb = 28; // 行图同槽宽高
+  static const double thumbGap = 12; // 图名间距
+  static const double rowNoPad = 6; // 六位数序号左间距
+  static double get frozenW => _kFrozenW;
+  static double get metaW => _kMetaW;
+  static int get colCount => _kCols.length;
+  static double colW(int i) => _kCols[i].width;
+  static double colX(int i, double hx) => i < 2 ? _kColX[i] : _kColX[i] - hx;
+  /// 第 (row,col) 格在表体局部坐标的显示矩形；选中框与命中都以它为准。
+  static Rect cellRect(int row, int col, double hx, double vOff) =>
+      Rect.fromLTWH(colX(col, hx), row * rowH - vOff, colW(col), rowH);
+  /// 选区矩形 = 首尾格矩形的并集，左缘钳冻结列之后（不覆盖锁定列）。
+  static Rect selRect(int r0, int c0, int r1, int c1, double hx, double vOff) {
+    final a = cellRect(r0, c0, hx, vOff);
+    final b = cellRect(r1, c1, hx, vOff);
+    final left = a.left < frozenW ? frozenW : a.left;
+    return Rect.fromLTRB(left, a.top, b.right, b.bottom);
+  }
+  static int? colAt(double x, double hx) {
+    if (x < 0) return null;
+    for (var i = 0; i < _kCols.length; i++) {
+      final l = colX(i, hx);
+      if (x >= l && x < l + colW(i)) return i;
+    }
+    return null;
+  }
+  static int? rowAt(double y, double vOff, int rowCount) {
+    if (rowCount == 0) return null;
+    final i = ((y + vOff) / rowH).floor();
+    return (i < 0 || i >= rowCount) ? null : i;
+  }
+}
+
 // ─────────────────────────── 四档底色 ───────────────────────────
 //
 // 稿子里是 #111113 / #141417 / #18181B / #232328 四级。主题只有 surface1–4

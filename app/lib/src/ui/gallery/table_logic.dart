@@ -373,28 +373,13 @@ extension on _TableViewState {
   }
 
   /// 屏幕 y（表体局部坐标）落到第几行。
-  int? _rowAt(double y, int rowCount) {
-    if (rowCount == 0) return null;
-    final i = ((y + _vOff.value) / _kRowH).floor();
-    if (i < 0 || i >= rowCount) return null;
-    return i;
-  }
+  int? _rowAt(double y, int rowCount) =>
+      TableGeom.rowAt(y, _vOff.value, rowCount);
 
   /// 屏幕 x 落到第几列。冻结列固定在左边，滚动区的列按横滚位移平移；
   /// 两边都换算到「全表坐标」再查 [_kColX]。
-  int? _colAt(double x, double hx) {
-    if (x < 0) return null;
-    if (x < _kRowNoW) return 0;
-    if (x < _kFrozenW) return 1;
-    final abs = x + hx;
-    for (var i = 2; i < _kCols.length; i++) {
-      if (abs >= _kColX[i] && abs < _kColX[i] + _kCols[i].width) return i;
-    }
-    return null;
-  }
+  int? _colAt(double x, double hx) => TableGeom.colAt(x, hx);
 
-  /// 第 i 列在当前横滚位移下的屏幕左缘（表体局部坐标）。
-  double _xOf(int i, double hx) => i < 2 ? _kColX[i] : _kColX[i] - hx;
 
   // ─────────────────────────── 编辑 ───────────────────────────
 
