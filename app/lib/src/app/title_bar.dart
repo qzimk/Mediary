@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../imps/local_service.dart';
 import '../plat/dom.dart';
+import '../plat/trace.dart';
 import '../plat/tray.dart';
 import '../theme.dart';
 import '../ui/common.dart';
@@ -153,12 +154,14 @@ class _TitleBarState extends State<TitleBar>
   /// 比例倍率）；窗口探出屏幕时比窗口窄，菜单落点按它钳制。
   double? _visibleLeft;
   double? _visibleRight;
-  static const double menuWidth = 248; // 置出钮占右 26，菜单加宽免提示挤标签
+  static const double menuWidth =
+      212; // 2027-01-01 业主定缩短：248 太长，212 装得下标签+提示+置出钮
   bool _maximized = false;
   // 2027-01-01 业主定：圆形按钮默认不放出来；标题菜单每一项最右边
   // 有置出按钮，逐项把该动作置出到标题栏/收起，选择持久化；置出
   // 只是增加快捷方式，菜单项不消失。旧整组开关存档迁移为三钮全置出。
-  static const _pinActions = ['maximize', 'minimize', 'close', 'quit'];
+  // 退出不许置出（2027-01-01 业主定）：退出只能在菜单里点，防误触。
+  static const _pinActions = ['maximize', 'minimize', 'close'];
   final Set<String> _pinned = _loadPinned();
   static Set<String> _loadPinned() {
     final saved = lsGet('mediary.titlePins.v1');
@@ -170,11 +173,10 @@ class _TitleBarState extends State<TitleBar>
         : {};
   }
 
-  // 左侧固定序最小化→最大化，右侧固定序关闭→退出；只置出的才占位。
+  // 左侧固定序最小化→最大化，右侧只有关闭；只置出的才占位。
   List<String> get _leftPins =>
       ['minimize', 'maximize'].where(_pinned.contains).toList();
-  List<String> get _rightPins =>
-      ['close', 'quit'].where(_pinned.contains).toList();
+  List<String> get _rightPins => ['close'].where(_pinned.contains).toList();
   double get _leftWidth => TitleBar.sideWidth(_leftPins.length);
   double get _rightWidth => TitleBar.sideWidth(_rightPins.length);
   double get _groupWidth =>
@@ -450,8 +452,6 @@ class _TitleBarState extends State<TitleBar>
           _togglePin('minimize');
         case 'pinClose':
           _togglePin('close');
-        case 'pinQuit':
-          _togglePin('quit');
         case 'close':
           await TrayBridge.hide();
         case 'quit':
@@ -484,10 +484,35 @@ class _TitleBarState extends State<TitleBar>
     _scheduleRefresh();
   }
 
+  // 最小化/最大化维修（2027-01-01 深挖）：window_manager 在 Windows
+  // 走 PostMessage(WM_SYSCOMMAND, SC_MINIMIZE/SC_MAXIMIZE)，消息被
+  // 吞时 Dart 侧毫无感知、异常全被 catch 吞掉，看起来就是「点了没
+  // 反应」。改走自家原生通道直调 ShowWindow（runner 里先补齐
+  // WS_MINIMIZEBOX/WS_MAXIMIZEBOX/WS_SYSMENU 样式位再动作），返回
+  // 动作后状态；每步 traceLog 留痕，失败才回退 window_manager。
+  Future<bool> _nativeWindowAction(String action) async {
+    if (!Platform.isWindows) return false;
+    try {
+      final state =
+          await _titleMenuChannel.invokeMethod<String>('windowAction', {
+        'action': action,
+      });
+      traceLog('titlebar $action native -> $state');
+      return state != null;
+    } catch (e) {
+      traceLog('titlebar $action native failed: $e');
+      return false;
+    }
+  }
+
   Future<void> _minimize() async {
+    if (await _nativeWindowAction('minimize')) return;
     try {
       await windowManager.minimize();
-    } catch (_) {}
+      traceLog('titlebar minimize via window_manager ok');
+    } catch (e) {
+      traceLog('titlebar minimize failed: $e');
+    }
   }
 
   Future<void> _quitApp() async {
@@ -509,13 +534,18 @@ class _TitleBarState extends State<TitleBar>
     // 维修（2027-01-01）：动作后主动刷新最大化态——个别平台
     // onWindowMaximize/Unmaximize 不发，图标与菜单文案会停在旧态，
     // 看起来像还原没生效。异常安静吞，不冒泡成未处理异步错误。
-    try {
-      if (await windowManager.isMaximized()) {
-        await windowManager.unmaximize();
-      } else {
-        await windowManager.maximize();
+    if (!await _nativeWindowAction('toggleMaximize')) {
+      try {
+        if (await windowManager.isMaximized()) {
+          await windowManager.unmaximize();
+        } else {
+          await windowManager.maximize();
+        }
+        traceLog('titlebar toggleMaximize via window_manager ok');
+      } catch (e) {
+        traceLog('titlebar toggleMaximize failed: $e');
       }
-    } catch (_) {}
+    }
     _scheduleRefresh();
   }
 
@@ -672,8 +702,8 @@ class _TitleBarState extends State<TitleBar>
                 borderRadius: BorderRadius.circular(7),
               ),
               child: Icon(
-                pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                size: 14,
+                pinned ? Icons.open_in_new : Icons.north_east,
+                size: 13,
                 color: pinned ? Pal.accent : Pal.text3,
               ),
             ),
@@ -697,14 +727,14 @@ class _TitleBarState extends State<TitleBar>
       appMenuItem(
         icon: _maximized ? Icons.filter_none : Icons.crop_square,
         label: _maximized ? '还原' : '最大化',
-        width: 236,
+        width: 200,
         trailing: trailing('maximize', _maximized ? '还原' : '最大化'),
         onPressed: _toggleMaximize,
       ),
       appMenuItem(
         icon: Icons.horizontal_rule,
         label: '最小化',
-        width: 236,
+        width: 200,
         trailing: trailing('minimize', '最小化'),
         onPressed: () => unawaited(_minimize()),
       ),
@@ -712,7 +742,7 @@ class _TitleBarState extends State<TitleBar>
       appMenuItem(
         icon: Icons.close,
         label: '关闭窗口',
-        width: 236,
+        width: 200,
         trailing: trailing('close', '关闭窗口', '收进托盘'),
         onPressed: () => TrayBridge.hide(),
       ),
@@ -722,8 +752,9 @@ class _TitleBarState extends State<TitleBar>
         icon: Icons.logout,
         label: '退出应用',
         danger: true,
-        width: 236,
-        trailing: trailing('quit', '退出应用', '关服务与托盘'),
+        width: 200,
+        trailing: Text('关服务与托盘',
+            style: TextStyle(fontSize: 11, color: Pal.text4)),
         onPressed: _quitApp,
       ),
     ];
@@ -743,16 +774,10 @@ class _TitleBarState extends State<TitleBar>
           onPressed:
               widget.onToggleMaximize ?? () => unawaited(_toggleMaximize()),
         ),
-      'close' => _circleButton(
+      _ => _circleButton(
           icon: Icons.close,
           label: '关闭窗口',
           onPressed: widget.onClose ?? () => TrayBridge.hide(),
-        ),
-      _ => _circleButton(
-          icon: Icons.logout,
-          label: '退出应用',
-          danger: true,
-          onPressed: widget.onQuit ?? () => unawaited(_quitApp()),
         ),
     };
   }

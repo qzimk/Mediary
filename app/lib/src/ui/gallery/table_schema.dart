@@ -11,7 +11,8 @@ const double _kHeadH = 36;
 const double _kGroupH = 28;
 
 /// 横向滚动位置那一行：滑块 6px + 上下各留一点。
-const double _kStripH = 36;
+// 2027-01-01 业主定缩小滚动区：横滚条行 36→24，滑块 6px 仍装得下。
+const double _kStripH = 24;
 
 /// 滑轨的宽度：表格右侧装竖向滚动位置线的槽，属于表格自己。
 /// 命名：槽叫「滑轨」，槽里随进度移动的那条线叫「位置线」——不用「滚动杆」。
@@ -24,13 +25,17 @@ const double _kStripH = 36;
 /// 滑块/位置线不再贴右缘圆角。
 /// 上下再各内缩一个圆角半径（[_kBarCornerInset]），触及圆角的那段
 /// 判不算，滑块行程只落在外框的直段里，滚到顶/底不被圆角遮住。
-const double _kBarW = 36;
+// 2027-01-01 业主定缩小滚动区：滑轨槽 36→28，中轴线距外框右缘
+// 14px 仍大于圆角半径 12，位置线内缩 8px 居中（线宽仍 12px）。
+const double _kBarW = 28;
 
 /// 滑轨上下内缩：等于外框圆角半径，圆角区不算轨道。
 const double _kBarCornerInset = Radii.panel;
 
 /// 表格摘要那一行已经移到 Shell 的外部 Dock。
-const double _kRowNoW = 36;
+// 序号列（2027-01-01 业主定）：十万后六位数 36px 挤不下会换行，
+// 加宽到 48 并给数字左边留间距，六位数一行装下。
+const double _kRowNoW = 48;
 const double _kNameW = 300;
 
 // ─────────────────────────── 四档底色 ───────────────────────────

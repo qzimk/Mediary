@@ -82,6 +82,48 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
+        if (call.method_name() == "windowAction") {
+          // 最小化/最大化直调（2027-01-01 维修）：window_manager 走
+          // PostMessage(WM_SYSCOMMAND)，被吞时无感知。这里先补齐
+          // WS_MINIMIZEBOX/WS_MAXIMIZEBOX/WS_SYSMENU 样式位（hidden
+          // 标题栏下样式位若被清，SC_MINIMIZE/SC_MAXIMIZE 会被系统
+          // 直接忽略），再 ShowWindow 直调并回动作后状态给 Dart 记日志。
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          std::string action;
+          if (args != nullptr) {
+            auto it = args->find(flutter::EncodableValue("action"));
+            if (it != args->end()) {
+              if (const auto* v = std::get_if<std::string>(&it->second)) {
+                action = *v;
+              }
+            }
+          }
+          HWND hwnd = GetHandle();
+          LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+          const LONG_PTR need =
+              WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+          if ((style & need) != need) {
+            SetWindowLongPtr(hwnd, GWL_STYLE, style | need);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                             SWP_FRAMECHANGED);
+          }
+          if (action == "minimize") {
+            ShowWindow(hwnd, SW_MINIMIZE);
+          } else if (action == "toggleMaximize") {
+            ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          } else {
+            result->Error("bad-action", "unknown window action");
+            return;
+          }
+          const char* state = IsIconic(hwnd)    ? "minimized"
+                              : IsZoomed(hwnd)  ? "maximized"
+                                                : "normal";
+          OutputDebugStringA("mediary titlebar windowAction done\n");
+          result->Success(flutter::EncodableValue(std::string(state)));
+          return;
+        }
         if (call.method_name() != "show") {
           result->NotImplemented();
           return;

@@ -90,12 +90,12 @@ void DrawTitleMenuIcon(HDC dc, int icon, int cx, int cy, COLORREF color) {
 bool MeasureTitleMenuItem(MEASUREITEMSTRUCT* mis) {
   if (!g_title_menu.active || mis->CtlType != ODT_MENU) return false;
   const auto& item = g_title_menu.items[mis->itemData - 1];
-  // 248 内容宽 + 左右各 6 菜单内边距（appMenuStyle padding 6）；
-  // 置出钮占右 26 后提示小字不挤标签。
-  mis->itemWidth = Scaled(260);
+  // 212 内容宽 + 左右各 6 菜单内边距（appMenuStyle padding 6）；
+  // 2027-01-01 业主定缩短：248/260 太长，212 装得下标签+提示+置出钮。
+  mis->itemWidth = Scaled(224);
   // 首/末项多担 6 上下内边距，项高本体恒 38；分隔 11（5+1+5）。
   const bool edge = mis->itemData == 1 || mis->itemData == 5;
-  mis->itemHeight = Scaled(item.icon < 0 ? 11 : (edge ? 44 : 38));
+  mis->itemHeight = Scaled(item.icon < 0 ? 11 : (edge ? 42 : 36));
   return true;
 }
 
@@ -187,19 +187,28 @@ bool DrawTitleMenuItem(DRAWITEMSTRUCT* dis) {
     SelectObject(dc, old_pen);
     DeleteObject(brush);
     DeleteObject(pen);
-    // 图钉：斜置针身+针头横线，已置出用文字色、未置出用图标色。
+    // 置出图标（2027-01-01 业主定换掉图钉，太丑）：方框+右上箭头，
+    // 读作「弹出到标题栏」；已置出用文字色、未置出用图标色。
     const int pcx = (pin_rc.left + pin_rc.right) / 2;
     const COLORREF pin_ink = item.pinned ? g_title_menu.text
                                          : g_title_menu.icon;
     HPEN pin_pen = CreatePen(PS_SOLID, Scaled(1.6) < 1 ? 1 : Scaled(1.6),
                              pin_ink);
     HGDIOBJ old_pin_pen = SelectObject(dc, pin_pen);
-    MoveToEx(dc, pcx - Scaled(4), cy - Scaled(5), nullptr);
-    LineTo(dc, pcx + Scaled(4), cy - Scaled(5));
-    LineTo(dc, pcx + Scaled(1), cy + Scaled(1));
-    LineTo(dc, pcx + Scaled(1), cy + Scaled(6));
+    HGDIOBJ old_pin_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    // 方框左下大半（右上开口让箭头出去）
+    MoveToEx(dc, pcx + Scaled(1), cy - Scaled(5), nullptr);
+    LineTo(dc, pcx - Scaled(5), cy - Scaled(5));
+    LineTo(dc, pcx - Scaled(5), cy + Scaled(5));
+    LineTo(dc, pcx + Scaled(5), cy + Scaled(5));
+    LineTo(dc, pcx + Scaled(5), cy - Scaled(1));
+    // 斜箭头
     MoveToEx(dc, pcx - Scaled(1), cy + Scaled(1), nullptr);
-    LineTo(dc, pcx - Scaled(4), cy - Scaled(5));
+    LineTo(dc, pcx + Scaled(5), cy - Scaled(5));
+    MoveToEx(dc, pcx + Scaled(1), cy - Scaled(5), nullptr);
+    LineTo(dc, pcx + Scaled(5), cy - Scaled(5));
+    LineTo(dc, pcx + Scaled(5), cy - Scaled(1));
+    SelectObject(dc, old_pin_brush);
     SelectObject(dc, old_pin_pen);
     DeleteObject(pin_pen);
   }
@@ -283,7 +292,7 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
   auto& st = g_title_menu;
   st.scale = GetDpiForWindow(owner) / 96.0;
   if (st.scale <= 0) st.scale = 1.0;
-  // pinned_mask 位序与 Dart _pinActions 一致：最大化/最小化/关闭/退出。
+  // pinned_mask 位序与 Dart _pinActions 一致：最大化/最小化/关闭。
   st.items[0] = {2001, maximized ? L"还原" : L"最大化", nullptr,
                  maximized ? 1 : 0, false, "pinMaximize",
                  (pinned_mask & 1) != 0};
@@ -292,8 +301,9 @@ std::string ShowTitleMenu(HWND owner, int x, int y, bool maximized,
   st.items[2] = {0, nullptr, nullptr, -1, false, nullptr, false};
   st.items[3] = {2003, L"关闭窗口", L"收进托盘", 3, false, "pinClose",
                  (pinned_mask & 4) != 0};
-  st.items[4] = {2004, L"退出应用", L"关服务与托盘", 4, true, "pinQuit",
-                 (pinned_mask & 8) != 0};
+  // 退出不许置出（2027-01-01 业主定）：无置出钮，只能菜单里点。
+  st.items[4] = {2004, L"退出应用", L"关服务与托盘", 4, true, nullptr,
+                 false};
   st.menu_rect_valid = false;
   st.last_click_valid = false;
   st.font = CreateFontW(-Scaled(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,

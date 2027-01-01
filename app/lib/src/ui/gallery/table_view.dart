@@ -249,9 +249,19 @@ class _TableViewState extends State<TableView> {
               Insets.xl - Radii.panel / 2, Insets.xl),
           child: LayoutBuilder(
             builder: (context, lc) {
-              final viewport = (lc.maxWidth - _kBarW - _kFrozenW)
-                  .clamp(0.0, double.infinity);
-              return _frame(rows, viewport, _hOffset(viewport));
+              // 表格整个居中（2027-01-01 业主定）：列总宽装得下时
+              // 外框按内容宽收、整表在可用区居中，不贴左拉满留空；
+              // 装不下才占满可用宽横滚。
+              final contentW = _kFrozenW + _kMetaW + _kBarW;
+              final frameW = lc.maxWidth < contentW ? lc.maxWidth : contentW;
+              final viewport =
+                  (frameW - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+              return Center(
+                child: SizedBox(
+                  width: frameW,
+                  child: _frame(rows, viewport, _hOffset(viewport)),
+                ),
+              );
             },
           ),
         );

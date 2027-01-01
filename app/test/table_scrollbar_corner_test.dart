@@ -82,9 +82,9 @@ void main() {
         .ancestor(of: bar, matching: find.byType(Container))
         .evaluate()) {
       final r = tester.getRect(find.byWidget(e.widget));
-      if (r.width == 36) return r;
+      if (r.width == 28) return r;
     }
-    fail('找不到宽 36 的竖向滑轨槽');
+    fail('找不到宽 28 的竖向滑轨槽');
   }
 
   // 轨道直段顶/底：竖向 SlimScrollbar 的定位原点与槽底内缩。
@@ -100,9 +100,9 @@ void main() {
     // 中轴线距右缘 18（旧位 12，左移 6）。
     expect(frame.left - tester.getRect(find.byType(TableView)).left,
         tester.getRect(find.byType(TableView)).right - frame.right);
-    expect(bar.width, 36);
+    expect(bar.width, 28);
     expect(bar.right, frame.right);
-    expect(bar.center.dx, frame.right - 18);
+    expect(bar.center.dx, frame.right - 14);
     // 槽本身满高（分界线直通），轨道上下各内缩圆角半径 12 只算直段。
     expect(bar.top, frame.top);
     expect(bar.bottom, frame.bottom);
@@ -152,7 +152,7 @@ void main() {
     // 滚到最顶：滑块顶贴直段顶，不进上圆角区。
     var thumb = thumbRect(tester);
     expect(thumb.top, frame.top + 12);
-    expect(thumb.center.dx, closeTo(frame.right - 18, 0.6));
+    expect(thumb.center.dx, closeTo(frame.right - 14, 0.6));
     // 滚到最底：滑块底贴直段底，不进下圆角区。
     controller.jumpTo(controller.position.maxScrollExtent);
     await tester.pump();
@@ -171,7 +171,7 @@ void main() {
     expectSlot(tester);
     var rod = rodRect(tester);
     expect(rod.top, greaterThanOrEqualTo(frame.top + 12));
-    expect(rod.center.dx, closeTo(frame.right - 18, 0.6));
+    expect(rod.center.dx, closeTo(frame.right - 14, 0.6));
     controller.jumpTo(controller.position.maxScrollExtent);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));

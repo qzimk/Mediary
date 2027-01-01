@@ -329,7 +329,10 @@ class GallerySkeleton extends StatelessWidget {
     final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
     final rows =
         ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
-    final metaW = (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+    // 骨架与真表同口径整个居中（2027-01-01 业主定）。
+    final contentW = _kFrozenW + _kMetaW + _kBarW;
+    final frameW = c.maxWidth < contentW ? c.maxWidth : contentW;
+    final metaW = (frameW - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
 
     Widget bar(double w, double hh) => Container(
           width: w,
@@ -359,100 +362,108 @@ class GallerySkeleton extends StatelessWidget {
       return Expanded(child: Row(children: cells));
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: _cBody,
-        borderRadius: BorderRadius.circular(Radii.panel),
-        border: Border.all(color: _cFrame),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(Radii.panel),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              height: _kGroupH,
-              color: _cGroupBar,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(
-                children: [
-                  bar(30, 8),
-                  const SizedBox(width: 34),
-                  bar(38, 8),
-                  const SizedBox(width: 34),
-                  bar(24, 8),
-                ],
-              ),
-            ),
-            Container(
-              height: _kHeadH,
-              color: _cHead,
-              child: Row(
-                children: [
-                  SizedBox(width: _kRowNoW, child: Center(child: bar(10, 10))),
-                  Container(
-                    width: _kNameW,
-                    padding: const EdgeInsets.only(left: 12, right: 10),
-                    alignment: Alignment.centerLeft,
-                    child: bar(56, 10),
+    return Center(
+      child: SizedBox(
+        width: frameW,
+        child: Container(
+          decoration: BoxDecoration(
+            color: _cBody,
+            borderRadius: BorderRadius.circular(Radii.panel),
+            border: Border.all(color: _cFrame),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.panel),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  height: _kGroupH,
+                  color: _cGroupBar,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    children: [
+                      bar(30, 8),
+                      const SizedBox(width: 34),
+                      bar(38, 8),
+                      const SizedBox(width: 34),
+                      bar(24, 8),
+                    ],
                   ),
-                  metaRow(_kHeadH, 10),
-                ],
-              ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                physics: const NeverScrollableScrollPhysics(),
-                itemExtent: _kRowH,
-                itemCount: rows,
-                itemBuilder: (context, i) => Row(
-                  children: [
-                    SizedBox(width: _kRowNoW, child: Center(child: bar(9, 9))),
-                    Container(
-                      width: _kNameW,
-                      padding: const EdgeInsets.only(left: 12, right: 10),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 28,
-                            height: 28,
+                ),
+                Container(
+                  height: _kHeadH,
+                  color: _cHead,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                          width: _kRowNoW, child: Center(child: bar(10, 10))),
+                      Container(
+                        width: _kNameW,
+                        padding: const EdgeInsets.only(left: 12, right: 10),
+                        alignment: Alignment.centerLeft,
+                        child: bar(56, 10),
+                      ),
+                      metaRow(_kHeadH, 10),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemExtent: _kRowH,
+                    itemCount: rows,
+                    itemBuilder: (context, i) => Row(
+                      children: [
+                        SizedBox(
+                            width: _kRowNoW, child: Center(child: bar(9, 9))),
+                        Container(
+                          width: _kNameW,
+                          padding: const EdgeInsets.only(left: 12, right: 10),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  color: Pal.veil,
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.chip),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              bar(_kNameW * 0.42, 11),
+                            ],
+                          ),
+                        ),
+                        metaRow(_kRowH, 9),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: _kStripH,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 6,
                             decoration: BoxDecoration(
                               color: Pal.veil,
-                              borderRadius: BorderRadius.circular(Radii.chip),
+                              borderRadius: BorderRadius.circular(3),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          bar(_kNameW * 0.42, 11),
-                        ],
-                      ),
-                    ),
-                    metaRow(_kRowH, 9),
-                  ],
-                ),
-              ),
-            ),
-            SizedBox(
-              height: _kStripH,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: Pal.veil,
-                          borderRadius: BorderRadius.circular(3),
                         ),
-                      ),
+                        const SizedBox(width: Insets.md),
+                        bar(44, 9),
+                      ],
                     ),
-                    const SizedBox(width: Insets.md),
-                    bar(44, 9),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

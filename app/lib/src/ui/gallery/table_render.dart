@@ -41,8 +41,8 @@ extension on _TableViewState {
               // 滑轨：外框右侧 24px 槽，位置线内缩 6px 居中（线宽 12px），
               // 指针命中仍是整槽。不画高亮底轨——外面已有分界线，再加一条
               // 底色只会显脏（2026-12-27 业主定）。
-              // 2027-01-01 圆角避让（见 _kBarW）：槽加宽到 36px、中轴线
-              // 左移，位置线内缩 12px 居中（线宽仍 12px）；上下各内缩
+              // 2027-01-01 圆角避让（见 _kBarW）：槽 28px、中轴线距右缘
+              // 14px，位置线内缩 8px 居中（线宽仍 12px）；上下各内缩
               // 一个圆角半径，圆角区判不算——滑块/位置线行程只在直段，
               // 滚到最顶/最底不进圆角、不被遮住，指针命中同样只算直段。
               Container(
@@ -57,8 +57,8 @@ extension on _TableViewState {
                             vertical: _kBarCornerInset),
                         child: Stack(children: [
                           Positioned.fill(
-                            left: 12,
-                            right: 12,
+                            left: 8,
+                            right: 8,
                             child: IgnorePointer(
                               child: ScrollLineIndicator(
                                 controller: widget.controller!,
@@ -427,13 +427,19 @@ extension on _TableViewState {
                 widget.lib.select(item, list: _visibleRows, toggle: true);
               },
             )
-          : Text(
-              '${index + 1}',
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w500,
-                height: 16 / 10.5,
-                color: inSel ? Pal.text : Pal.text3,
+          : Padding(
+              // 六位数序号左边留间距、不换行（2027-01-01 业主定）。
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                '${index + 1}',
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                  height: 16 / 10.5,
+                  color: inSel ? Pal.text : Pal.text3,
+                ),
               ),
             ),
     );

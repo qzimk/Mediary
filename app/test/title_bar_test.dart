@@ -218,8 +218,9 @@ void main() {
       expect(find.byIcon(Icons.horizontal_rule), findsNothing);
       expect(find.byIcon(Icons.close), findsNothing);
       await openMenu(tester);
-      // 每项最右边都有置出钮。
-      expect(find.byIcon(Icons.push_pin_outlined), findsNWidgets(4));
+      // 最大化/最小化/关闭有置出钮，退出不许置出（2027-01-01 业主定）。
+      expect(find.byIcon(Icons.north_east), findsNWidgets(3));
+      expect(find.bySemanticsLabel('置出退出应用'), findsNothing);
       await tester.tap(find.bySemanticsLabel('置出最小化'));
       await tester.pumpAndSettle();
       // 只出最小化一钮，菜单仍开着且四项都在（置出不消失）。
@@ -240,10 +241,10 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('四钮全置出：最小化+最大化在左、关闭+退出在右，圆形暗灰可点', (tester) async {
+    testWidgets('三钮全置出：最小化+最大化在左、关闭在右，圆形暗灰可点，退出无钮', (tester) async {
       final hits = await pumpBar(tester);
       await openMenu(tester);
-      for (final label in ['置出最大化', '置出最小化', '置出关闭窗口', '置出退出应用']) {
+      for (final label in ['置出最大化', '置出最小化', '置出关闭窗口']) {
         await tester.tap(find.bySemanticsLabel(label));
         await tester.pumpAndSettle();
       }
@@ -253,12 +254,11 @@ void main() {
       final min = tester.getCenter(find.byIcon(Icons.horizontal_rule));
       final max = tester.getCenter(find.byIcon(Icons.crop_square));
       final close = tester.getCenter(find.byIcon(Icons.close));
-      final quit = tester.getCenter(find.byIcon(Icons.logout));
+      expect(find.byIcon(Icons.logout), findsNothing);
       expect(min.dx, lessThan(max.dx));
       expect(max.dx, lessThan(title.dx));
       expect(title.dx, lessThan(close.dx));
-      expect(close.dx, lessThan(quit.dx));
-      for (final c in [min, max, close, quit]) {
+      for (final c in [min, max, close]) {
         expect(c.dy, title.dy);
       }
       final faces = tester
@@ -266,19 +266,18 @@ void main() {
           .where(
               (c) => (c.decoration as BoxDecoration?)?.shape == BoxShape.circle)
           .toList();
-      expect(faces.length, 4);
+      expect(faces.length, 3);
       for (final f in faces) {
         expect((f.decoration as BoxDecoration).color, Pal.bg3);
       }
       await tester.tap(find.byIcon(Icons.horizontal_rule));
       await tester.tap(find.byIcon(Icons.crop_square));
       await tester.tap(find.byIcon(Icons.close));
-      await tester.tap(find.byIcon(Icons.logout));
       await tester.pump();
       expect(hits['min'], 1);
       expect(hits['max'], 1);
       expect(hits['close'], 1);
-      expect(hits['quit'], 1);
+      expect(hits['quit'], 0);
       expect(hits['drag'], 0);
       await tester.pump(const Duration(seconds: 3));
       await expectLater(find.byType(TitleBar),
