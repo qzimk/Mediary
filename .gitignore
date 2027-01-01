@@ -1,5 +1,11 @@
 # Mediary —— 只把源码和测试脚本入库，构建产物/报告/取证图不入库
 
+# 安装包产物（packaging/windows/build_installer.ps1 的输出，几十 MB，不入库）
+/dist/
+
+# 打包脚本的一次性旧副本（含本机路径，不入库；确认无用后手工删）
+/packaging/windows/*.ps1.txt
+
 # Flutter / Dart 构建与缓存
 app/build/
 app/.dart_tool/
@@ -20,53 +26,90 @@ _audio_demo/
 # 每跑一次都会变的测试报告
 test/reports/
 
-# 运行期日志与调试标记
-_trace.log
-_crash.log
+# 运行期日志与调试标记（只忽略仓库根与根下的 _*.log；不要用全局 *.log，
+# 否则以后想在仓库里放一份示例日志/基准日志会被静默吞掉）
+/*.log
+/_*.log
+/service/_*.log
+/test/*.log
 _trace.on
 _trace.enabled
-*.log
 
 # 门禁绕过留痕（本地状态，不入库）
 .gate-bypass
 
 # 根目录的取证截图（_t_*.png / _probe_*.png / _m_*.png 等）
 /_*.png
+/_*.jpg
 
 # 根目录的临时脚本、探针文本与录屏（一次性的取证产物，不是源码）
 /_*.ps1
 /_*.js
 /_*.txt
 /*.mp4
+/*.docx
+
+# 取证截图的各类前缀（2026-12-23 补齐：此前只写了 4 个前缀，漏了 138 张）
+/ev_*.png
+/fx_*.png
+/t_*.png
+/h*_*.png
+/sb_*.png
+/real_*.png
+/two_*.png
+/assoc*.png
+/evidence_*.png
+/rep_folder.png
+/verify_meta_fields.jpg
+
+# 一次性取证目录（截图批次、探针、源码备份）
+/shots/
+/_scope_probe/
+.backup-*/
+
+# app 侧的一次性草稿（`/_*.txt` 只匹配根目录，这里单独写）
+/app/_*.txt
 
 # GPU 排查留档（对比脚本 + 截图 + 一次性报告）
 _gpu_ab/
 
+# 一次性运行日志（构建 / analyze / 压测的 .out、.err，不是源码）
+/_*.out
+/_*.err
+/app/_*.err
+/service/_*.err
+/service/_*.out
+
+# 取证截图（posture_* 窗口姿态实验 / shot_* 手工截图 / repro_* 复现图）
+/posture_*.png
+/shot_*.png
+/repro_*.png
+
+# 崩溃取证留档（dump 分析脚本与报告，体积大且一次性）
+_crash_forensics/
+
 # 编辑器/系统
 .vscode/
 .idea/
-.trae/
+# .trae/ 只忽略工具缓存与附件；rules/ 是项目规则（最高优先级约束），必须入库，
+# 否则换机器或重新 clone 就丢规则（2026-12-23 核实：此前入库文件数为 0）
+.trae/*
+!.trae/rules/
+!.trae/rules/**
 Thumbs.db
 desktop.ini
-# 公开仓库清理（2026-12-29）：截图/备份/探针产物不入库，本地保留
-/screenshots/
-.backup*/
-*.bak
-/_*.err
-/_*.out
-/_*.jpg
-/_*.jpeg
-service/config.json
-service/.waves/
-/dist/
+# 公开前收敛（2026-12-26）：带本机用户名路径与私人文件名的界面截图不入库。
+# 本地留档：桌面\Mediary-开源留档-20261226\screenshots\exclude-codes\all-files-filtered.png
+/screenshots/exclude-codes/all-files-filtered.png
+
+# 单飞锁（test\runlock.ps1 的运行时文件，不入库）
+.run.lock
+.run.lock.info
+
+# 宣传视频制作（临时拍摄媒体库、成片与 AE 工程，均不入库）
+/_promo_media/
+/介绍片成品/
+/promo-video/
 
 # 本地测试素材（不入库）
 /test-assets/
-
-# 业主 2027-01-01 定：截图与成片产物不入库
-/shots/
-/介绍片成品/
-/promo-video/
-/_crash_forensics/
-/ev_*.png
-/fx_*.png
