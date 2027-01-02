@@ -10,3 +10,4 @@ dependencies:
   image: ^4.3.0
 dev_dependencies:
   test: ^1.34.0
+  lints: ^5.1.1

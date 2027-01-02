@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：字段规格表：**唯一真源**。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 字段规格表：**唯一真源**。
 ///
 /// 单条编辑、批量编辑、推荐、写入引擎全部读这一张表，谁都不许在调用点自己
@@ -455,7 +462,7 @@ const List<MetaFieldSpec> metaSpecs = [
     type: MetaFieldType.integer,
     formats: _images,
     tags: _ratingTags,
-    hint: '0–5 星，与 Eagle / 资源管理器同一口径（XMP Rating）。',
+    hint: '0–5 星，与资源管理器同一口径（XMP Rating）。',
     writable: false,
   ),
   MetaFieldSpec(

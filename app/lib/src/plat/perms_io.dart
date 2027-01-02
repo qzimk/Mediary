@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：桌面侧的权限入口实现。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 桌面侧的权限入口实现。
 import 'dart:io';
 
@@ -73,8 +80,16 @@ List<String> helperCandidates() {
     out.add('$dir/mediary_service');
     out.add('$dir/../../service/mediary_service');
     out.add('$dir/../../service/build/mediary_service');
+  } else if (Platform.isWindows) {
+    // 开发态 flutter run：exe 在 app/build/windows/x64/runner/Debug，
+    // 仓库根在其上六级。优先 service/build 里的那份——服务的缓存路径
+    // 按二进制位置推导（parent.parent/.cache），只有它落在 service/.cache，
+    // 与手动单开时同一份索引；Debug 里的副本会把缓存劈到 runner/.cache。
+    out.add('$dir\\..\\..\\..\\..\\..\\..\\service\\build\\mediary_service.exe');
+    // 安装态：二进制与应用 exe 同目录。
+    out.add('$dir\\mediary_service.exe');
+    out.add('$dir\\..\\..\\..\\service\\build\\mediary_service.exe');
   }
-  // Web / Windows 刻意留空：Windows 的启动链路已经验证过，不在这里另开一条。
   return out;
 }
 
@@ -98,9 +113,11 @@ class ServiceHost {
     if (_child != null) return true;
     final helper = findHelper();
     if (helper == null) return false;
-    try {
-      await Process.run('chmod', ['+x', helper]);
-    } catch (_) {}
+    if (!Platform.isWindows) {
+      try {
+        await Process.run('chmod', ['+x', helper]);
+      } catch (_) {}
+    }
     try {
       _child = await Process.start(
         helper,

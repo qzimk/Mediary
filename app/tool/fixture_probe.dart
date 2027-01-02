@@ -3,9 +3,11 @@
 import 'dart:io';
 import '../lib/src/imps/mesh.dart';
 
-void main() {
+void main(List<String> args) {
+  // 素材不入库：本地 test-assets/ 或传目录参数。
   final home = Platform.environment['USERPROFILE'] ?? '';
-  final dir = '$home\\Desktop\\Mediary\\test-assets';
+  final dir =
+      args.isNotEmpty ? args.first : '$home\\Desktop\\Mediary\\test-assets';
   for (final name in ['fixture-cube.obj', 'fixture-cube.stl']) {
     final bytes = File('$dir\\$name').readAsBytesSync();
     final ext = name.split('.').last;

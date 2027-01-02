@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 thumb_pace.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 
 import 'package:flutter/scheduler.dart';
@@ -181,6 +188,51 @@ class ThumbPace {
     _arm();
   }
 
+  /* ---------------- 集合封面快档 ----------------
+     封面格成品宽封顶 256，单张纹理像素量约为网格 480 档的四分之一，
+     同一光栅预算下间隔可按比例收紧：正常档 20ms→6ms，降档时随
+     [_gapMs] 同步放大（慢窗口 96→32），安全阀不拆。旧口径封面与
+     网格共用 20ms/张串行，一屏 80 格末格光贴图就等 1.6 秒。 */
+  static final List<void Function()> _coverQueue = <void Function()>[];
+  static bool _coverRunning = false;
+  static int get _coverGapMs => (_gapMs / 3).ceil().clamp(6, 32);
+
+  /// 每 tick 放几格：4 格 256 档 ≈ 1 格 512 档的像素量，与网格
+  /// 「一帧一张」同预算。旧口径封面也吃每帧 1 张名额，80 格在
+  /// 60Hz 屏光排队就 1.3 秒——骨架阶段的大头其实在这里。
+  /// 光栅吃紧（[_gapMs] 降档）时批量同步收回 2/1，安全阀不拆。
+  static int get _coverBatch => _gapMs >= 48 ? 1 : (_gapMs >= 28 ? 2 : 4);
+
+  static void scheduleCover(void Function() f) {
+    _watch();
+    _coverQueue.add(f);
+    _drainCover();
+  }
+
+  static Future<void> _drainCover() async {
+    if (_coverRunning) return;
+    _coverRunning = true;
+    try {
+      while (_coverQueue.isNotEmpty) {
+        // 手在滚封面墙：与普通队列同口径按住，松手再铺，不在拖动帧上传。
+        if (_handBusy) {
+          await Future<void>.delayed(const Duration(milliseconds: 90));
+          continue;
+        }
+        var n = _coverBatch;
+        while (n-- > 0 && _coverQueue.isNotEmpty) {
+          final f = _coverQueue.removeAt(0);
+          try {
+            f();
+          } catch (_) {}
+        }
+        await Future<void>.delayed(Duration(milliseconds: _coverGapMs));
+      }
+    } finally {
+      _coverRunning = false;
+    }
+  }
+
   /// 缓存命中专用：滚动/交互期也放行，按 [_fastGapMs] 串行铺。
   static void scheduleFast(void Function() f) {
     _watch();
@@ -296,6 +348,7 @@ class ThumbPace {
     _armed = false;
     _queue.clear();
     _fastQueue.clear();
+    _coverQueue.clear();
     _nextAt = 0;
     _frameUsed = 0;
     _frameWindow = false;

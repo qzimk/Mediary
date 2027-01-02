@@ -2,7 +2,7 @@
 # 在后台启动扫描服务；已经运行时不会重复启动。
 # 服务只监听 127.0.0.1，且只返回索引里登记过的文件。
 
-param([switch]$Restart)
+param([switch]$Restart, [string]$DartExe)  # 2027-01-02: -DartExe wins over env/config/PATH
 
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -11,7 +11,34 @@ if ([string]::IsNullOrWhiteSpace($here)) {
   if (-not [string]::IsNullOrWhiteSpace($cmdPath)) { $here = Split-Path -Parent $cmdPath }
 }
 # 兜底：任何调用方式下都保证能定位到服务目录，避免 Join-Path 拿到空值。
-if ([string]::IsNullOrWhiteSpace($here)) { $here = ($env:USERPROFILE + '\Desktop\Mediary\service') }
+# 2027-01-02: the old hardcoded absolute service-dir fallback is gone; the
+# service dir is derived from this script location only.
+if ([string]::IsNullOrWhiteSpace($here)) { throw 'Cannot locate service dir from script path; run run_service.ps1 from the repo service folder.' }
+$repoRoot = Split-Path -Parent $here
+
+# 2027-01-02 dynamic paths: tool lookup order is explicit parameter,
+# MEDIARY_FLUTTER / MEDIARY_DART environment variable, mediary.local.json at
+# the repo root (copy mediary.local.example.json), then PATH. No absolute
+# machine path is baked into this script any more.
+function Get-MediaryLocalConfig([string]$repoRoot) {
+  $cfgPath = Join-Path $repoRoot 'mediary.local.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Resolve-MediaryTool([string]$name, [string]$explicit, [string]$envValue, $config) {
+  $cands = @()
+  if ($explicit) { $cands += $explicit }
+  if ($envValue) { $cands += $envValue }
+  if ($config -and $config.$name) { $cands += [string]$config.$name }
+  foreach ($c in $cands) {
+    if ($c -and (Test-Path -LiteralPath $c)) { return (Resolve-Path -LiteralPath $c).Path }
+  }
+  $onPath = Get-Command $name -ErrorAction SilentlyContinue
+  if ($onPath) { return $onPath.Source }
+  return $null
+}
 
 $exe = Join-Path $here 'build\mediary_service.exe'
 # 若主程序正被运行中的实例占用而过期，取最新构建的那个可执行文件。
@@ -50,8 +77,8 @@ if ($port) {
 
 if (-not (Test-Path $exe)) {
   Write-Host '  未找到 mediary_service.exe，尝试用 dart 直接运行…' -ForegroundColor Yellow
-  $dart = ($env:USERPROFILE + '\flutter\flutter\bin\dart.bat')
-  if (-not (Test-Path $dart)) { $dart = 'dart' }
+  $dart = Resolve-MediaryTool 'dart' $DartExe $env:MEDIARY_DART (Get-MediaryLocalConfig $repoRoot)
+  if (-not $dart) { throw 'dart not found. Pass -DartExe <path>, set MEDIARY_DART, or copy mediary.local.example.json to mediary.local.json and fill in dart.' }
   Start-Process -FilePath $dart -ArgumentList @('run', (Join-Path $here 'bin\mediary_service.dart')) `
     -WorkingDirectory $here -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 } else {

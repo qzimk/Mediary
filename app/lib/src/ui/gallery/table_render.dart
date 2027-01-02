@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 table_render.dart 已声明的公开接口及其现有单一职责。
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 // ignore_for_file: invalid_use_of_protected_member
 
 part of '../gallery.dart';
@@ -41,6 +48,10 @@ extension on _TableViewState {
               // 滑轨：外框右侧 24px 槽，位置线内缩 6px 居中（线宽 12px），
               // 指针命中仍是整槽。不画高亮底轨——外面已有分界线，再加一条
               // 底色只会显脏（2026-12-27 业主定）。
+              // 2027-01-01 圆角避让（见 _kBarW）：槽 28px、中轴线距右缘
+              // 14px，位置线内缩 8px 居中（线宽仍 12px）；上下各内缩
+              // 一个圆角半径，圆角区判不算——滑块/位置线行程只在直段，
+              // 滚到最顶/最底不进圆角、不被遮住，指针命中同样只算直段。
               Container(
                 width: _kBarW,
                 decoration: BoxDecoration(
@@ -48,26 +59,30 @@ extension on _TableViewState {
                 ),
                 child: widget.controller == null
                     ? const SizedBox.shrink()
-                    : Stack(children: [
-                        Positioned.fill(
-                          left: 6,
-                          right: 6,
-                          child: IgnorePointer(
-                            child: ScrollLineIndicator(
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: _kBarCornerInset),
+                        child: Stack(children: [
+                          Positioned.fill(
+                            left: 8,
+                            right: 8,
+                            child: IgnorePointer(
+                              child: ScrollLineIndicator(
+                                controller: widget.controller!,
+                                hot: _sbHot,
+                                drag: _sbDrag,
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: SlimScrollbar(
                               controller: widget.controller!,
                               hot: _sbHot,
                               drag: _sbDrag,
                             ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: SlimScrollbar(
-                            controller: widget.controller!,
-                            hot: _sbHot,
-                            drag: _sbDrag,
-                          ),
-                        ),
-                      ]),
+                        ]),
+                      ),
               ),
             ],
           ),
@@ -82,7 +97,7 @@ extension on _TableViewState {
           width: g.width,
           height: _kGroupH,
           color: _cGroupBar,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
           alignment: Alignment.centerLeft,
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -95,10 +110,10 @@ extension on _TableViewState {
                 g.name,
                 maxLines: 1,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 10.5,
                   fontWeight: FontWeight.w500,
                   color: Pal.text2,
-                  height: 17 / 11,
+                  height: 16 / 10.5,
                 ),
               ),
             ],
@@ -132,7 +147,7 @@ extension on _TableViewState {
     );
   }
 
-  /// 表头：40 高，与表体同一份列宽；可排序的列点一下改排序，箭头只出现在
+  /// 表头：36 高，与表体同一份列宽；可排序的列点一下改排序，箭头只出现在
   /// 当前排序列上（8×8）。
   Widget _header(List<MediaItem> rows, double viewport) {
     final sel = _sel;
@@ -146,10 +161,10 @@ extension on _TableViewState {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-          fontSize: 12,
+          fontSize: 11.5,
           fontWeight: FontWeight.w500,
           color: color,
-          height: 18 / 12,
+          height: 17 / 11.5,
         ),
       );
       if (active) {
@@ -172,10 +187,7 @@ extension on _TableViewState {
         width: col.width,
         height: _kHeadH,
         color: inSel ? _cPick : _cHead,
-        padding: first
-            ? EdgeInsets.zero
-            : EdgeInsets.symmetric(
-                horizontal: col.kind == _ColKind.name ? 12 : 10),
+        padding: first ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
         alignment: first
             ? Alignment.center
             : (col.right ? Alignment.centerRight : Alignment.centerLeft),
@@ -251,7 +263,21 @@ extension on _TableViewState {
             _hoverCol = null;
           }),
           child: Listener(
-            onPointerDown: (e) => _pressAt(e.localPosition, rows, hx),
+            onPointerDown: (e) {
+              if ((e.buttons & kSecondaryMouseButton) != 0) {
+                final r = _rowAt(e.localPosition.dy, rows.length);
+                final c = _colAt(e.localPosition.dx, hx);
+                if (r != null && c != null) {
+                  setState(() => _sel = _CellSel(r, c));
+                  _syncBar(reset: true);
+                  final item = rows[r];
+                  showFileMenu(context, widget.lib, item, e.position,
+                      onOpen: () => widget.onOpen(item));
+                }
+                return;
+              }
+              _pressAt(e.localPosition, rows, hx);
+            },
             onPointerMove: (e) => _dragAt(e.localPosition, rows, hx),
             onPointerUp: (_) => _releaseAt(),
             child: ClipRect(
@@ -311,13 +337,10 @@ extension on _TableViewState {
     // 选择框不覆盖文件名及其左边的锁定列（行号+文件名，冻结列）：
     // 左缘钳到冻结列之后；选区全在冻结列内时不画框，活动格自有亮边。
     if (s.c1 < 2) return const _SelPainter();
-    final x0 = math.max(_xOf(s.c0, hx), _kFrozenW);
-    final x1 = _xOf(s.c1, hx) + _kCols[s.c1].width;
-    if (x1 <= x0) return const _SelPainter();
-    final y0 = s.r0 * _kRowH - vOff;
-    final y1 = (s.r1 + 1) * _kRowH - vOff;
+    final raw = TableGeom.selRect(s.r0, s.c0, s.r1, s.c1, hx, vOff);
+    if (raw.right <= raw.left) return const _SelPainter();
     // 1px 内缩：2px 的边压在格子内缘，不压到隔壁那一列的第一个字。
-    final rect = Rect.fromLTRB(x0, y0, x1, y1).deflate(Strokes.hairline);
+    final rect = raw.deflate(Strokes.hairline);
     // 拖拽时填充柄贴着指针所在的那个角（反向拖也跟手）；松手后回到右下角。
     final hxEdge =
         _dragging ? (_dragCol == s.c1 ? rect.right : rect.left) : rect.right;
@@ -408,13 +431,19 @@ extension on _TableViewState {
                 widget.lib.select(item, list: _visibleRows, toggle: true);
               },
             )
-          : Text(
-              '${index + 1}',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                height: 17 / 11,
-                color: inSel ? Pal.text : Pal.text3,
+          : Padding(
+              // 六位数序号左边留间距、不换行（2027-01-01 业主定）。
+              padding: const EdgeInsets.only(left: TableGeom.rowNoPad),
+              child: Text(
+                '${index + 1}',
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                  height: 16 / 10.5,
+                  color: inSel ? Pal.text : Pal.text3,
+                ),
               ),
             ),
     );
@@ -430,33 +459,30 @@ extension on _TableViewState {
             : (inSel ? Pal.veilSoft : Colors.transparent),
         border: active ? Border.all(color: Pal.accentLine) : null,
       ),
-      padding: const EdgeInsets.only(left: 12, right: 10),
+      padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
       child: Row(
         children: [
-          // 28×28 的小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
+          // 小方：图片给缩略图，其余给类型图标垫一块托板——深色的图
           // 直接贴在深色行底上，会读成「这一列是空的」。
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: Pal.bg3,
-              borderRadius: BorderRadius.circular(Radii.chip),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: item.hasFrameThumb
-                ? ContentThumb(item: item, thumbs: widget.thumbs, dense: true)
-                : Icon(item.kind.icon, size: 15, color: Pal.text3),
+          // 文本类上面有行数标签不能再小，保持 28；其余 24（2026-12-31）。
+          MediaSmallCard(
+            item: item,
+            thumbs: widget.thumbs,
+            width: TableGeom.thumb,
+            height: TableGeom.thumb,
+            radius: Radii.chip,
+            tiny: true,
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: TableGeom.thumbGap),
           Expanded(
             child: Text(
               item.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w500,
-                height: 20 / 13,
+                height: 19 / 12.5,
                 color: Pal.text,
               ),
             ),
@@ -492,7 +518,7 @@ extension on _TableViewState {
           color: Pal.bg2,
           border: Border.all(color: e.saving ? Pal.line : Pal.accentLine),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: TableGeom.editPad),
         alignment: Alignment.centerLeft,
         child: Focus(
           onKeyEvent: (node, event) {
@@ -508,26 +534,29 @@ extension on _TableViewState {
             }
             return KeyEventResult.ignored;
           },
-          child: TextField(
-            controller: e.controller,
-            focusNode: e.focus,
-            autofocus: true,
-            readOnly: e.saving,
-            style: TextStyle(fontSize: 12, height: 18 / 12, color: Pal.text),
-            cursorColor: Pal.accent,
-            textAlignVertical: TextAlignVertical.center,
-            decoration: InputDecoration(
-              isDense: true,
-              border: InputBorder.none,
-              contentPadding: EdgeInsets.zero,
-              hintText: e.saving ? '写入中…' : '填写${e.spec.label}',
-              hintStyle: TextStyle(fontSize: 11, color: Pal.text4),
-            ),
-            // 实时交互：输入/删除即时反映（边框随有无内容变），不等提交。
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
-            onTapOutside: (_) => _commitEdit(),
-          ),
+          // 活动编辑全量对齐（2027-01-01 业主定）：提示字/值/光标统一走
+          // FieldInput 行盒+墨迹校正，日历钮与文字同中线；旧版自写
+          // TextField 提示字 11 无行高、值 11.5/1.478，提示比中线矮一截。
+          child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            Expanded(
+                child: FieldInput(
+              controller: e.controller,
+              focusNode: e.focus,
+              autofocus: true,
+              readOnly: e.saving,
+              fontSize: 11.5,
+              inkShift: 0,
+              hint: e.saving ? '写入中…' : '填写${e.spec.label}',
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => unawaited(_commitAndMove(1, 0)),
+              onTapOutside: (_) => _commitEdit(),
+            )),
+            if (e.spec.type == MetaFieldType.dateTime)
+              DateTimePickButton(
+                  controller: e.controller,
+                  title: '选择${e.spec.label}',
+                  onPicked: () => _commitEdit()),
+          ]),
         ),
       );
     }
@@ -538,7 +567,7 @@ extension on _TableViewState {
     return Container(
       width: col.width,
       height: _kRowH,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      padding: const EdgeInsets.symmetric(horizontal: TableGeom.cellPad),
       alignment: col.right ? Alignment.centerRight : Alignment.centerLeft,
       decoration: BoxDecoration(
         color: bg,
@@ -550,8 +579,8 @@ extension on _TableViewState {
               maxLines: 1,
               textAlign: col.right ? TextAlign.right : TextAlign.left,
               style: TextStyle(
-                fontSize: 12,
-                height: 18 / 12,
+                fontSize: 11.5,
+                height: 17 / 11.5,
                 color: (hover || active) ? Pal.accent : Pal.text2,
               ),
             )
@@ -561,8 +590,8 @@ extension on _TableViewState {
               overflow: TextOverflow.ellipsis,
               textAlign: col.right ? TextAlign.right : TextAlign.left,
               style: TextStyle(
-                fontSize: 12,
-                height: 18 / 12,
+                fontSize: 11.5,
+                height: 17 / 11.5,
                 color: editable ? _toneOf(text, col) : Pal.text3,
               ),
             ),

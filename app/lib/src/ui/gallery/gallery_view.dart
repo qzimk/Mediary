@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：走道视图：骨架、分组筛选条
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 走道视图：骨架、分组筛选条
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -127,10 +134,16 @@ class GalleryView extends StatelessWidget {
     }
 
     // 滚动位置仍按「页面 × 视图」记忆，但滚动不再触发渐进补批。
+    // 时间刻度只属于虚拟网格（它按当前排序发刻度）；列表/表格不发，
+    // 挂上只会读到上一视图的旧坐标串台。
     Widget scrolled(Widget Function(BuildContext, ScrollController) builder,
-            {bool bar = true}) =>
+            {bool bar = true, bool ticks = false}) =>
         wrap(reveal(ScrollMemory(
-            lib: lib, progressive: false, bar: bar, builder: builder)));
+            lib: lib,
+            progressive: false,
+            bar: bar,
+            timeTicks: ticks,
+            builder: builder)));
 
     // 全量列表只是 MediaItem 引用，不等于全量 Widget。各视图只实体化
     // 视口附近的内容，预览与多选也能直接使用完整的本地结果集。
@@ -177,20 +190,22 @@ class GalleryView extends StatelessWidget {
     } else {
       sections = null;
     }
-    return scrolled((context, c) => VirtualGrid(
-          lib: lib,
-          thumbs: thumbs,
-          sections: sections,
-          grouping: directGrouping,
-          items: allItems,
-          onOpen: onOpen,
-          mode: lib.view == LibraryView.grid
-              ? GridMode.square
-              : lib.view == LibraryView.waterfall
-                  ? GridMode.cols
-                  : GridMode.rows,
-          controller: c,
-        ));
+    return scrolled(
+        ticks: true,
+        (context, c) => VirtualGrid(
+              lib: lib,
+              thumbs: thumbs,
+              sections: sections,
+              grouping: directGrouping,
+              items: allItems,
+              onOpen: onOpen,
+              mode: lib.view == LibraryView.grid
+                  ? GridMode.square
+                  : lib.view == LibraryView.waterfall
+                      ? GridMode.cols
+                      : GridMode.rows,
+              controller: c,
+            ));
   }
 }
 
@@ -216,19 +231,18 @@ class GallerySkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始，
-      // 右缘同样让出 ScrollGutter，否则骨架会比真网格宽 12px。
-      //
-      // 表格是一个例外：它的竖向滚动条装在自己的右缘窄槽里，不再占
-      // ScrollGutter 那条轨道，所以骨格的右缘要和 TableView 一样只留 20。
+      // 与 VirtualGrid 的内容内边距完全一致：骨架和真内容从同一个 y 开始。
+      // 滚动条在视口外占独立轨道，内容右缘只留页面留白，不再让位。
+      // 表格骨与真表格同留白（2027-01-01 圆角避让：延长后仍居中，
+      // 左右各让半个圆角半径），骨架和真内容同位，不跳。
       padding: kind == SkeletonKind.table
-          ? const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl)
-          : const EdgeInsets.fromLTRB(
-              Insets.xl, 0, Insets.xl + ScrollGutter.visual, Insets.x5l),
+          ? const EdgeInsets.fromLTRB(Insets.xl - Radii.panel / 2, 0,
+              Insets.xl - Radii.panel / 2, Insets.xl)
+          : const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x5l),
       child: LayoutBuilder(builder: (context, c) {
         if (kind == SkeletonKind.calendar) return _calendarBones(c.maxWidth);
         if (kind == SkeletonKind.table) return _tableBones(c);
-        if (header) return _listBones(c.maxWidth);
+        if (header) return _listBones(c);
         return _gridBones(c.maxWidth);
       }),
     );
@@ -289,11 +303,14 @@ class GallerySkeleton extends StatelessWidget {
   }
 
   /// 列表骨：行高与真实列表一致（42 缩略图 + 12 行距）。
-  Widget _listBones(double maxWidth) {
+  Widget _listBones(BoxConstraints c) {
+    // 行数按可用高算：写死 10 行在矮视口溢出（439 高溢 81px 实测）。
+    final rows =
+        c.maxHeight.isFinite ? (c.maxHeight / 52).floor().clamp(1, 10) : 10;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < rows; i++)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Row(
@@ -319,7 +336,10 @@ class GallerySkeleton extends StatelessWidget {
     final h = c.maxHeight.isFinite ? c.maxHeight : 620.0;
     final rows =
         ((h - _kGroupH - _kHeadH - _kStripH) / _kRowH).floor().clamp(3, 24);
-    final metaW = (c.maxWidth - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+    // 骨架与真表同口径整个居中（2027-01-01 业主定）。
+    final contentW = _kFrozenW + _kMetaW + _kBarW;
+    final frameW = c.maxWidth < contentW ? c.maxWidth : contentW;
+    final metaW = (frameW - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
 
     Widget bar(double w, double hh) => Container(
           width: w,
@@ -349,100 +369,108 @@ class GallerySkeleton extends StatelessWidget {
       return Expanded(child: Row(children: cells));
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: _cBody,
-        borderRadius: BorderRadius.circular(Radii.panel),
-        border: Border.all(color: _cFrame),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(Radii.panel),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              height: _kGroupH,
-              color: _cGroupBar,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: Row(
-                children: [
-                  bar(30, 8),
-                  const SizedBox(width: 34),
-                  bar(38, 8),
-                  const SizedBox(width: 34),
-                  bar(24, 8),
-                ],
-              ),
-            ),
-            Container(
-              height: _kHeadH,
-              color: _cHead,
-              child: Row(
-                children: [
-                  SizedBox(width: _kRowNoW, child: Center(child: bar(10, 10))),
-                  Container(
-                    width: _kNameW,
-                    padding: const EdgeInsets.only(left: 12, right: 10),
-                    alignment: Alignment.centerLeft,
-                    child: bar(56, 10),
+    return Center(
+      child: SizedBox(
+        width: frameW,
+        child: Container(
+          decoration: BoxDecoration(
+            color: _cBody,
+            borderRadius: BorderRadius.circular(Radii.panel),
+            border: Border.all(color: _cFrame),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(Radii.panel),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  height: _kGroupH,
+                  color: _cGroupBar,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Row(
+                    children: [
+                      bar(30, 8),
+                      const SizedBox(width: 34),
+                      bar(38, 8),
+                      const SizedBox(width: 34),
+                      bar(24, 8),
+                    ],
                   ),
-                  metaRow(_kHeadH, 10),
-                ],
-              ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                physics: const NeverScrollableScrollPhysics(),
-                itemExtent: _kRowH,
-                itemCount: rows,
-                itemBuilder: (context, i) => Row(
-                  children: [
-                    SizedBox(width: _kRowNoW, child: Center(child: bar(9, 9))),
-                    Container(
-                      width: _kNameW,
-                      padding: const EdgeInsets.only(left: 12, right: 10),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 28,
-                            height: 28,
+                ),
+                Container(
+                  height: _kHeadH,
+                  color: _cHead,
+                  child: Row(
+                    children: [
+                      SizedBox(
+                          width: _kRowNoW, child: Center(child: bar(10, 10))),
+                      Container(
+                        width: _kNameW,
+                        padding: const EdgeInsets.only(left: 12, right: 10),
+                        alignment: Alignment.centerLeft,
+                        child: bar(56, 10),
+                      ),
+                      metaRow(_kHeadH, 10),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemExtent: _kRowH,
+                    itemCount: rows,
+                    itemBuilder: (context, i) => Row(
+                      children: [
+                        SizedBox(
+                            width: _kRowNoW, child: Center(child: bar(9, 9))),
+                        Container(
+                          width: _kNameW,
+                          padding: const EdgeInsets.only(left: 12, right: 10),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  color: Pal.veil,
+                                  borderRadius:
+                                      BorderRadius.circular(Radii.chip),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              bar(_kNameW * 0.42, 11),
+                            ],
+                          ),
+                        ),
+                        metaRow(_kRowH, 9),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: _kStripH,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 6,
                             decoration: BoxDecoration(
                               color: Pal.veil,
-                              borderRadius: BorderRadius.circular(Radii.chip),
+                              borderRadius: BorderRadius.circular(3),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          bar(_kNameW * 0.42, 11),
-                        ],
-                      ),
-                    ),
-                    metaRow(_kRowH, 9),
-                  ],
-                ),
-              ),
-            ),
-            SizedBox(
-              height: _kStripH,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Insets.lg),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: Pal.veil,
-                          borderRadius: BorderRadius.circular(3),
                         ),
-                      ),
+                        const SizedBox(width: Insets.md),
+                        bar(44, 9),
+                      ],
                     ),
-                    const SizedBox(width: Insets.md),
-                    bar(44, 9),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -534,8 +562,6 @@ class GroupFilterBar extends StatelessWidget {
     };
     if (center == null) return const SizedBox.shrink();
     final counts = lib.groupCounts(center);
-    // 听觉中心恒显「音频/视频」胶囊：视频数据未重扫时计数为 0 也要先有入口，
-    // 否则用户无从知道这里能放带音轨的视频。其它中心只有一类时不占一行。
     final groups = center == MediaCenter.audio
         ? groupsOfCenter(center)
         : groupsOfCenter(center).where((g) => (counts[g] ?? 0) > 0).toList();
@@ -545,8 +571,12 @@ class GroupFilterBar extends StatelessWidget {
     final active = lib.filterGroup;
     return Container(
       width: double.infinity,
-      padding:
-          const EdgeInsets.fromLTRB(Insets.xl, Insets.md, Insets.xl, Insets.xs),
+      // 边界退让（设计系统 §3）：上边不带边距——上面是筛选条件行时
+      // 它底边已退让 12，上面是工具栏时其底边距 8 即行距，不叠双倍；
+      // 下边贴内容边界退让 boundaryRetreat(12)，不许胶囊与第一行
+      // 卡片只隔一线。
+      padding: const EdgeInsets.fromLTRB(
+          Insets.xl, 0, Insets.xl, Insets.boundaryRetreat),
       child: Wrap(
         spacing: 7,
         runSpacing: 7,
@@ -628,7 +658,7 @@ class GroupFilterBar extends StatelessWidget {
 
 /// 页面级入场：首页 / 集合 / 设置之间切换时给一次 160ms 淡入 + 6px 上浮。
 ///
-/// 借鉴 Immich 与 Pixtale 的共同做法：换页是「同一块工作区的重排」，不是
+/// 采用成熟媒体库的共同做法：换页是「同一块工作区的重排」，不是
 /// 导航堆栈，所以不给左右滑动的方向感，只做一次很短的出现动画。只挂在三个
 /// 非画廊页面上——画廊本身有几千张卡，整棵树包 AnimatedSwitcher 会在过渡
 /// 期间把旧树也保活，白白多解一轮缩略图。
@@ -649,7 +679,11 @@ class _PageInState extends State<_PageIn> {
       return widget.child;
     return TweenAnimationBuilder<double>(
       key: ValueKey(widget.pageKey),
-      tween: Tween(begin: 0, end: 1),
+      // 不从 0 起：Opacity(0) 会把整页语义摘掉，但页内 Tooltip /
+      // MenuAnchor / Slider 的浮层语义节点是嫁接的，框架漏发移除更新，
+      // Windows 无障碍桥报 AXTree 错误（2026-12-29）。0.01 肉眼等于
+      // 没出现，语义树却始终完整。
+      tween: Tween(begin: 0.01, end: 1),
       duration: Motion.reveal,
       curve: Motion.decelerate,
       builder: (context, t, child) => Opacity(

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：表格视图：一行一个文件，一列一种信息，元数据可以直接在格子里改。
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 表格视图：一行一个文件，一列一种信息，元数据可以直接在格子里改。
 ///
 /// 骨架照 Figma「Mediary · 文件表格」8:319（表头 40 / 分组条 30 / 行 44 /
@@ -76,8 +83,8 @@ class _TableViewState extends State<TableView> {
   /// 按它的位移做同样的平移——表头与表体因此永远同步，不会「表头走了、格子没走」。
   final ScrollController _h = ScrollController();
 
-  /// 竖向滚动线悬停/拖动广播：SlimScrollbar 只接指针不画竖滑块，
-  /// 位置线由 ScrollLineIndicator 画（与其它视图同一套）。
+  /// 竖向滚动悬停/拖动广播：滚动杆形态位置线由 ScrollLineIndicator 画、
+  /// 经典形态比例滑块由 SlimScrollbar 画（自适应判据 scrollBarForm，与其它视图同一套）。
   final ValueNotifier<bool> _sbHot = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _sbDrag = ValueNotifier<bool>(false);
 
@@ -242,13 +249,26 @@ class _TableViewState extends State<TableView> {
         return Padding(
           // 右缘只留 20：竖向滚动条装在外框里面（见 table_render 的 _frame），
           // 外框因此整体向右多走了 12px，不再借外层 ScrollGutter 的轨道。
-          padding:
-              const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.xl),
+          // 2027-01-01 圆角避让（业主修正口径）：表格延长一个圆角
+          // 半径后依然居中——左右留白各让半个半径，延长宽度全部
+          // 贡献给滑轨槽加宽（见 _kBarW），内容视口宽度不变。
+          padding: const EdgeInsets.fromLTRB(Insets.xl - Radii.panel / 2, 0,
+              Insets.xl - Radii.panel / 2, Insets.xl),
           child: LayoutBuilder(
             builder: (context, lc) {
-              final viewport = (lc.maxWidth - _kBarW - _kFrozenW)
-                  .clamp(0.0, double.infinity);
-              return _frame(rows, viewport, _hOffset(viewport));
+              // 表格整个居中（2027-01-01 业主定）：列总宽装得下时
+              // 外框按内容宽收、整表在可用区居中，不贴左拉满留空；
+              // 装不下才占满可用宽横滚。
+              final contentW = _kFrozenW + _kMetaW + _kBarW;
+              final frameW = lc.maxWidth < contentW ? lc.maxWidth : contentW;
+              final viewport =
+                  (frameW - _kBarW - _kFrozenW).clamp(0.0, double.infinity);
+              return Center(
+                child: SizedBox(
+                  width: frameW,
+                  child: _frame(rows, viewport, _hOffset(viewport)),
+                ),
+              );
             },
           ),
         );

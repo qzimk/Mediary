@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：重复图片页
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 重复图片页
 ///
 /// 数据全部来自本机索引服务：它在扫描时把每张图解到 9×8，算 64 位 dHash，
@@ -52,7 +59,9 @@ class _DupsPageState extends State<DupsPage> {
   Widget build(BuildContext context) {
     final lib = widget.lib;
     final report = lib.dups;
-    if (report == null) return _loading();
+    if (report == null) {
+      return lib.dupsLoading ? _loading() : _offline();
+    }
     if (report.groups.isEmpty) return _empty(report);
 
     final groups = _groupsFor(report);
@@ -95,7 +104,8 @@ class _DupsPageState extends State<DupsPage> {
                     ),
                     const SizedBox(width: 6),
                     const InfoDot(
-                        text: '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得'),
+                        text:
+                            '按 64 位 dHash 聚类，长宽比与像素量同时约束，索引时算好，打开即得'),
                   ],
                 ),
               ),
@@ -141,8 +151,35 @@ class _DupsPageState extends State<DupsPage> {
           ),
           const SizedBox(height: Insets.md),
           Text(
-            widget.lib.localOnline ? '正在比对索引里的 dHash…' : '本机索引服务未连接',
+            '正在比对索引里的 dHash…',
             style: TextStyle(fontSize: 12, color: Pal.text3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _offline() {
+    final lib = widget.lib;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off_outlined, size: 26, color: Pal.text4),
+          const SizedBox(height: Insets.md),
+          Text(lib.dupsError ?? '本机索引服务未连接',
+              style: TextStyle(fontSize: 13, color: Pal.text2)),
+          const SizedBox(height: Insets.xs),
+          Text('重复比对需要本机索引服务，连接后重试',
+              style: TextStyle(fontSize: 12, color: Pal.text4)),
+          const SizedBox(height: Insets.md),
+          ToolButton(
+            icon: Icons.refresh,
+            label: lib.localOnline ? '重新比对' : '连接索引服务',
+            onTap: () async {
+              if (!lib.localOnline) await lib.connectLocal(announce: true);
+              await lib.loadDups(force: true);
+            },
           ),
         ],
       ),
@@ -156,7 +193,8 @@ class _DupsPageState extends State<DupsPage> {
         children: [
           Icon(Icons.filter_none, size: 26, color: Pal.text4),
           const SizedBox(height: Insets.md),
-          Text('没有发现重复副本', style: TextStyle(fontSize: 13, color: Pal.text2)),
+          Text('没有发现重复副本',
+              style: TextStyle(fontSize: 13, color: Pal.text2)),
           const SizedBox(height: Insets.xs),
           Text(
             '已比对 ${report.scanned} 张可解码的图片',
@@ -355,7 +393,7 @@ class _DupThumbState extends State<_DupThumb> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              MiniThumb(
+              MediaSmallCard(
                   item: _item, thumbs: widget.thumbs, radius: Radii.cardInner),
               if (_hover)
                 Container(

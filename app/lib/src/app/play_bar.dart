@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 play_bar.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import '../design/tokens.dart';
@@ -6,7 +13,9 @@ import '../models.dart';
 import '../playback_engine.dart';
 import '../play_queue.dart';
 import '../theme.dart';
+import '../thumbs.dart';
 import '../ui/common.dart';
+import '../ui/content_thumb.dart';
 
 /// 左栏底部常驻播放模块：独立模块，替掉原「添加存储源」按钮的位置。
 ///
@@ -34,6 +43,18 @@ class PlayBar extends StatefulWidget {
 
 class _PlayBarState extends State<PlayBar> {
   final _anim = Listenable.merge([PlayQueue.i, PlaybackEngine.i]);
+
+  @override
+  void initState() {
+    super.initState();
+    // 重启恢复当前队列清单（不自动出声）；索引后到时 items 可能还空，
+    // 下一帧再试一次由 restore 内部 _restored 守卫防重复——空表时不标记。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.lib.items.isNotEmpty) {
+        PlayQueue.i.restore(widget.lib.items);
+      }
+    });
+  }
   bool _collapsed = false;
   Library get lib => widget.lib;
   void Function(MediaItem) get onOpen => widget.onOpen;
@@ -70,7 +91,7 @@ class _PlayBarState extends State<PlayBar> {
                 color: Pal.veil,
                 borderRadius: BorderRadius.circular(Radii.control)),
             child: Row(children: [
-              _Thumb(item: cur),
+              _Thumb(item: cur, thumbs: lib.thumbs),
               const SizedBox(width: 8),
               Expanded(
                   child: Text(PlayBar._titleOf(cur),
@@ -92,7 +113,7 @@ class _PlayBarState extends State<PlayBar> {
           child: Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
             Row(
               children: [
-                _Thumb(item: cur),
+                _Thumb(item: cur, thumbs: lib.thumbs),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -123,6 +144,27 @@ class _PlayBarState extends State<PlayBar> {
                 ),
               ],
             ),
+            if (engine.error != null)
+              Container(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                decoration: BoxDecoration(
+                    color: Pal.veilStrong,
+                    borderRadius: BorderRadius.circular(Radii.control)),
+                child: Row(children: [
+                  Icon(Icons.error_outline, size: 13, color: Pal.text2),
+                  const SizedBox(width: 6),
+                  Expanded(
+                      child: Text(engine.error!,
+                          style: TextStyle(fontSize: 11, color: Pal.text2))),
+                  TextButton(
+                      onPressed: () {
+                        PlayQueue.i.removeById(cur.id);
+                        PlayQueueStore.i.removeItemEverywhere(cur.id);
+                        engine.stop();
+                      },
+                      child: const Text('清出队列')),
+                ]),
+              ),
             if (engine.current?.id == cur.id && engine.dur > 0)
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
@@ -165,6 +207,12 @@ class _PlayBarState extends State<PlayBar> {
                   onTap: () => engine.step(1)),
               const SizedBox(width: 2),
               _BarIcon(
+                  icon: Icons.shuffle_rounded,
+                  tooltip: q.shuffle ? '随机播放已开启' : '随机播放',
+                  active: q.shuffle,
+                  onTap: () => q.setShuffle(!q.shuffle)),
+              const SizedBox(width: 2),
+              _BarIcon(
                   icon: Icons.open_in_full_rounded,
                   tooltip: '打开影幕',
                   onTap: () => onOpen(cur)),
@@ -184,6 +232,83 @@ class _PlayBarState extends State<PlayBar> {
     );
   }
 
+  /// 清空当前播放队列并停播。旧语义只清清单、引擎继续播当前曲，
+  /// 播放条还挂着「队列已空但在播」的怪状态；清空就是全停。
+  /// 不弹确认：与原底部「清空队列」同口径，队列可从命名队列/重新点选恢复。
+  void _clearQueue(PlayQueue q) {
+    if (q.length == 0 && PlaybackEngine.i.current == null) return;
+    PlaybackEngine.i.stop();
+    q.clear();
+    lib.toast('播放队列已清空');
+  }
+
+  /// 移除单个条目。移除的正是正在播放项：队列还有就接播同位置的
+  /// 下一项（没有下一项接最后一项），队列空了就停播——不留
+  /// 「队列里没它、声音还在」的怪状态。移除其它项不打断播放。
+  void _removeQueueItem(PlayQueue q, int i) {
+    if (i < 0 || i >= q.length) return;
+    final item = q.items[i];
+    final wasCurrent = PlaybackEngine.i.current?.id == item.id;
+    q.removeAt(i);
+    if (!wasCurrent) return;
+    if (q.length == 0) {
+      PlaybackEngine.i.stop();
+    } else {
+      final next = q.items[i.clamp(0, q.length - 1)];
+      q.jumpTo(i.clamp(0, q.length - 1));
+      PlaybackEngine.i.playItem(next);
+    }
+  }
+
+  /// 队列菜单头：标题 + 项数 + 快捷清除。清除原来埋在菜单底部
+  /// （曲目菜单要滚过 30 行才够得着），快捷按钮必须在打开即见处。
+  /// [width] 是菜单内容区全宽（行宽 + 行内边距）：头部比行窄时
+  /// Expanded 撑不满，清空钮贴不到右缘（2026-12-31 业主报）。
+  /// 菜单内边距 8 + 这里左右各 4，按钮右缘净退让 12。
+  /// [showClear] 只给曲目菜单：队列管理菜单再放一份清空容易点错，
+  /// 清空只留一个入口（2026-12-31 业主定）。
+  Widget _queueHeader(PlayQueue q, String title, double width,
+      {bool showClear = true}) {
+    final empty = q.length == 0;
+    return SizedBox(
+      width: width,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
+        child: Row(children: [
+          Expanded(
+            child: Text('$title · ${q.length} 项',
+                style: Tx.faint.copyWith(letterSpacing: 1.2)),
+          ),
+          if (showClear)
+            Tooltip(
+              message: empty ? '队列已空' : '清空队列并停播',
+              child: InkWell(
+                onTap: empty ? null : () => _clearQueue(q),
+                borderRadius: BorderRadius.circular(Radii.control),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: empty ? Pal.veil : Pal.dangerSurface,
+                    borderRadius: BorderRadius.circular(Radii.control),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.delete_outline,
+                        size: 13, color: empty ? Pal.text4 : Pal.danger),
+                    const SizedBox(width: 4),
+                    Text('清空',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: empty ? Pal.text4 : Pal.danger)),
+                  ]),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+
   Widget _queueMenu(BuildContext context, PlayQueue q) {
     PlayQueueStore.i.load();
     final queues = PlayQueueStore.i.queues;
@@ -196,46 +321,32 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
+        _queueHeader(q, '播放队列', 216, showClear: false),
+        appMenuDivider(),
         if (queues.isEmpty)
           Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
               child: Text('还没有保存的队列', style: Tx.faint)),
         for (final queue in queues)
-          MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: () {
-              final byId = {for (final e in lib.items) e.id: e};
-              final items = [
-                for (final id in queue.itemIds)
-                  if (byId[id] != null) byId[id]!
-              ];
-              if (items.isEmpty) {
-                lib.toast('队列「${queue.name}」里的文件在当前索引中找不到');
-                return;
-              }
-              q.seed(items, items.first);
-              PlaybackEngine.i.playItem(items.first);
-            },
-            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-            child: Text('${queue.name} · ${queue.itemIds.length} 项',
-                style: Tx.body2),
+          appMenuItem(
+            icon: Icons.queue_music,
+            label: queue.name,
+            hint: '${queue.itemIds.length} 项',
+            width: 216,
+            onPressed: () => _loadNamedQueue(lib, queue),
           ),
-        const Divider(height: 9),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: () => _createQueueDialog(context, q),
-            leadingIcon: Icon(Icons.playlist_add, size: 13, color: Pal.text3),
-            child: Text('新建队列（用当前队列）', style: Tx.body2)),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: () => _manageQueuesDialog(context),
-            leadingIcon: Icon(Icons.queue_music, size: 13, color: Pal.text3),
-            child: Text('管理队列', style: Tx.body2)),
-        MenuItemButton(
-            style: menuItemStyle(),
-            onPressed: q.clear,
-            leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3),
-            child: Text('清空队列', style: Tx.body2)),
+        appMenuDivider(),
+        appMenuItem(
+            icon: Icons.playlist_add,
+            label: '新建队列',
+            hint: '用当前队列',
+            width: 216,
+            onPressed: () => _createQueueDialog(context, q)),
+        appMenuItem(
+            icon: Icons.tune,
+            label: '管理队列',
+            width: 216,
+            onPressed: () => _manageQueuesDialog(context)),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
@@ -271,23 +382,43 @@ class _PlayBarState extends State<PlayBar> {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(8)),
       ),
       menuChildren: [
+        // 行是 SizedBox(w) + MenuItemButton 左右内边距各 8，
+        // 头部须同宽 w+16，清空钮才真正靠右。
+        _queueHeader(q, '播放队列',
+            (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0) + 16),
+        appMenuDivider(),
         for (var i = 0; i < shown; i++)
           MenuItemButton(
-            style: menuItemStyle(),
+            style: menuItemStyle().copyWith(
+              padding: const WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: 8, vertical: 5)),
+              minimumSize: const WidgetStatePropertyAll(Size(0, 38)),
+            ),
             onPressed: () {
               q.jumpTo(i);
               PlaybackEngine.i.playItem(q.items[i]);
             },
             child: SizedBox(
-              width: 320,
+              width:
+                  (MediaQuery.sizeOf(context).width - 64).clamp(200.0, 320.0),
               child: Row(
                 children: [
-                  Icon(
-                    q.index == i ? Icons.graphic_eq : Icons.play_arrow_rounded,
-                    size: 13,
-                    color: q.index == i ? Pal.accent : Pal.text3,
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: q.index == i ? Pal.accentSoft : Pal.bg2,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Icon(
+                      q.index == i
+                          ? Icons.graphic_eq
+                          : Icons.play_arrow_rounded,
+                      size: 15,
+                      color: q.index == i ? Pal.accent : Pal.text3,
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       PlayBar._titleOf(q.items[i]),
@@ -298,12 +429,44 @@ class _PlayBarState extends State<PlayBar> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(PlayBar._kindOf(q.items[i]), style: Tx.faint),
-                  IconButton(
-                      icon: Icon(Icons.open_in_full_rounded,
-                          size: 13, color: Pal.text3),
-                      tooltip: '打开影幕',
-                      onPressed: () => onOpen(q.items[i])),
+                  Text(q.items[i].missing ? '已丢失' : PlayBar._kindOf(q.items[i]),
+                      style: Tx.faint),
+                  const SizedBox(width: 8),
+                  // 不用 IconButton：默认 48px 触控层在选单行里浮动层过大、
+                  // 贴着左边文字。紧凑 24px 热区，与文字拉开 8px。
+                  Tooltip(
+                    message: '打开影幕',
+                    child: GestureDetector(
+                      onTap: () => onOpen(q.items[i]),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Icon(Icons.open_in_full_rounded,
+                              size: 13, color: Pal.text3),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  // 单项移除：24px 热区与打开影幕钮同规格。点它只移除
+                  // 这一项（正在播放则接播下一项），不触发整行播放。
+                  Tooltip(
+                    message: '移除此项',
+                    child: GestureDetector(
+                      onTap: () => _removeQueueItem(q, i),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Icon(Icons.close_rounded,
+                              size: 14, color: Pal.text3),
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -313,13 +476,6 @@ class _PlayBarState extends State<PlayBar> {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Text('还有 ${q.length - shown} 项', style: Tx.faint),
           ),
-        const Divider(height: 9),
-        MenuItemButton(
-          style: menuItemStyle(),
-          onPressed: q.clear,
-          leadingIcon: Icon(Icons.delete_outline, size: 13, color: Pal.text3),
-          child: Text('清空队列', style: Tx.body2),
-        ),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(
@@ -352,6 +508,18 @@ class _PlayBarState extends State<PlayBar> {
   }
 }
 
+/// 装载命名队列：索引没有就顺路径找原文件；丢失的明确报数，不静默吞。
+Future<void> _loadNamedQueue(Library lib, NamedQueue queue) async {
+  final r = await resolveNamedQueue(queue, lib.items);
+  if (r.missing.isNotEmpty) {
+    lib.toast(
+        '队列「${queue.name}」有 ${r.missing.length} 个文件已丢失：${r.missing.map((e) => e.name).take(3).join('、')}');
+  }
+  if (r.items.isEmpty) return;
+  PlayQueue.i.seed(r.items, r.items.first);
+  PlaybackEngine.i.playItem(r.items.first);
+}
+
 /// 新建队列：以当前队列为种子，先问推荐组要不要一起加入。
 Future<void> _createQueueDialog(BuildContext context, PlayQueue q) async {
   final bar = context.findAncestorWidgetOfExactType<PlayBar>();
@@ -374,7 +542,8 @@ Future<void> _createQueueDialog(BuildContext context, PlayQueue q) async {
               title: Text('新建播放队列',
                   style: TextStyle(fontSize: 15, color: Pal.text)),
               content: SizedBox(
-                  width: 440,
+                  width: (MediaQuery.sizeOf(context).width - 96)
+                      .clamp(280.0, 440.0),
                   child: SingleChildScrollView(
                       child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -440,7 +609,8 @@ Future<void> _manageQueuesDialog(BuildContext context) async {
             title:
                 Text('播放队列', style: TextStyle(fontSize: 15, color: Pal.text)),
             content: SizedBox(
-                width: 460,
+                width:
+                    (MediaQuery.sizeOf(context).width - 96).clamp(280.0, 460.0),
                 child: SingleChildScrollView(
                     child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -457,20 +627,8 @@ Future<void> _manageQueuesDialog(BuildContext context) async {
                                   style: Tx.body2)),
                           TextButton(
                               onPressed: () {
-                                final byId = {
-                                  for (final e in lib.items) e.id: e
-                                };
-                                final items = [
-                                  for (final id in queue.itemIds)
-                                    if (byId[id] != null) byId[id]!
-                                ];
-                                if (items.isEmpty) {
-                                  lib.toast('队列「${queue.name}」里的文件在当前索引中找不到');
-                                  return;
-                                }
-                                PlayQueue.i.seed(items, items.first);
                                 Navigator.pop(context);
-                                PlaybackEngine.i.playItem(items.first);
+                                _loadNamedQueue(lib, queue);
                               },
                               child: const Text('播放')),
                           IconButton(
@@ -528,32 +686,28 @@ List<Widget> _recommendationRows(Library lib, NamedQueue queue) {
   ];
 }
 
-/// 左端那一格封面色：有封面贴封面，没有就是一个按类型区分的图标。
+/// 左端那一格小卡：与其它小卡同一组件（2026-12-29）——音频封面/
+/// 波形、视频帧缩略图，不再用类型图标顶替。
 class _Thumb extends StatelessWidget {
-  const _Thumb({required this.item});
+  const _Thumb({required this.item, required this.thumbs});
   final MediaItem item;
+  final ThumbEngine thumbs;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 32,
-      height: 32,
-      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: Pal.bg2,
         borderRadius: BorderRadius.circular(Radii.chip),
         border: Border.all(color: Pal.bg3),
       ),
-      child: item.hasCover
-          ? Image.memory(item.coverBytes!,
-              fit: BoxFit.cover, cacheWidth: 96, gaplessPlayback: true)
-          : Icon(
-              item.kind == MediaKind.audio
-                  ? Icons.graphic_eq
-                  : Icons.movie_outlined,
-              size: 15,
-              color: Pal.text3,
-            ),
+      child: MediaSmallCard(
+        item: item,
+        thumbs: thumbs,
+        width: 32,
+        height: 32,
+        radius: Radii.chip,
+        tiny: true,
+      ),
     );
   }
 }
@@ -565,12 +719,14 @@ class _BarIcon extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.primary = false,
+    this.active = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
   final bool primary;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -591,7 +747,9 @@ class _BarIcon extends StatelessWidget {
                     : (hover ? Pal.veil : Colors.transparent),
                 borderRadius: BorderRadius.circular(Radii.control),
               ),
-              child: Icon(icon, size: primary ? 18 : 15, color: Pal.text2),
+              child: Icon(icon,
+                  size: primary ? 18 : 15,
+                  color: active ? Pal.accent : Pal.text2),
             ),
           ),
         ),

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 viewer_surface.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -5,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../design/tokens.dart';
 import '../theme.dart';
+import 'page_zoom.dart';
 
 /// 缩放档位。
 enum ViewFit {
@@ -60,7 +68,8 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
   /// 内容左上角在视口坐标系里的位置。
   Offset _o = Offset.zero;
 
-  ViewFit _fit = ViewFit.fit;
+  /// 当前档位；null = 用户手动缩放过，不再冒充某个档位。
+  ViewFit? _fit = ViewFit.fit;
 
   Size _viewport = Size.zero;
   Size _content = Size.zero;
@@ -83,7 +92,7 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
       _fit = widget.initial;
       _placed = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _apply(_fit);
+        if (mounted) _apply(widget.initial);
       });
     }
   }
@@ -143,12 +152,10 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     final s2 = ns.clamp(widget.minScale, widget.maxScale);
     if ((s2 - _s).abs() < 1e-6) return;
     final k = s2 / _s;
-    // 锚点在内容坐标系里的位置缩放前后保持一致。
-    _o = Offset(
-      anchor.dx - (anchor.dx - _o.dx) * k,
-      anchor.dy - (anchor.dy - _o.dy) * k,
-    );
+    // 锚点下的内容点缩放前后钉在同一视口坐标（page_zoom 纯函数）。
+    _o = zoomAnchorOffset(offset: _o, anchor: anchor, k: k);
     _s = s2;
+    _fit = null;
     _clampOffset();
     setState(() {});
   }
@@ -156,13 +163,15 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
   void _onSignal(PointerSignalEvent e) {
     if (e is! PointerScrollEvent) return;
     // 不同鼠标一格滚 53 或 120 单位，线性步进会一格跳太狠，用指数曲线。
-    final factor = math.exp(-e.scrollDelta.dy * 0.0022).clamp(0.5, 2.0);
+    final factor = wheelZoomFactor(e.scrollDelta.dy);
     _scaleTo(_s * factor, e.localPosition);
   }
 
   void _onDoubleTap() {
     _apply(_fit == ViewFit.actual ? ViewFit.fit : ViewFit.actual);
   }
+
+  /// 手动缩放后档位芯片必须熄灭，否则「适应」亮着、画面却不是适应。
 
   void _onScaleStart(ScaleStartDetails d) {
     _dragScaleStart = _s;
@@ -187,15 +196,33 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
     return LayoutBuilder(
       builder: (context, box) {
         final v = Size(box.maxWidth, box.maxHeight);
-        final sizeChanged = v != _viewport;
+        final sizeChanged = v != _viewport && _viewport != Size.zero;
         _viewport = v;
         if (widget.contentSize != _content) _content = widget.contentSize;
-        if (!_placed || sizeChanged) {
+        if (!_placed) {
+          // 首帧同步落位：旧版 postFrame 才 apply，第一帧以 scale=1
+          // 左上角闪一下再跳到适应，pptx 这种 1280 宽内容最明显。
           _placed = true;
-          // 布局完成后才能算位置：首帧时 viewport 还是 0。
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _apply(_fit);
-          });
+          _fit = widget.initial;
+          _s = _scaleFor(_fit!).clamp(widget.minScale, widget.maxScale);
+          final sc0 = _scaled;
+          _o = Offset(
+            sc0.width <= v.width ? (v.width - sc0.width) / 2 : 0,
+            sc0.height <= v.height ? (v.height - sc0.height) / 2 : 0,
+          );
+          _clampOffset();
+        } else if (sizeChanged && _fit != null) {
+          // 窗口变尺寸：还停在某个档位就按新视口重算该档；手动缩放过
+          // （_fit==null）只夹位置，不把用户缩放打回适应。
+          _s = _scaleFor(_fit!).clamp(widget.minScale, widget.maxScale);
+          final sc0 = _scaled;
+          _o = Offset(
+            sc0.width <= v.width ? (v.width - sc0.width) / 2 : _o.dx,
+            sc0.height <= v.height ? (v.height - sc0.height) / 2 : _o.dy,
+          );
+          _clampOffset();
+        } else if (sizeChanged) {
+          _clampOffset();
         }
         final sc = _scaled;
         return Stack(
@@ -216,12 +243,26 @@ class _ViewerSurfaceState extends State<ViewerSurface> {
                       onScaleEnd: (_) => setState(() => _dragging = false),
                       child: Stack(
                         children: [
+                          // 内容按原始尺寸排版再整体 Transform 缩放。
+                          // 旧版只把 Positioned 框放大：位图会填满框所以
+                          // 看不出来，pptx 矢量形状坐标不跟缩放，放大时
+                          // 白纸变大、形状原地不动——就是「缩放混乱」。
                           Positioned(
                             left: _o.dx,
                             top: _o.dy,
                             width: sc.width,
                             height: sc.height,
-                            child: RepaintBoundary(child: widget.content),
+                            child: RepaintBoundary(
+                              child: Transform.scale(
+                                scale: _s,
+                                alignment: Alignment.topLeft,
+                                child: SizedBox(
+                                  width: _content.width,
+                                  height: _content.height,
+                                  child: widget.content,
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                       ),

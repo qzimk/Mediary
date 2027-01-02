@@ -131,12 +131,21 @@ elseif ($env:MEDIARY_LIGHT_SKIP_VERIFY -eq '1') {
 }
 else {
   $flutter = $null
+  # 本机 \flutter\flutter 是 version=0.0.0-unknown 的克隆目录（连 PATH 里的 flutter 也可能指它），
+  # 拿它当 FLUTTER_ROOT 会让 custom_lint 内部的 pub 求解拒绝 flutter sdk 依赖；
+  # 因此对每个候选都校验 flutter.version.json，优先带真实版本号的。
+  $hints = @()
   $fc = Get-Command flutter -ErrorAction SilentlyContinue
-  if ($fc) { $flutter = $fc.Source }
-  if (-not $flutter) {
-    $guess = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
-    if (Test-Path -LiteralPath $guess) { $flutter = $guess }
+  if ($fc) { $hints += $fc.Source }
+  $hints += ($env:USERPROFILE + '\flutter\bin\flutter.bat')
+  $hints += ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
+  foreach ($cand in $hints) {
+    if (-not (Test-Path -LiteralPath $cand)) { continue }
+    $sdkRoot = Split-Path -Parent (Split-Path -Parent $cand)
+    $ver = Join-Path $sdkRoot 'bin\cache\flutter.version.json'
+    if ((Test-Path -LiteralPath $ver) -and ((Get-Content -LiteralPath $ver -Raw) -notmatch '0\.0\.0-unknown')) { $flutter = $cand; break }
   }
+  if (-not $flutter -and $hints.Count -gt 0) { $flutter = $hints[0] }
   if (-not $flutter) {
     $failures.Add('找不到 flutter（PATH 与默认路径都没有），无法跑 analyze / 单测')
   }
@@ -146,11 +155,44 @@ else {
     try {
       $t0 = Get-Date
       $r = Invoke-Native { & $flutter analyze --no-pub }
+      # custom_lint 的私有规则必须显式跑 CLI：新版分析器会提示 legacy 插件迁移，
+      # 不能只凭 analyze 没有报错就假设项目规则已经执行。
+      $dartExe = Join-Path (Split-Path -Parent $flutter) 'cache\dart-sdk\bin\dart.exe'
+      # custom_lint 会自行跑一次 pub get；用 dart 而非 flutter 调用时，
+      # 只有 FLUTTER_ROOT 在场才能解析 `sdk: flutter` 依赖，否则依赖求解必失败。
+      $flutterRootOld = $env:FLUTTER_ROOT
+      $env:FLUTTER_ROOT = Split-Path -Parent (Split-Path -Parent $flutter)
+      $lint = if (Test-Path -LiteralPath $dartExe) {
+        Invoke-Native { & $dartExe run custom_lint }
+      } else {
+        [pscustomobject]@{ Output = @("找不到 Dart: $dartExe"); Code = 1 }
+      }
+      $env:FLUTTER_ROOT = $flutterRootOld
+      # custom_lint 启动前会自己跑一次 pub get；本机离线/代理抽风时它会以「求依赖失败」退出，
+      # 那不是规则问题，不能拿来卡提交（真正的规则违规会在推送门禁里再跑一遍）。
+      $lintText = (@($lint.Output) -join "`n")
+      $lintEnvBroken = ($lint.Code -ne 0) -and ($lintText -match 'version solving failed|SocketException|Got socket error|socket error|rate limit|OS Error')
+      if ($lintEnvBroken) {
+        Write-Host '[pre-commit] custom_lint 未能启动（依赖解析/网络），记 SKIP；推送门禁会再跑。' -ForegroundColor DarkYellow
+      }
       $anSec = [int]((Get-Date) - $t0).TotalSeconds
       $errs = @($r.Output | Where-Object { $_ -match '^\s*error\s+-' })
-      $analyzeOk = ($errs.Count -eq 0)
-      if (-not $analyzeOk) {
+      $analyzeOk = ($errs.Count -eq 0 -and ($lint.Code -eq 0 -or $lintEnvBroken))
+      if ($errs.Count -gt 0) {
         $failures.Add(("dart analyze 有 {0} 个 error：`n{1}" -f $errs.Count, (($errs | Select-Object -First 8) -join "`n")))
+      }
+      if ($lint.Code -ne 0 -and -not $lintEnvBroken) {
+        $failures.Add("custom_lint 私有规则未通过：`n" + (($lint.Output | Select-Object -Last 20) -join "`n"))
+      }
+      # 后端与 test 1.34 的 analyzer 主版本不同，不能强塞同一 custom_lint 插件；
+      # 改 service 生产代码时，执行等价文件契约测试，避免后端规则只存在于本地手动命令。
+      if ((Test-Path -LiteralPath $dartExe) -and @($staged | Where-Object { $_ -like 'service/*.dart' }).Count -gt 0) {
+        Push-Location (Join-Path $root 'service')
+        $serviceContract = Invoke-Native { & $dartExe test test/file_contract_test.dart }
+        Pop-Location
+        if ($serviceContract.Code -ne 0) {
+          $failures.Add("service 文件契约测试未通过：`n" + (($serviceContract.Output | Select-Object -Last 20) -join "`n"))
+        }
       }
 
       $t1 = Get-Date

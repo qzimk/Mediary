@@ -1,3 +1,11 @@
+import 'dart:async';
+// MED-IARY CONTRACT
+// 职责：维护 file_panel.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -23,6 +31,7 @@ import 'common.dart';
 import 'content_thumb.dart';
 import 'meta_editor.dart';
 import 'meta_fields.dart';
+import 'info_scrollbar.dart';
 
 /// 文件详情面板：信息面板和灯箱右栏是**同一个组件**。
 ///
@@ -105,6 +114,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   void dispose() {
     if (FileInfoPanel.debugInfo == _goToMetadata) FileInfoPanel.debugInfo = null;
     _scroll.dispose();
+    _panelHover.dispose();
     _scrollTick.dispose();
     _metaFocus.dispose();
     super.dispose();
@@ -263,6 +273,17 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
   /// 元数据这一组的位置：滚动落点按它算，而不是按当前滚动偏移猜。
   final GlobalKey _metaAnchor = GlobalKey();
 
+  /// 各分区锚点：信息栏小滚动条的章节刻点按它量位置（见 InfoScrollbar）。
+  final Map<String, GlobalKey> _sectionAnchors = {
+    for (final id in const [
+      'place', 'tags', 'collections', 'samedir', 'similar', 'caps', 'attention',
+    ])
+      id: GlobalKey(),
+  };
+
+  /// 鼠标在信息栏内：小滚动条展开滑轨，离开收回细位置线。
+  final ValueNotifier<bool> _panelHover = ValueNotifier(false);
+
   /// 「信息」动作：滚到元数据区并聚焦第一个可写字段。
   ///
   /// 顺序是「先滚、滚到位再给焦点」，不是反过来：
@@ -308,15 +329,10 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
     final readonly = <MetaField>[for (final g in groups) ...g.fields];
     final editable = spec.writableSpecsFor(formatOfName(item.name)).length;
     final sameDirAll = lib.items.where((i) => i.id != item.id && i.dir == item.dir).toList();
-    final relClusters = lib
-        .similarClustersCached()
-        .where((c) => c.items.any((e) => e.rel == item.rel))
-        .toList();
-    final similarAll = <MediaItem>[
-      for (final c in relClusters)
-        for (final i in c.items)
-          if (i.rel != item.rel) i,
-    ];
+    // 相似文件与同目录异曲同工：另一个跳到别的文件的出口。信号不止
+    // 相似簇（簇没算完/文件不在簇里时旧版整块消失，等于没有这个出口），
+    // 指纹/标签/专辑/艺人/设备都算，见 Library.similarFor。
+    final similarAll = lib.similarFor(item);
 
     return perfSpan(widget.perfTag, () {
       return Container(
@@ -335,6 +351,10 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 内容一往上滚就直接顶到三颗动作按钮的底边，看起来像按钮被切了
               // 一半。固定区自己收一段尾巴，滚动内容永远和按钮隔开。
               Padding(
+                // 头部固定区不参与滚动，不受小滚动条占位影响：
+                // 右边距保持原值。左推只作用于下方滚动内容区
+                // （2026-12-31 业主纠正：推的是受滚动影响的区域，
+                // 上面两个固定元素推了难看）。
                 padding: const EdgeInsets.fromLTRB(
                     Insets.xl, Insets.xl, Insets.xl, Insets.md),
                 child: Column(
@@ -357,12 +377,18 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
               // 这里不再额外垫一层。
               // 分组区滚动：字段、元数据与其余分区都在这块里滚。
               Expanded(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScroll,
-                  child: SingleChildScrollView(
+                child: MouseRegion(
+                  onEnter: (_) => _panelHover.value = true,
+                  onExit: (_) => _panelHover.value = false,
+                  child: Stack(
+                    children: [
+                      NotificationListener<ScrollNotification>(
+                        onNotification: _onScroll,
+                        child: SingleChildScrollView(
                     key: _viewportKey,
                     controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(Insets.xl, 0, Insets.xl, Insets.x3l),
+                    padding: const EdgeInsets.fromLTRB(Insets.xl, 0,
+                        Insets.xl + InfoScrollbar.hotWidth, Insets.x3l),
                     // 分区顺序照设计稿 18:2：本机位置 20:39 → 信息 20:63 →
                     // 标签 18:50 → 所在集合 18:64 → 同目录文件 20:176 →
                     // 相似内容 18:81 → 文件能力 20:217 → 关注度 20:253。
@@ -370,6 +396,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _FoldGroup(
+                          key: _sectionAnchors['place'],
                           title: '本机位置',
                           open: _open('place'),
                           onToggle: () => _toggleFold('place'),
@@ -408,6 +435,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                             ),
                           ),
                         _FoldGroup(
+                          key: _sectionAnchors['tags'],
                           title: '标签',
                           open: _open('tags'),
                           onToggle: () => _toggleFold('tags'),
@@ -424,6 +452,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           ),
                         ),
                         _FoldGroup(
+                          key: _sectionAnchors['collections'],
                           title: '所在集合',
                           open: _open('collections'),
                           onToggle: () => _toggleFold('collections'),
@@ -431,6 +460,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                         ),
                         if (sameDirAll.isNotEmpty)
                           _FoldGroup(
+                            key: _sectionAnchors['samedir'],
                             title: '同目录文件',
                             open: _open('samedir'),
                             onToggle: () => _toggleFold('samedir'),
@@ -445,24 +475,31 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                               onTap: widget.onRelatedTap,
                             ),
                           ),
-                        if (similarAll.isNotEmpty)
-                          _FoldGroup(
-                            title: '相似内容',
-                            open: _open('similar'),
-                            onToggle: () => _toggleFold('similar'),
-                            trailing: Text(
-                              relClusters.first.reason,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Tx.body2.copyWith(fontSize: 11, color: Pal.text4),
-                            ),
-                            child: _SimilarBlock(
-                              thumbs: thumbs,
-                              items: similarAll.take(3).toList(),
-                              onTap: widget.onRelatedTap,
-                            ),
-                          ),
                         _FoldGroup(
+                          key: _sectionAnchors['similar'],
+                          title: '相似文件',
+                          open: _open('similar'),
+                          onToggle: () => _toggleFold('similar'),
+                          trailing: similarAll.isEmpty
+                              ? null
+                              : Text(
+                                  similarAll.first.$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Tx.body2
+                                      .copyWith(fontSize: 11, color: Pal.text4),
+                                ),
+                          child: similarAll.isEmpty
+                              ? Text('暂无相似文件',
+                                  style: Tx.body2.copyWith(color: Pal.text4))
+                              : _SimilarBlock(
+                                  thumbs: thumbs,
+                                  items: [for (final e in similarAll) e.$1],
+                                  onTap: widget.onRelatedTap,
+                                ),
+                        ),
+                        _FoldGroup(
+                          key: _sectionAnchors['caps'],
                           title: '文件能力',
                           open: _open('caps'),
                           onToggle: () => _toggleFold('caps'),
@@ -471,6 +508,7 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           child: _CapsBlock(item: item),
                         ),
                         _FoldGroup(
+                          key: _sectionAnchors['attention'],
                           title: '关注度',
                           open: _open('attention'),
                           onToggle: () => _toggleFold('attention'),
@@ -478,7 +516,34 @@ class _FileInfoPanelState extends State<FileInfoPanel> {
                           child: _AttentionBlock(lib: lib, item: item),
                         ),
                       ],
-                    ),
+                        ),
+                      ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: InfoScrollbar.hotWidth,
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _panelHover,
+                          builder: (_, hover, child) => InfoScrollbar(
+                          controller: _scroll,
+                          viewportKey: _viewportKey,
+                          expanded: hover,
+                          sections: [
+                            InfoSectionMark('本机位置', _sectionAnchors['place']!),
+                            InfoSectionMark('信息', _metaAnchor),
+                            InfoSectionMark('标签', _sectionAnchors['tags']!),
+                            InfoSectionMark('所在集合', _sectionAnchors['collections']!),
+                            InfoSectionMark('同目录文件', _sectionAnchors['samedir']!),
+                            InfoSectionMark('相似文件', _sectionAnchors['similar']!),
+                            InfoSectionMark('文件能力', _sectionAnchors['caps']!),
+                            InfoSectionMark('关注度', _sectionAnchors['attention']!),
+                          ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -646,12 +711,17 @@ class PanelAction extends StatelessWidget {
             // 按钮常态是一个中性面，悬停亮一档；选中是琥珀浅面。全部无描边。
             color: active ? Pal.accentSoft : (hover ? Pal.bg3 : Pal.bg2),
             borderRadius: BorderRadius.circular(Radii.control),
+            border: Border.all(color: active ? Pal.accentLine : (hover ? Pal.line : Colors.transparent)),
           ),
-          child: Row(
+          // 图标与文字贴近（间距 4），整组与按钮左右边界退让 12
+          // （2026-12-30 业主定）；宽度测量在 PanelActionRow 同步。
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Insets.md),
+            child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, size: 15, color: active ? Pal.accent2 : Pal.text2),
-              const SizedBox(width: 6),
+              Container(width:22,height:22,decoration:BoxDecoration(color:active?Pal.accentSoft:Pal.bg2,borderRadius:BorderRadius.circular(6)),child:Icon(icon, size: 13, color: active ? Pal.accent2 : Pal.text2)),
+              const SizedBox(width: 4),
               Flexible(
                 child: Text(
                   label,
@@ -665,6 +735,7 @@ class PanelAction extends StatelessWidget {
                 ),
               ),
             ],
+            ),
           ),
         ),
       );
@@ -696,10 +767,11 @@ class PanelActionRow extends StatelessWidget {
   /// 按钮间距（设计稿：288 = 3×92 + 2×6）。
   static const double _gap = 6;
 
-  /// 图标尺寸与图标→文字的间距，和 [PanelAction] 里那两行一一对应，
-  /// 量出来的宽度才作数。
-  static const double _iconSize = 15;
-  static const double _iconGap = 6;
+  /// 图标底块、图标→文字间距、左右内边距，和 [PanelAction] 一一
+  /// 对应，量出来的宽度才作数（旧值 15/6 与底块 22 早已对不上）。
+  static const double _iconSize = 22;
+  static const double _iconGap = 4;
+  static const double _edgePad = Insets.md * 2;
 
   static TextStyle get _labelStyle =>
       Tx.body2.copyWith(fontSize: 13, fontWeight: FontWeight.w400);
@@ -713,7 +785,10 @@ class PanelActionRow extends StatelessWidget {
       // 装得下，实际每颗都差一截，于是标签被截成「打…」。
       textScaler: scaler,
     )..layout();
-    return _iconSize + _iconGap + tp.width.ceilToDouble();
+    // +2 边框 +1 安全量：旧版漏算边框，临界宽度（恰好进入三颗分槽档）
+    // 收藏槽比需要窄一截，两字被省略号吃掉「消失」（2027-01-01 业主报，
+    // 云端扫宽度实测 w=300/1.0、w=350/1.4 两档 didExceedMaxLines）。
+    return _edgePad + _iconSize + _iconGap + tp.width.ceilToDouble() + 3;
   }
 
   @override
@@ -769,21 +844,25 @@ class PanelActionRow extends StatelessWidget {
       }
       return Row(
         children: [
-          Expanded(child: favBtn),
+          // 窄档收藏按需要宽定宽、更多吃剩余：等分时收藏槽可能窄于
+          // 两字需要，标签被省略号吃掉。
+          SizedBox(width: needFav.clamp(0, box.maxWidth - _gap - 48), child: favBtn),
           const SizedBox(width: _gap),
           Expanded(
             child: MenuAnchor(
               style: menuStyle(),
               menuChildren: [
-                MenuItemButton(
+                appMenuItem(
+                  icon: Icons.folder_open_outlined,
+                  label: '在文件资源管理器中查看',
+                  width: 228,
                   onPressed: () => _reveal(lib, item),
-                  leadingIcon: Icon(Icons.folder_open, size: 14, color: Pal.text3),
-                  child: Text('在文件资源管理器中查看', style: Tx.body2),
                 ),
-                MenuItemButton(
+                appMenuItem(
+                  icon: Icons.open_in_new,
+                  label: '用其他应用打开',
+                  width: 228,
                   onPressed: () => _openWith(lib, item),
-                  leadingIcon: Icon(Icons.open_in_new, size: 14, color: Pal.text3),
-                  child: Text('用其他应用打开', style: Tx.body2),
                 ),
               ],
               builder: (context, controller, child) => PanelAction(
@@ -800,7 +879,10 @@ class PanelActionRow extends StatelessWidget {
   }
 
   static Future<void> _reveal(Library lib, MediaItem item) async {
-    final result = await revealInFileManager(item.displayPath);
+    // 2027-01-01 业主报「打开位置没定位」：displayPath 是展示用相对拼法
+    // （dir/name 去前导斜杠），不是磁盘绝对路径，explorer /select 收到
+    // 相对路径只开默认位置不选中。定位与打开方式必须用 absPath。
+    final result = await revealInFileManager(item.absPath);
     lib.toast(switch (result) {
       ExternalOpenResult.ok => '已在资源管理器里显示',
       ExternalOpenResult.missing => '文件不存在，可能已移动或删除',
@@ -810,7 +892,7 @@ class PanelActionRow extends StatelessWidget {
   }
 
   static Future<void> _openWith(Library lib, MediaItem item) async {
-    final result = await openWithOtherApp(item.displayPath);
+    final result = await openWithOtherApp(item.absPath); // 同上，绝对路径
     lib.toast(switch (result) {
       ExternalOpenResult.ok => '已打开「打开方式」',
       ExternalOpenResult.missing => '文件不存在，可能已移动或删除',
@@ -853,6 +935,8 @@ class _VisibleThumb extends StatefulWidget {
 class _VisibleThumbState extends State<_VisibleThumb> {
   _PanelScope? _scope;
   bool _visible = false;
+  Timer? _recheck;
+  int _recheckTries = 0;
 
   @override
   void didChangeDependencies() {
@@ -865,23 +949,45 @@ class _VisibleThumbState extends State<_VisibleThumb> {
     }
     if (!_visible) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+      // 首帧布局未定/面板刚展开时一次判定可能误判不可见，之后
+      // 没滚动就永远空白（相似区迟迟不出根源之一）：有界周期
+      // 复检到可见为止，滑入视口靠 scrollTick 立即判定。
+      _recheck ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (!mounted || _visible || ++_recheckTries > 40) {
+          _recheck?.cancel();
+          _recheck = null;
+          return;
+        }
+        _check();
+      });
     }
   }
 
   @override
   void dispose() {
+    _recheck?.cancel();
     _scope?.scrollTick.removeListener(_check);
     super.dispose();
   }
 
   void _check() {
     if (!mounted || _visible) return;
+    // 没有面板作用域（被复用到别处）就没有视口可判：直接可见，
+    // 不许因为缺 scope 永远空白。
+    if (_scope == null) {
+      setState(() => _visible = true);
+      return;
+    }
     final viewport = _scope?.viewportKey.currentContext?.findRenderObject() as RenderBox?;
     final self = context.findRenderObject() as RenderBox?;
     if (viewport == null || self == null || !viewport.attached || !self.attached) return;
     final view = viewport.localToGlobal(Offset.zero) & viewport.size;
     final mine = self.localToGlobal(Offset.zero) & self.size;
-    if (mine.overlaps(view)) setState(() => _visible = true);
+    if (mine.overlaps(view)) {
+      _recheck?.cancel();
+      _recheck = null;
+      setState(() => _visible = true);
+    }
   }
 
   @override
@@ -1153,6 +1259,12 @@ class _PlaceBlock extends StatelessWidget {
 /// 一致」，不是「文件还在」。所以这里：
 ///   · 有 `mismatch` → 如实显示那句话（危险色）；
 ///   · 没有 → 明确标「需要 文件存在性检查 数据」，不画一个总是绿的假状态。
+///
+/// 2027-01-01 补云端可用性行（0.4 状态可见，设计文档 §4/§9 未接完项，
+/// 小卡角标之后第二步）：云端占位条目的可用性是**已知事实**，不是缺数据——
+/// 内容在远端、打开时拉取，取回字节只活本次会话（`demoBytes`，见 models
+/// 注释）。这一行把角标的语义标签落成可见文字；本地条目口径不变，
+/// 仍标缺文件存在性检查数据，不借云端分支冒充本地已就绪。
 class _PlaceStatus extends StatelessWidget {
   const _PlaceStatus({required this.item});
   final MediaItem item;
@@ -1160,15 +1272,27 @@ class _PlaceStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bad = item.mismatch != null;
-    final color = bad ? Pal.danger : Pal.text4;
+    final cloud = !bad && item.cloudPlaceholder;
+    final color = bad ? Pal.danger : (cloud ? Pal.text2 : Pal.text4);
     return Flexible(
       child: Row(
         children: [
-          Icon(bad ? Icons.report_gmailerrorred : Icons.info_outline, size: 13, color: color),
+          Icon(
+            bad
+                ? Icons.report_gmailerrorred
+                : (cloud ? Icons.cloud_outlined : Icons.info_outline),
+            size: 13,
+            color: color,
+          ),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              item.mismatch ?? '需要 文件存在性检查 数据',
+              item.mismatch ??
+                  (cloud
+                      ? (item.demoBytes != null
+                          ? '云端占位 · 本次会话已取回'
+                          : '云端占位 · 内容在远端，打开时拉取')
+                      : '需要 文件存在性检查 数据'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Tx.faint.copyWith(color: color),
@@ -1256,13 +1380,14 @@ class _InfoBlock extends StatelessWidget {
             focusRequest: focusRequest,
             showTitle: false,
             // 铅笔和「可编辑」在卡里：卡的底色就是这一块的身份，头戳在卡外
-            // 只是旁边的一行批注。上下各 6 —— 卡自己有 2，合计 8，和下面
-            // 「只读」那块（块 4 + 头 4）对齐。
+            // 只是旁边的一行批注。上 6（卡自己有 2，合计 8，和下面「只读」
+            // 那块对齐），下 2 —— 头和第一行属性拉近，行自己的上 padding
+            // 已经给了呼吸感。
             groupHeader: const _SubLabel(
               icon: Icons.edit_outlined,
               text: '可编辑',
               inset: 0,
-              padding: EdgeInsets.only(top: Insets.xs + 2, bottom: Insets.xs + 2),
+              padding: EdgeInsets.only(top: Insets.xs + 2, bottom: 2),
             ),
           ),
         if (readonly.isNotEmpty)
@@ -1279,6 +1404,10 @@ class _InfoBlock extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Column(
+                // 必须左对齐：默认 center 时窄宽上下堆叠的行会收缩
+                // 居中，标签/值各居中一截读成乱排（2026-12-31 最小
+                // 宽度实机）。宽时行内 Expanded 撑满，看不出这条。
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const _SubLabel(
                     icon: Icons.lock_outline,
@@ -1838,7 +1967,7 @@ class _FileRow extends StatelessWidget {
 
   String get _sub {
     final d = item.when;
-    return '${item.ext.toUpperCase()} · ${humanSize(item.size)} · ${two(d.month)}/${two(d.day)}';
+    return '${item.formatLabel} · ${humanSize(item.size)} · ${two(d.month)}/${two(d.day)}';
   }
 
   @override
@@ -1861,9 +1990,12 @@ class _FileRow extends StatelessWidget {
                 child: _VisibleThumb(
                   width: 36,
                   height: 36,
-                  child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
-                      ? ContentThumb(item: item, thumbs: thumbs, dense: true)
-                      : KindArtwork(item: item, compact: true),
+                  child: MediaSmallCard(
+                      item: item,
+                      thumbs: thumbs,
+                      radius: 5,
+                      tiny: true,
+                      surface: ThumbEngine.thumbSurfaceInspector),
                 ),
               ),
               const SizedBox(width: 10),
@@ -1913,7 +2045,7 @@ class _FileRow extends StatelessWidget {
   }
 }
 
-/// 「相似内容」（设计稿 18:81）：3 列、高 140、gap 4、图圆角 6。
+/// 「相似文件」（设计稿 18:81）：3 列、高 140、gap 4、图圆角 6。
 class _SimilarBlock extends StatelessWidget {
   const _SimilarBlock({required this.thumbs, required this.items, required this.onTap});
   final ThumbEngine thumbs;
@@ -1922,11 +2054,24 @@ class _SimilarBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    // 3 列两行：与同目录先露 6 行同量级，出口够多又不把面板撑长。
+    return Column(
       children: [
-        for (var i = 0; i < items.length; i++) ...[
-          if (i > 0) const SizedBox(width: Insets.xs),
-          Expanded(child: _SimilarTile(item: items[i], thumbs: thumbs, onTap: onTap)),
+        for (var r = 0; r * 3 < items.length; r++) ...[
+          if (r > 0) const SizedBox(height: Insets.xs),
+          Row(
+            children: [
+              for (var c = 0; c < 3; c++) ...[
+                if (c > 0) const SizedBox(width: Insets.xs),
+                Expanded(
+                  child: r * 3 + c < items.length
+                      ? _SimilarTile(
+                          item: items[r * 3 + c], thumbs: thumbs, onTap: onTap)
+                      : const SizedBox(height: 140),
+                ),
+              ],
+            ],
+          ),
         ],
       ],
     );
@@ -1944,16 +2089,20 @@ class _SimilarTile extends StatelessWidget {
     return Tooltip(
       message: item.name,
       child: GestureDetector(
-        // 点相似内容 = 把视线挪到它身上（和同目录行一样），不是打开预览。
+        // 点相似文件 = 把视线挪到它身上（和同目录行一样），不是打开影幕。
         onTap: () => onTap(item),
         child: SizedBox(
           height: 140,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(Radii.card),
             child: _VisibleThumb(
-              child: item.hasFrameThumb || item.isTextLike || item.kind == MediaKind.pdf
-                  ? ContentThumb(item: item, thumbs: thumbs, dense: true)
-                  : KindArtwork(item: item, compact: true),
+              // inspector 优先面：右栏正看着，焦点/滚动不延后，
+              // 与胶片栏同待遇（2026-12-31 相似区 PNG 迟迟不出根源）。
+              child: MediaSmallCard(
+                  item: item,
+                  thumbs: thumbs,
+                  radius: Radii.card,
+                  surface: ThumbEngine.thumbSurfaceInspector),
             ),
           ),
         ),
@@ -2104,13 +2253,13 @@ class _AttentionBlock extends StatelessWidget {
               _AttnChip(
                 label: '关注',
                 active: manual == 'keep',
-                icon: Icons.visibility_outlined,
+                icon: Icons.favorite,
                 onTap: () => lib.setAttentionOverride(item, manual == 'keep' ? null : 'keep'),
               ),
               _AttnChip(
                 label: '不关注',
                 active: manual == 'mute',
-                icon: Icons.visibility_off_outlined,
+                icon: Icons.favorite_border,
                 onTap: () => lib.setAttentionOverride(item, manual == 'mute' ? null : 'mute'),
               ),
             ],
@@ -2256,16 +2405,21 @@ class _AddToCollection extends StatelessWidget {
       style: menuStyle(),
       menuChildren: [
         for (final m in lib.manualCollections)
-          MenuItemButton(
+          appMenuItem(
+            icon: Icons.collections_bookmark_outlined,
+            label: m.name,
+            width: 204,
             onPressed: () {
               lib.addToManualCollection(m.id, [item]);
               lib.toast('已加入「${m.name}」');
             },
-            child: Text(m.name, style: Tx.body2),
           ),
-        MenuItemButton(
+        if (lib.manualCollections.isNotEmpty) appMenuDivider(),
+        appMenuItem(
+          icon: Icons.add,
+          label: '新建手动集合…',
+          width: 204,
           onPressed: () => _create(context),
-          child: Text('新建手动集合…', style: Tx.body2.copyWith(color: Pal.accent2)),
         ),
       ],
       builder: (context, controller, child) => HoverBuilder(builder: (context, hover) {

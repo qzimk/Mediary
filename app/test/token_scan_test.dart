@@ -15,7 +15,10 @@ void main() {
         continue;
       }
       for (final (i, line) in f.readAsLinesSync().indexed) {
-        if (line.contains('Color(0x')) bad.add('${f.path}:${i + 1} $line');
+        // ui.Color 是 dart:ui 内容画布色（幻灯片白底/深字），不是 UI 表面色。
+        if (line.contains('Color(0x') && !line.contains('ui.Color(0x')) {
+          bad.add('${f.path}:${i + 1} $line');
+        }
       }
     }
     expect(bad, isEmpty, reason: bad.join('\n'));

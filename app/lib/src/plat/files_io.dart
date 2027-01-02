@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：桌面实现：dart:io。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 桌面实现：`dart:io`。
 library;
 
@@ -79,6 +86,54 @@ Future<PickedFile?> localFileAt(String path) async {
     return null;
   }
 }
+
+/// 路径上的原文件还在不在（异步 stat，不占主线程）。队列/影幕打开前用：
+/// 索引里有记录不等于文件还在，删了/移动了必须走丢失异常态。
+Future<bool> localFileExists(String path) async {
+  try { return await File(path).exists(); } catch (_) { return false; }
+}
+
+/// 按偏移读一段文件字节（探容器头/尾用，不整份读进内存）。
+/// 失败/越界返回 null 或截短的一段，调用方按「探不出」处理。
+Future<Uint8List?> readFileRange(String path, int offset, int length) async {
+  RandomAccessFile? raf;
+  try {
+    raf = await File(path).open();
+    final size = await raf.length();
+    if (offset < 0 || offset >= size || length <= 0) return null;
+    await raf.setPosition(offset);
+    final want = length > size - offset ? size - offset : length;
+    return await raf.read(want);
+  } catch (_) {
+    return null;
+  } finally {
+    await raf?.close();
+  }
+}
+
+/// 桌面直读本地文件字节（缩略图冷解码用）：文件就在本机，绕开索引
+/// 服务的 HTTP 整文件搬运——服务单进程不该是缩略图吞吐上限。
+/// [maxBytes] 只读前缀；失败返回 null，调用方退回索引服务。
+/// 逻辑核数：并发档位按核数定，不写死。
+int get cpuCount => Platform.numberOfProcessors;
+
+Future<Uint8List?> readLocalBytes(String path, {int? maxBytes}) async {
+  try {
+    final file = File(path);
+    if (maxBytes == null) return await file.readAsBytes();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead(0, maxBytes)) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 桌面播放直读原文件路径交给 libmpv，不绕索引服务 HTTP：
+/// 服务没起/没缓存时，顺路径照样播得到原文件。
+String? directMediaSource(String absPath) => absPath;
 
 String? objectUrlFor(Uint8List bytes, String mime) => null;
 

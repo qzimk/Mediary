@@ -20,7 +20,9 @@ param(
   [switch]$SkipBuild,
   [string]$Only = '',
   [switch]$KeepApp,
-  [switch]$RequireAll
+  [switch]$RequireAll,
+  # 2027-01-02: explicit flutter path wins over env/config/PATH.
+  [string]$FlutterExe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,7 +32,57 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $project 'app'
 $rel = Join-Path $app 'build\windows\x64\runner\Release'
 $exe = Join-Path $rel 'mediary.exe'
-$flutter = ($env:USERPROFILE + '\flutter\flutter\bin\flutter.bat')
+# 选 Flutter SDK：优先带真实版本号的；本机 \flutter\flutter 是一个 version=0.0.0-unknown
+# 的克隆目录，拿它当 FLUTTER_ROOT 会让 pub 求解直接拒绝 flutter sdk 依赖。
+# 2027-01-02 dynamic paths: tool lookup order is explicit parameter,
+# MEDIARY_FLUTTER / MEDIARY_DART environment variable, mediary.local.json at
+# the repo root (copy mediary.local.example.json), then PATH. No absolute
+# machine path is baked into this script any more.
+function Get-MediaryLocalConfig([string]$repoRoot) {
+  $cfgPath = Join-Path $repoRoot 'mediary.local.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Resolve-MediaryTool([string]$name, [string]$explicit, [string]$envValue, $config) {
+  $cands = @()
+  if ($explicit) { $cands += $explicit }
+  if ($envValue) { $cands += $envValue }
+  if ($config -and $config.$name) { $cands += [string]$config.$name }
+  foreach ($c in $cands) {
+    if ($c -and (Test-Path -LiteralPath $c)) { return (Resolve-Path -LiteralPath $c).Path }
+  }
+  $onPath = Get-Command $name -ErrorAction SilentlyContinue
+  if ($onPath) { return $onPath.Source }
+  return $null
+}
+# 2027-01-02: candidates now come from parameter, MEDIARY_FLUTTER,
+# mediary.local.json, then PATH (see Resolve-MediaryTool order); the version
+# check below is kept: an SDK reporting 0.0.0-unknown must not become
+# FLUTTER_ROOT, so candidates are still screened before one is accepted.
+function Get-FlutterSdk([string]$hint) {
+  $cands = @()
+  if ($hint) { $cands += $hint }
+  if ($env:MEDIARY_FLUTTER) { $cands += $env:MEDIARY_FLUTTER }
+  $cfg = Get-MediaryLocalConfig $project
+  if ($cfg -and $cfg.flutter) { $cands += [string]$cfg.flutter }
+  $onPath = Get-Command flutter -ErrorAction SilentlyContinue
+  if ($onPath) { $cands += $onPath.Source }
+  $firstExisting = $null
+  foreach ($c in $cands) {
+    if (-not (Test-Path -LiteralPath $c)) { continue }
+    if (-not $firstExisting) { $firstExisting = $c }
+    $root = Split-Path -Parent (Split-Path -Parent $c)
+    $ver = Join-Path $root 'bin\cache\flutter.version.json'
+    if ((Test-Path -LiteralPath $ver) -and ((Get-Content -LiteralPath $ver -Raw) -notmatch '0\.0\.0-unknown')) { return $c }
+  }
+  return $firstExisting
+}
+
+$flutter = Get-FlutterSdk $FlutterExe
+if (-not $flutter) { throw 'flutter not found. Pass -FlutterExe <path>, set MEDIARY_FLUTTER, or copy mediary.local.example.json to mediary.local.json and fill in flutter.' }
+$env:FLUTTER_ROOT = Split-Path -Parent (Split-Path -Parent $flutter)
 $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 
@@ -542,6 +594,37 @@ if (Test-Path -LiteralPath $flutter) {
   else {
     Add-Result -Name 'analyze' -Status 'PASS' -Detail 'no error'
   }
+  # Mediary 文件级私有规则独立执行，避免 legacy 插件未被分析器装载时漏检。
+  $dartExe = Join-Path (Split-Path -Parent $flutter) 'cache\dart-sdk\bin\dart.exe'
+  # custom_lint 内部会跑 pub get；用 dart 调用时必须给 FLUTTER_ROOT 才能解析 sdk: flutter。
+  $flutterRootOld = $env:FLUTTER_ROOT
+  $env:FLUTTER_ROOT = Split-Path -Parent (Split-Path -Parent $flutter)
+  if (Test-Path -LiteralPath $dartExe) {
+    Push-Location $app
+    $lint = Invoke-Native { & $dartExe run custom_lint }
+    Pop-Location
+    if ($lint.Code -eq 0) {
+      Add-Result -Name 'custom_lint' -Status 'PASS' -Detail '文件契约与 direct 预算'
+    }
+    else {
+      $detail = (@($lint.Output | Select-Object -Last 4) -join ' | ')
+      Add-Result -Name 'custom_lint' -Status 'FAIL' -Detail $detail
+    }
+    Push-Location (Join-Path $project 'service')
+    $serviceContract = Invoke-Native { & $dartExe test test/file_contract_test.dart }
+    Pop-Location
+    if ($serviceContract.Code -eq 0) {
+      Add-Result -Name 'service_file_contract' -Status 'PASS' -Detail '后端生产文件契约完整'
+    }
+    else {
+      $detail = (@($serviceContract.Output | Select-Object -Last 4) -join ' | ')
+      Add-Result -Name 'service_file_contract' -Status 'FAIL' -Detail $detail
+    }
+  }
+  else {
+    Add-Result -Name 'custom_lint' -Status 'FAIL' -Detail "找不到 Dart: $dartExe"
+  }
+  $env:FLUTTER_ROOT = $flutterRootOld
 }
 else {
   $st = 'SKIP'

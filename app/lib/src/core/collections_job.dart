@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 collections_job.dart 已声明的公开接口及其现有单一职责。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:typed_data';
 
 import '../attention.dart';

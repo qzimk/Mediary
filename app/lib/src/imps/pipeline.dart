@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：PRD 2.1 §5–§6: one processing pipeline, incremental plans and explicit
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// PRD 2.1 §5–§6: one processing pipeline, incremental plans and explicit
 /// task states. This file is deliberately pure Dart (no browser imports) so
 /// the planner can be unit-tested without a Web runtime.
@@ -70,6 +77,35 @@ FileChangeSet planChanges({
   return FileChangeSet(added: added, changed: changed, unchanged: unchanged, removed: removed);
 }
 
+/// 分片版 plan：18 万条双向查表同步跑会堵住反馈帧，每片让出。
+Future<FileChangeSet> planChangesChunked({
+  required Map<String, FileFingerprint> previous,
+  required Map<String, FileFingerprint> incoming,
+  required Future<void> Function() breath,
+}) async {
+  final added = <String>{}, changed = <String>{}, unchanged = <String>{};
+  var tick = 0;
+  final slice = Stopwatch()..start();
+  for (final e in incoming.entries) {
+    final old = previous[e.key];
+    if (old == null) { added.add(e.key); }
+    else if (old.matches(e.value)) { unchanged.add(e.key); }
+    else { changed.add(e.key); }
+    if ((++tick & 4095) == 4095 && slice.elapsedMilliseconds >= 6) {
+      await breath(); slice.reset();
+    }
+  }
+  final removed = <String>{};
+  for (final rel in previous.keys) {
+    if (!incoming.containsKey(rel)) removed.add(rel);
+    if ((++tick & 4095) == 4095 && slice.elapsedMilliseconds >= 6) {
+      await breath(); slice.reset();
+    }
+  }
+  return FileChangeSet(
+      added: added, changed: changed, unchanged: unchanged, removed: removed);
+}
+
 /// PRD 2.1 §6.2: every background stage has an explicit, inspectable state.
 enum PipelineStage { discovery, identification, metadata, thumbnail, classification, relationship, presentation }
 
@@ -125,6 +161,19 @@ class ImpsEngine {
   }) {
     final previous = previousOverride ?? _fingerprints[sourceId] ?? const <String, FileFingerprint>{};
     final changes = planChanges(previous: previous, incoming: incoming);
+    lastRun = ImpsRun(sourceId: sourceId, changes: changes);
+    return changes;
+  }
+
+  Future<FileChangeSet> planChunked(
+    String sourceId,
+    Map<String, FileFingerprint> incoming, {
+    Map<String, FileFingerprint>? previousOverride,
+    required Future<void> Function() breath,
+  }) async {
+    final previous = previousOverride ?? _fingerprints[sourceId] ?? const <String, FileFingerprint>{};
+    final changes = await planChangesChunked(
+        previous: previous, incoming: incoming, breath: breath);
     lastRun = ImpsRun(sourceId: sourceId, changes: changes);
     return changes;
   }

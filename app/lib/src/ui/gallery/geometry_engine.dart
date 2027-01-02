@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：全量图库的轻量几何计划。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 全量图库的轻量几何计划。
 ///
 /// 这里只处理 typed data 和数字，不依赖 Flutter、不创建卡片 Widget。
@@ -339,7 +346,7 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
                 width - galleryLayoutGap * (row.length - 1) - accumulated;
             w = rest.clamp(1.0, width);
           } else {
-            w = h / rowAspects[index];
+            w = h * rowAspects[index];
             accumulated += w;
           }
           put(index, x, y, w, h);
@@ -353,12 +360,12 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
       for (var local = 0; local < length; local++) {
         final index = start + local;
         row.add(index);
-        sumW += targetH / rowAspects[index];
+        sumW += targetH * rowAspects[index];
         final h = heightFor(sumW, row.length);
         if (h > targetH) continue;
         if (row.length >= 2) {
           final last = row.last;
-          final sumPrevious = sumW - targetH / rowAspects[last];
+          final sumPrevious = sumW - targetH * rowAspects[last];
           final previousH = heightFor(sumPrevious, row.length - 1);
           final closerPrevious =
               (previousH - targetH).abs() < (h - targetH).abs();
@@ -367,7 +374,7 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
             sumW = sumPrevious;
             flush(previousH);
             row.add(last);
-            sumW = targetH / rowAspects[last];
+            sumW = targetH * rowAspects[last];
             continue;
           }
         }
@@ -390,17 +397,23 @@ Map<String, Object> galleryLayoutWorker(Map<String, Object> input) {
   final timeMonths = <int>[];
   final timeTops = <double>[];
   if (withTime && count > 0) {
-    final byMonth = <int, int>{};
-    for (var i = 0; i < count; i++) {
-      final month = yearMonths[i];
-      final previous = byMonth[month];
-      if (previous == null || top[i] < top[previous]) byMonth[month] = i;
-    }
-    final indices = byMonth.values.toList()
-      ..sort((a, b) => top[a].compareTo(top[b]));
-    for (final index in indices) {
-      timeMonths.add(yearMonths[index]);
-      timeTops.add(top[index]);
+    // 坐标轴必须单调：按显示顺序（top 升序）走，只在月份沿排序方向
+    // 突破此前极值时落一格。旧实现按「每月的最早出现位置」排刻度，
+    // 月份在序列里复现（拍摄时间与修改时间不一致、日期分组重排）时
+    // 年份锚点就乱序（2026/2024/2025/2004…）。包络保证刻度与悬停
+    // 读数同源单调，方向由显示序列首尾决定（升序递增、降序递减）。
+    final descending =
+        yearMonths[order.first] >= yearMonths[order.last];
+    var extremum = yearMonths[order.first];
+    timeMonths.add(extremum);
+    timeTops.add(top[order.first]);
+    for (final index in order) {
+      final month = yearMonths[index];
+      if (descending ? month < extremum : month > extremum) {
+        extremum = month;
+        timeMonths.add(month);
+        timeTops.add(top[index]);
+      }
     }
   }
   return <String, Object>{

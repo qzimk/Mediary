@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：顶栏：搜索框、视图切换、筛选入口
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 顶栏：搜索框、视图切换、筛选入口
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -81,7 +88,7 @@ class Toolbar extends StatelessWidget {
                         ),
                         const SizedBox(width: 8),
                       ],
-                      // Pixtale 的顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
+                      // 顶栏没有「大标题」：页面名只是一行小字，紧贴着内容。
                       // 标题一变大，整块顶栏就被读成「应用外壳」，照片墙退成内容区。
                       // 这里压到 14/600、灰色，只做定位用。
                       Flexible(
@@ -170,6 +177,35 @@ class Toolbar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
+                // AI 搜索前瞻入口（0.4→0.5）：搜索区相关位置，可点详情+
+                // 提醒；工具栏不带徽标（撑宽破坏统一性），徽标在详情内。
+                if (!aiSearchPreview.dismissed) ...[
+                  Tooltip(
+                    message: 'AI 搜索（即将接入）',
+                    child: InkWell(
+                      onTap: () =>
+                          showFeaturePreviewDialog(context, aiSearchPreview),
+                      borderRadius: BorderRadius.circular(Radii.control),
+                      hoverColor: Pal.veilHover,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 5),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.auto_awesome_outlined,
+                                size: 14, color: Pal.text3),
+                            const SizedBox(width: 5),
+                            Text('AI 搜索',
+                                style: TextStyle(
+                                    fontSize: 12, color: Pal.text2)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 ToolButton(
                   icon: Icons.vertical_split,
                   iconOnly: true,
@@ -209,7 +245,7 @@ class Toolbar extends StatelessWidget {
                     MenuAnchor(
                       style: menuStyle(),
                       menuChildren: [
-                        _FilterPanel(lib: lib),
+                        FilterPanel(lib: lib),
                       ],
                       builder: (context, controller, child) {
                         return ToolButton(
@@ -225,32 +261,23 @@ class Toolbar extends StatelessWidget {
                     MenuAnchor(
                       style: menuStyle(),
                       menuChildren: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 6),
-                          child: Text('排序方式',
-                              style: Tx.faint.copyWith(letterSpacing: 1.4)),
-                        ),
+                        appMenuHeader('排序方式'),
                         for (final sort in kSorts)
-                          MenuItemButton(
-                            style: menuItemStyle(),
+                          appMenuItem(
+                            icon: switch (sort.id.split('-').first) {
+                              'modified' => Icons.schedule,
+                              'attention' => Icons.favorite_border,
+                              'name' => Icons.sort_by_alpha,
+                              'size' => Icons.data_usage,
+                              _ => Icons.category_outlined,
+                            },
+                            label: sort.label.split(' · ').first,
+                            hint: sort.label.contains(' · ')
+                                ? sort.label.split(' · ').last
+                                : null,
+                            checked: lib.sortId == sort.id,
+                            width: 226,
                             onPressed: () => lib.setSort(sort.id),
-                            child: SizedBox(
-                              width: 210,
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                      child: Text(sort.label,
-                                          style: Tx.body2.copyWith(
-                                              color: lib.sortId == sort.id
-                                                  ? Pal.accent2
-                                                  : Pal.text2))),
-                                  if (lib.sortId == sort.id)
-                                    Icon(Icons.check,
-                                        size: 13, color: Pal.accent),
-                                ],
-                              ),
-                            ),
                           ),
                       ],
                       builder: (context, controller, child) {
@@ -265,66 +292,56 @@ class Toolbar extends StatelessWidget {
                         );
                       },
                     ),
-                    // 中心页的结构由中心自己决定（按类型），不给一个用不上的分组开关。
-                    if (!lib.page.startsWith('center:'))
-                      MenuAnchor(
-                        style: menuStyle(),
-                        menuChildren: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 6),
-                            child: Text('分组方式',
-                                style: Tx.faint.copyWith(letterSpacing: 1.4)),
+                    // 默认分类页同样给分组按钮（2026-12-30 业主定）：默认是分类
+                    // 内部按类型分段，用户可选具体方式、也可切回默认。
+                    MenuAnchor(
+                      style: menuStyle(),
+                      menuChildren: [
+                        appMenuHeader('分组方式'),
+                        if (lib.page.startsWith('center:'))
+                          appMenuItem(
+                            icon: Icons.dashboard_outlined,
+                            label: '按类型（默认）',
+                            subtitle: '分类内部按类型分段',
+                            checked: lib.effectiveGroupId == 'default',
+                            width: 272,
+                            onPressed: () => lib.setGroupMode('default'),
                           ),
-                          for (final g in kGroupModes)
-                            MenuItemButton(
-                              style: menuItemStyle(),
-                              onPressed: () => lib.setGroupMode(g.id),
-                              child: SizedBox(
-                                width: 240,
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(g.label,
-                                              style: Tx.body2.copyWith(
-                                                  color: lib.groupId == g.id
-                                                      ? Pal.accent2
-                                                      : Pal.text2)),
-                                          const SizedBox(height: 2),
-                                          Text(g.hint,
-                                              style: Tx.faint
-                                                  .copyWith(fontSize: 10)),
-                                        ],
-                                      ),
-                                    ),
-                                    if (lib.groupId == g.id)
-                                      Icon(Icons.check,
-                                          size: 13, color: Pal.accent),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                        builder: (context, controller, child) {
-                          final current = kGroupModes.firstWhere(
-                              (g) => g.id == lib.groupId,
-                              orElse: () => kGroupModes.first);
-                          return ToolButton(
-                            icon: Icons.segment,
-                            label: current.label,
-                            tooltip: '分组 · ${current.label}',
-                            active: lib.groupId != 'none',
-                            onTap: () => controller.isOpen
-                                ? controller.close()
-                                : controller.open(),
-                          );
-                        },
-                      ),
+                        for (final g in lib.groupModesForPage)
+                          appMenuItem(
+                            icon: switch (g.id) {
+                              'day' => Icons.calendar_view_day_outlined,
+                              'month' => Icons.calendar_month_outlined,
+                              'type' => Icons.category_outlined,
+                              'folder' => Icons.folder_outlined,
+                              'center' => Icons.dashboard_outlined,
+                              _ => Icons.view_stream_outlined,
+                            },
+                            label: g.label,
+                            subtitle: g.hint,
+                            checked: lib.effectiveGroupId == g.id,
+                            width: 272,
+                            onPressed: () => lib.setGroupMode(g.id),
+                          ),
+                      ],
+                      builder: (context, controller, child) {
+                        final current = kGroupModes.firstWhere(
+                            (g) => g.id == lib.effectiveGroupId,
+                            orElse: () => kGroupModes.first);
+                        final isDefault = lib.page.startsWith('center:') &&
+                            lib.effectiveGroupId == 'default';
+                        return ToolButton(
+                          icon: Icons.segment,
+                          label: isDefault ? '按类型' : current.label,
+                          tooltip:
+                              '分组 · ${isDefault ? '按类型（默认）' : current.label}',
+                          active: lib.effectiveGroupId != 'none',
+                          onTap: () => controller.isOpen
+                              ? controller.close()
+                              : controller.open(),
+                        );
+                      },
+                    ),
                     // 视图切换与密度是一组：它们之间只隔 6，和这一行其余项之间的 8
                     // 不一样。包成一颗子项，1× 字号下的间距才和以前的 Row 一致。
                     Row(
@@ -409,17 +426,9 @@ class Toolbar extends StatelessWidget {
   }
 }
 
-MenuStyle menuStyle() {
-  return MenuStyle(
-    // 浮层用 bg3（#212124）这一档中性面。原来 0xFF14181E 是换 zinc 之前
-    // 那套冷蓝的残渣：菜单比底纸偏蓝，和刚统一的中性灰放一起就显脏。
-    backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-    elevation: WidgetStatePropertyAll(24),
-    shape: WidgetStatePropertyAll(RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-    padding: WidgetStatePropertyAll(EdgeInsets.all(8)),
-  );
-}
+/// 弹出菜单浮层统一走 common 的 [appMenuStyle]（bg3+12 圆角+描边，
+/// 2026-12-29 菜单美化统一）；保留这个名字，旧调用点不用逐个改。
+MenuStyle menuStyle() => appMenuStyle();
 
 class _DensityButton extends StatefulWidget {
   const _DensityButton({required this.lib});
@@ -437,7 +446,25 @@ class _DensityButtonState extends State<_DensityButton> {
   @override
   Widget build(BuildContext context) {
     final d = widget.lib.density.clamp(0, 2);
-    return Tooltip(
+    return MenuAnchor(
+      style: appMenuStyle(),
+      menuChildren: [
+        appMenuHeader('视图密度'),
+        for (var i = 0; i < 3; i++)
+          appMenuItem(
+            icon: const [
+              Icons.density_small,
+              Icons.density_medium,
+              Icons.density_large,
+            ][i],
+            label: _labels[i],
+            hint: '${(DisplayScale.density[i] * 100).round()}%',
+            checked: d == i,
+            width: 180,
+            onPressed: () => widget.lib.setDensity(i),
+          ),
+      ],
+      builder: (context, controller, child) => Tooltip(
       message: '视图密度 · ${_labels[d]}',
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
@@ -445,7 +472,8 @@ class _DensityButtonState extends State<_DensityButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          onTap: () => widget.lib.setDensity((d + 1) % 3),
+          onTap: () =>
+              controller.isOpen ? controller.close() : controller.open(),
           child: Container(
             width: 30,
             height: 34,
@@ -475,6 +503,7 @@ class _DensityButtonState extends State<_DensityButton> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

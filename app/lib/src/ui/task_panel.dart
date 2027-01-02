@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：右上角任务面板：顶栏右侧的小药丸 + 下拉浮层。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 // 右上角任务面板：顶栏右侧的小药丸 + 下拉浮层。
 //
 // 只订阅 [MetaTaskSource] 的快照，不另起一套忙 / 锁状态：排队、并发、终态全部以
@@ -12,6 +19,7 @@ import '../meta/task_source.dart';
 import '../perf/tasks.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'scroll_memory.dart';
 
 class TaskPanel extends StatefulWidget {
   const TaskPanel({super.key, MetaTaskSource? source}) : _source = source;
@@ -48,78 +56,60 @@ class _TaskPanelState extends State<TaskPanel> {
 
         final inFlight = snapshots.where((s) => s.inFlight).toList();
         final latest = snapshots.last;
-        final pillLabel =
-            inFlight.isNotEmpty ? '${inFlight.length} 进行中' : latest.stepText;
+        final pillLabel = inFlight.isNotEmpty
+            ? '${inFlight.length} 进行中'
+            : latest.stepText;
 
         return Padding(
           // 与左边那颗面板开关之间的 8px 由这里出：空态整块不渲染时，
           // 顶栏右侧就不会留下一条没有内容的间距。
           padding: const EdgeInsets.only(left: Insets.sm),
           child: MenuAnchor(
-            style: MenuStyle(
-              backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-              elevation: const WidgetStatePropertyAll(24),
-              // 浮层圆角走 [Radii.panel]（12）：与 context_menu.dart 的菜单面同一档
-              // （docs/设计系统.md §4：panel/menu/sheet 同为 12，浮层菜单归这一档）。
-              shape: const WidgetStatePropertyAll(
-                RoundedRectangleBorder(
-                    borderRadius:
-                        BorderRadius.all(Radius.circular(Radii.panel))),
-              ),
-              // 面板内边距取 [Insets.sm]（8），是间距标尺里浮层内边距的最小单位。
-              padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+          style: appMenuStyle(),
+          menuChildren: [
+            _PanelBody(
+              source: _source,
+              snapshots: snapshots,
+              collapsed: _collapsed,
+              onToggleCollapse: _toggleCollapse,
             ),
-            menuChildren: [
-              _PanelBody(
-                source: _source,
-                snapshots: snapshots,
-                collapsed: _collapsed,
-                onToggleCollapse: _toggleCollapse,
-              ),
-            ],
-            builder: (context, controller, child) {
-              return GestureDetector(
-                onTap: () =>
-                    controller.isOpen ? controller.close() : controller.open(),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: Container(
-                    // 高度跟着字走：1× 字号下是 32，字号放大后按行盒长高。
-                    height: textBoxHeight(context,
-                        designHeight: 32, fontSize: 12, lineHeight: 1.5),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color:
-                          inFlight.isNotEmpty ? Pal.accentSoft : Pal.veilHover,
-                      borderRadius: BorderRadius.circular(Radii.pill),
-                      border: Border.all(
-                        color: inFlight.isNotEmpty
-                            ? Pal.accentLine
-                            : Colors.transparent,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          inFlight.isNotEmpty
-                              ? Icons.sync
-                              : Icons.task_alt_outlined,
-                          size: 13,
-                          color: Pal.text3,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          pillLabel,
-                          style:
-                              Tx.body2.copyWith(color: Pal.text2, fontSize: 12),
-                        ),
-                      ],
+          ],
+          builder: (context, controller, child) {
+            return GestureDetector(
+              onTap: () => controller.isOpen ? controller.close() : controller.open(),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Container(
+                  // 高度跟着字走：1× 字号下是 32，字号放大后按行盒长高。
+                  height: textBoxHeight(context,
+                      designHeight: 32, fontSize: 12, lineHeight: 1.5),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: inFlight.isNotEmpty ? Pal.accentSoft : Pal.veilHover,
+                    borderRadius: BorderRadius.circular(Radii.pill),
+                    border: Border.all(
+                      color: inFlight.isNotEmpty ? Pal.accentLine : Colors.transparent,
                     ),
                   ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        inFlight.isNotEmpty ? Icons.sync : Icons.task_alt_outlined,
+                        size: 13,
+                        color: Pal.text3,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        pillLabel,
+                        style: Tx.body2.copyWith(color: Pal.text2, fontSize: 12),
+                      ),
+                    ],
+                  ),
                 ),
-              );
-            },
+              ),
+            );
+          },
           ),
         );
       },
@@ -127,7 +117,7 @@ class _TaskPanelState extends State<TaskPanel> {
   }
 }
 
-class _PanelBody extends StatelessWidget {
+class _PanelBody extends StatefulWidget {
   const _PanelBody({
     required this.source,
     required this.snapshots,
@@ -139,6 +129,23 @@ class _PanelBody extends StatelessWidget {
   final List<MetaTaskSnapshot> snapshots;
   final Set<String> collapsed;
   final void Function(String id) onToggleCollapse;
+
+  @override
+  State<_PanelBody> createState() => _PanelBodyState();
+}
+
+class _PanelBodyState extends State<_PanelBody> {
+  final _scroll = ScrollController();
+  final _hot = ValueNotifier<bool>(false);
+  final _drag = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _hot.dispose();
+    _drag.dispose();
+    super.dispose();
+  }
 
   /// 浮层宽度 320（= 40 × 8，8 的整数倍；间距标尺以 4 起步、以 4 递增，见
   /// tokens.dart `Insets`）。宽度预算逐项落账：
@@ -163,7 +170,7 @@ class _PanelBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final roots = snapshots.where((s) => s.parentId == null).toList();
+    final roots = widget.snapshots.where((s) => s.parentId == null).toList();
     return SizedBox(
       width: _panelWidth,
       child: Column(
@@ -172,36 +179,68 @@ class _PanelBody extends StatelessWidget {
         children: [
           Row(
             children: [
+              Container(width:26,height:26,decoration:BoxDecoration(color:Pal.bg2,borderRadius:BorderRadius.circular(7)),child:Icon(Icons.task_alt_outlined,size:14,color:Pal.text3)),
+              const SizedBox(width: Insets.sm),
               Text('任务', style: Tx.section),
               const Spacer(),
-              Text(
-                  '${snapshots.where((s) => s.inFlight).length} 进行中 · '
-                  '${snapshots.where((s) => !s.inFlight).length} 已结束',
+              Text('${widget.snapshots.where((s) => s.inFlight).length} 进行中 · '
+                  '${widget.snapshots.where((s) => !s.inFlight).length} 已结束',
                   style: Tx.faint),
               const SizedBox(width: Insets.sm),
               _PanelButton(
                 label: '清空',
-                onTap: source.clear,
+                onTap: widget.source.clear,
               ),
             ],
           ),
           const SizedBox(height: Insets.sm),
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: _listMaxHeight),
-            child: Scrollbar(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final root in roots)
-                    _TaskRow(
-                      snapshot: root,
-                      source: source,
-                      depth: 0,
-                      collapsed: collapsed,
-                      onToggleCollapse: onToggleCollapse,
+            // 滚动条在视口外（2026-12-28 业主定）：滑轨占独立轨道与
+            // 列表并排，不用原生 Scrollbar 浮层压内容。
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  // 不能用 ListView(shrinkWrap: true)：MenuAnchor 打开时要量
+                  // 菜单的内在宽度，RenderShrinkWrappingViewport 拒绝给内在
+                  // 尺寸并抛异常，面板打不开、每帧重试还卡主线程（2026-12-29
+                  // 实测复现）。条目本来就全量构建，换普通滚动+Column。
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final root in roots)
+                          _TaskRow(
+                            snapshot: root,
+                            source: widget.source,
+                            depth: 0,
+                            collapsed: widget.collapsed,
+                            onToggleCollapse: widget.onToggleCollapse,
+                          ),
+                      ],
                     ),
-                ],
-              ),
+                  ),
+                ),
+                SizedBox(
+                  width: 24,
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: ScrollLineIndicator(
+                              controller: _scroll, hot: _hot, drag: _drag),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: SlimScrollbar(
+                            controller: _scroll, hot: _hot, drag: _drag),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -248,8 +287,7 @@ class _TaskRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final isCollapsed = collapsed.contains(snapshot.id);
     final elapsed = snapshot.elapsedNow();
-    final children =
-        isCollapsed ? const <MetaTaskSnapshot>[] : snapshot.children;
+    final children = isCollapsed ? const <MetaTaskSnapshot>[] : snapshot.children;
 
     return Padding(
       // 父子层级缩进取一档 [Insets.md]（12）；不用 14 这类标尺外的手写值。
@@ -265,8 +303,11 @@ class _TaskRow extends StatelessWidget {
               vertical: Insets.sm,
               horizontal: Insets.sm,
             ),
+            margin: const EdgeInsets.only(bottom: 2),
             decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: Pal.line)),
+              color: snapshot.state == TaskState.failed || snapshot.state == TaskState.timeout
+                  ? Pal.dangerSurface : Pal.veilFaint,
+              borderRadius: BorderRadius.circular(Radii.control),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
@@ -275,16 +316,13 @@ class _TaskRow extends StatelessWidget {
                   GestureDetector(
                     onTap: () => onToggleCollapse(snapshot.id),
                     child: Icon(
-                      isCollapsed
-                          ? Icons.chevron_right
-                          : Icons.keyboard_arrow_down,
+                      isCollapsed ? Icons.chevron_right : Icons.keyboard_arrow_down,
                       size: 15,
                       color: Pal.text4,
                     ),
                   )
                 else
-                  Icon(Icons.insert_drive_file_outlined,
-                      size: 13, color: Pal.text4),
+                  Icon(Icons.insert_drive_file_outlined, size: 13, color: Pal.text4),
                 const SizedBox(width: Insets.xs),
                 Expanded(
                   child: Column(
@@ -323,8 +361,11 @@ class _TaskRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: Insets.sm),
-                Text(snapshot.stepText,
-                    style: Tx.faint.copyWith(color: _stateColor)),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: Pal.bg2, borderRadius: BorderRadius.circular(Radii.pill)),
+                  child: Text(snapshot.stepText, style: Tx.faint.copyWith(color: _stateColor)),
+                ),
                 if (elapsed != null) ...[
                   const SizedBox(width: Insets.xs),
                   Text(_fmt(elapsed), style: Tx.faint),

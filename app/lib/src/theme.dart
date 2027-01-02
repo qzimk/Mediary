@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 theme.dart 已声明的公开接口及其现有单一职责。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 import 'design/palette.dart';
 import 'design/tokens.dart';
@@ -35,6 +42,7 @@ class Pal {
   static Color get text2 => slot(Slot.text2);
   static Color get text3 => slot(Slot.text3);
   static Color get text4 => slot(Slot.text4);
+  static Color get disabledText => slot(Slot.disabledText);
 
   // 强调色中性化：全靠明度分层，不靠色相。要表达「这是重点」就用更亮的白。
   static Color get accent => slot(Slot.accent);
@@ -354,6 +362,13 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
           color: Pal.bg3, borderRadius: BorderRadius.all(Radius.circular(7))),
       textStyle: TextStyle(fontSize: 11, color: Pal.text2),
       waitDuration: const Duration(milliseconds: 420),
+      // Tooltip 的浮层走 OverlayPortal，语义节点是「嫁接」到锚点下的。
+      // 锚点在滚动区里、或被 Opacity(0) 盖住时，框架会漏发子节点的移除
+      // 更新，Windows 无障碍桥收到指向已消失节点的更新就报
+      // `Failed to update ui::AXTree, error: N will not be in the tree`
+      // （Flutter #182444 / #190357，2026-12-29 实测）。提示文字是悬停
+      // 辅助说明，不进语义树；按钮本身的语义不受影响。
+      excludeFromSemantics: true,
     ),
     // 弹出层（菜单 / 对话框 / 下拉）与其中可点行的悬停一律圆角。
     // Material 默认给的是方形悬停面：菜单项、对话框按钮、列表行悬停时
@@ -365,16 +380,21 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
         elevation: const WidgetStatePropertyAll(24),
-        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+        // 描边与标题栏菜单同一档（2026-12-29 菜单美化统一）：
+        // 没写 style 的 MenuAnchor 也拿到 bg3+12 圆角+Pal.line 描边。
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+            side: BorderSide(color: Pal.line))),
+        padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(vertical: 6, horizontal: 6)),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: Pal.bg3,
       elevation: 24,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet))),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+          side: BorderSide(color: Pal.line)),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: Pal.bg2,
@@ -385,9 +405,11 @@ ThemeData mediaryTheme({String fontFamily = Tx.family}) {
     dropdownMenuTheme: DropdownMenuThemeData(
       menuStyle: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(Pal.bg3),
-        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)))),
-        padding: const WidgetStatePropertyAll(EdgeInsets.all(Insets.sm)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(Radii.sheet)),
+            side: BorderSide(color: Pal.line))),
+        padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(vertical: 6, horizontal: 6)),
       ),
     ),
     listTileTheme: const ListTileThemeData(

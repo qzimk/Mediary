@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 palette.dart 已声明的公开接口及其现有单一职责。
+// 边界：只放设计令牌与通用视觉原语，不承载业务状态或文件访问。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 /// ------------------------------------------------------------
@@ -43,6 +50,8 @@ enum Slot {
   text3,
   /// 最弱文字（占位、单位）
   text4,
+  /// 禁用文字（不可操作，但仍须可辨认；不靠变淡到看不见）
+  disabledText,
 
   // ---- 强调 ----
   /// 强调（焦点、选中、主按钮）：最亮的一档
@@ -191,29 +200,35 @@ class Palette {
 /// 上实际读不清，也不满足正文 4.5:1。这里按「最差底色 = 选中底 27」重算：
 /// B8/A8/90 分别是 7.5/6.1/4.7:1。分隔线/描边同理：lineStrong、accentLine
 /// 抬到 3:1 以上，装饰性的 line 不动（它不是组件边界，见 docs/设计系统.md）。
+///
+/// 2026-12-31 柔和化（B 档，业主定）：旧底 09 起步比成熟深色应用的面板底（12–1E 一带）都黑一截，文字对比 18:1 过高刺眼。
+/// 结构面整体抬到 17/1F/28/31/3A，文字 F0/C4/B4/A8（最差底 3A 上
+/// text4 仍 4.78:1）；底抬高后 lineStrong/accentLine/scrollGrabIdle
+/// 在最亮底跌破 3:1，alpha 同步抬到 66（3.24:1）。只改本表色值，
+/// UI 实现与调用点不动（规范：换主题只改标记表）。
 const Palette neutralDark = Palette(
   name: 'neutral-dark',
   brightness: Brightness.dark,
   colors: <Slot, Color>{
-    // 结构面：原 zinc 的 09090B / 111113 / 18181B / 212124 / 27272A
-    // 那几档都带 1–2 级冷蓝，这里统一抹平到纯灰（明度不变）。
-    Slot.canvas: Color(0xFF090909),
-    Slot.surface1: Color(0xFF111111),
-    Slot.surface2: Color(0xFF181818),
-    Slot.surface3: Color(0xFF212121),
-    Slot.surface4: Color(0xFF272727),
+    // 结构面：柔和 B 档（见上方注释），纯灰 R=G=B。
+    Slot.canvas: Color(0xFF171717),
+    Slot.surface1: Color(0xFF1F1F1F),
+    Slot.surface2: Color(0xFF282828),
+    Slot.surface3: Color(0xFF313131),
+    Slot.surface4: Color(0xFF3A3A3A),
 
     Slot.line: Color(0x12FFFFFF),
-    Slot.lineStrong: Color(0x5CFFFFFF),
-    Slot.text1: Color(0xFFF4F4F4),
-    Slot.text2: Color(0xFFB8B8B8),
-    Slot.text3: Color(0xFFA8A8A8),
-    Slot.text4: Color(0xFF909090),
+    Slot.lineStrong: Color(0x66FFFFFF),
+    Slot.text1: Color(0xFFF0F0F0),
+    Slot.text2: Color(0xFFC4C4C4),
+    Slot.text3: Color(0xFFB4B4B4),
+    Slot.text4: Color(0xFFA8A8A8),
+    Slot.disabledText: Color(0xFFA8A8A8),
 
     Slot.accent: Color(0xFFFAFAFA),
     Slot.accent2: Color(0xFFFFFFFF),
     Slot.accentSoft: Color(0x14FFFFFF),
-    Slot.accentLine: Color(0x5CFFFFFF),
+    Slot.accentLine: Color(0x66FFFFFF),
     Slot.onAccent: Color(0xFF0A0A0A),
 
     // 叠层：白 alpha 从 2% 到 22% 一共八档，之前仓库里散着
@@ -239,9 +254,9 @@ const Palette neutralDark = Palette(
 
     // 画面底：原来 080A0D / 0A0C0F / 0B0D10 / 0D1014 / 101318 / 11151B /
     // 15191F / 181D24 / 1A1F27 / 20252E 全是带蓝的「近黑」，各自偏 5–14 个色阶。
-    Slot.mediaWell: Color(0xFF101010),
-    Slot.mediaWellSoft: Color(0xCC101010),
-    Slot.mediaWellFaint: Color(0x66101010),
+    Slot.mediaWell: Color(0xFF141414),
+    Slot.mediaWellSoft: Color(0xCC141414),
+    Slot.mediaWellFaint: Color(0x66141414),
     Slot.mediaScrimSoft: Color(0x990A0A0A),
     Slot.mediaScrim: Color(0xB30A0A0A),
     Slot.mediaScrimStrong: Color(0xF20A0A0A),
@@ -270,7 +285,7 @@ const Palette neutralDark = Palette(
     // 滚动条：原来是 Windows 11 强调蓝 4CC2FF 的四档透明度。去色相后
     // 仍是同一套明度梯度，只是基色换成白——四档只改透明度，不改色相。
     Slot.scrollGrab: Color(0xFFFFFFFF),
-    Slot.scrollGrabIdle: Color(0x59FFFFFF),
+    Slot.scrollGrabIdle: Color(0x66FFFFFF),
     Slot.scrollGrabAwake: Color(0x8CFFFFFF),
     Slot.scrollGrabHover: Color(0xD9FFFFFF),
     Slot.scrollGrabDrag: Color(0xFFFFFFFF),
@@ -307,6 +322,7 @@ const Palette neutralLight = Palette(
     Slot.text2: Color(0xFF474747),
     Slot.text3: Color(0xFF565656),
     Slot.text4: Color(0xFF606060),
+    Slot.disabledText: Color(0xFF606060),
 
     Slot.accent: Color(0xFF111111),
     Slot.accent2: Color(0xFF000000),
@@ -375,6 +391,12 @@ const Palette neutralLight = Palette(
 /// 底拉到纯黑，字拉到纯白；中间层只保留能区分层级的最小差。
 /// 目标不是「更黑」，是让正文/次要字在**最亮的底（选中面 2C）**上仍有
 /// 7:1 以上、非文本（描边、图标、滚动条）3:1 以上。全部 R=G=B。
+///
+/// 2026-12-31 审计强化（只改标记表）：line 3D→59（最亮底 3.06:1，
+/// 分隔也可见）、lineStrong 8C→A6（6.84:1，组件边界承载形状）、
+/// accentLine CC→E6（选中不只靠填充）、outline A6→CC；focusRing
+/// 已是纯白到顶（2px+外偏移是组件规格，不在色值表里）；
+/// disabledText 专属标记 B8（7.04:1，禁用仍可辨，GrayText 角色）。
 const Palette highContrastDark = Palette(
   name: 'hc-dark',
   brightness: Brightness.dark,
@@ -385,17 +407,18 @@ const Palette highContrastDark = Palette(
     Slot.surface3: Color(0xFF202020),
     Slot.surface4: Color(0xFF2C2C2C),
 
-    Slot.line: Color(0x3DFFFFFF),
-    Slot.lineStrong: Color(0x8CFFFFFF),
+    Slot.line: Color(0x59FFFFFF),
+    Slot.lineStrong: Color(0xA6FFFFFF),
     Slot.text1: Color(0xFFFFFFFF),
     Slot.text2: Color(0xFFE6E6E6),
     Slot.text3: Color(0xFFC4C4C4),
     Slot.text4: Color(0xFFB8B8B8),
+    Slot.disabledText: Color(0xFFB8B8B8),
 
     Slot.accent: Color(0xFFFFFFFF),
     Slot.accent2: Color(0xFFFFFFFF),
     Slot.accentSoft: Color(0x1FFFFFFF),
-    Slot.accentLine: Color(0xCCFFFFFF),
+    Slot.accentLine: Color(0xE6FFFFFF),
     Slot.onAccent: Color(0xFF000000),
 
     Slot.veilFaint: Color(0x0AFFFFFF),
@@ -405,7 +428,7 @@ const Palette highContrastDark = Palette(
     Slot.veilStrong: Color(0x3DFFFFFF),
     Slot.veilPress: Color(0x4DFFFFFF),
     Slot.veilFirm: Color(0x66FFFFFF),
-    Slot.outline: Color(0xA6FFFFFF),
+    Slot.outline: Color(0xCCFFFFFF),
     Slot.focusRing: Color(0xFFFFFFFF),
 
     Slot.inkFaint: Color(0x66FFFFFF),
@@ -470,6 +493,7 @@ const Palette highContrastLight = Palette(
     Slot.text2: Color(0xFF1F1F1F),
     Slot.text3: Color(0xFF2E2E2E),
     Slot.text4: Color(0xFF3A3A3A),
+    Slot.disabledText: Color(0xFF3A3A3A),
 
     Slot.accent: Color(0xFF000000),
     Slot.accent2: Color(0xFF000000),

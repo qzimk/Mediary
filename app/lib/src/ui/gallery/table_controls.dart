@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 table_controls.dart 已声明的公开接口及其现有单一职责。
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 part of '../gallery.dart';
 
 /// 勾选框的三态。稿子里表头是一个空框，这里必须能表达「半选」——否则全选框

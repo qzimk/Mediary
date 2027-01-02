@@ -1,535 +1,986 @@
-<!DOCTYPE html>
+<!doctype html>
+<!--
+  Mediary 静态落地页方案 A（2026-12-29）
+
+  事实口径：
+  - 源码版本来自 app/pubspec.yaml：0.3.2+9（四段记法 0.3.2.9）。
+  - 2026-12-29 只读查询 GitHub Releases API：latest = v0.3.2，release body 标注构建号 +9；API 未列出 assets。
+  - 本机 git tag 可见 v0.3.2、v0.3.1；未做远程 tag/Release 资产之外的写操作。
+  - docs/STATUS.md 仍停留在 0.1.2.1 / a2c4687；app_update.dart 的 kAppVersion 仍为 0.3.0，存在同步风险。
+  - 截图来自仓库 screenshots/v2/ 历史素材，不是 0.3.2 正式发布截图；不得作为最新 UI 承诺。
+  - 仓库当前 public 但无 LICENSE；libmpv 二进制合规路线尚未由业主最终决定。
+  - 本页不包含伪造安装包直链、SHA-256、签名信息、文档站链接或已上线声明。
+
+  A → D 演进清单见同目录 README.md。
+-->
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<meta name="description" content="Mediary 内测下载：0.1.0-alpha.1，Windows 可直接下载，Linux / macOS 由 CI 构建。">
-<meta property="og:site_name" content="Mediary">
-<meta property="og:title" content="Mediary 内测下载 0.1.0-alpha.1">
-<meta property="og:description" content="Mediary 内测产物下载、校验和与已知问题。主站 https://qzimk.github.io/mediary/">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://qzimk.github.io/mediary/">
-<title>Mediary 内测下载</title>
-<style>
-  :root{
-    --bg:#0a0c0f;
-    --bg2:#0f1216;
-    --surface:#14181d;
-    --surface2:#191e25;
-    --line:rgba(255,255,255,.09);
-    --line2:rgba(255,255,255,.16);
-    --text:#eceff3;
-    --muted:#9aa3ae;
-    --dim:#6b7480;
-    --accent:#efb562;
-    --accent2:#7fc8bd;
-    --warn:#e2a154;
-    --radius:14px;
-    --max:1060px;
-  }
-  *{box-sizing:border-box}
-  html,body{margin:0;padding:0}
-  body{
-    background:
-      radial-gradient(900px 520px at 12% -8%, rgba(239,181,98,.10), transparent 62%),
-      radial-gradient(760px 460px at 88% 0%, rgba(127,200,189,.07), transparent 60%),
-      var(--bg);
-    color:var(--text);
-    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
-    -webkit-font-smoothing:antialiased;
-  }
-  a{color:inherit}
-  code,kbd{
-    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
-    font-size:.88em;
-  }
-  .wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mediary — 面向整台电脑的本地资源索引与预览工作台</title>
+  <meta name="description" content="Mediary 是面向盘符、文件夹、存储源与本机媒体文档的内容化索引、导航、预览和原文件定位工作台。">
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f7f3eb;
+      --surface: #fffdf8;
+      --surface-2: #f0eadf;
+      --text: #20242b;
+      --muted: #606875;
+      --line: #ddd4c5;
+      --accent: #965713;
+      --accent-strong: #74400c;
+      --accent-soft: #f3e2c8;
+      --teal: #176b62;
+      --teal-soft: #d8eeea;
+      --danger: #843326;
+      --danger-soft: #f7e2dc;
+      --shadow: 0 20px 55px rgba(55, 42, 24, .10);
+      --radius-lg: 22px;
+      --radius-md: 15px;
+      --radius-sm: 10px;
+      --max-width: 1120px;
+    }
 
-  /* ---------- header ---------- */
-  header.top{
-    border-bottom:1px solid var(--line);
-    background:rgba(10,12,15,.72);
-    backdrop-filter:blur(10px);
-    position:sticky;top:0;z-index:10;
-  }
-  .top-in{display:flex;align-items:center;gap:14px;height:62px}
-  .mark{
-    width:30px;height:30px;border-radius:9px;flex:none;
-    background:linear-gradient(150deg,var(--accent),#b97f34);
-    color:#1a1206;font-weight:800;font-size:15px;
-    display:grid;place-items:center;letter-spacing:-.02em;
-  }
-  .brand{font-weight:650;letter-spacing:.01em}
-  .brand small{color:var(--dim);font-weight:400;margin-left:8px;letter-spacing:.06em;font-size:11px;text-transform:uppercase}
-  .top-right{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:13px}
-  .top-right a{color:var(--muted);text-decoration:none}
-  .top-right a:hover{color:var(--text)}
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --bg: #0b0e12;
+        --surface: #141920;
+        --surface-2: #1b222b;
+        --text: #edf1f5;
+        --muted: #9aa6b4;
+        --line: rgba(255, 255, 255, .10);
+        --accent: #e9b875;
+        --accent-strong: #f2cc91;
+        --accent-soft: rgba(233, 184, 117, .13);
+        --teal: #82d2c6;
+        --teal-soft: rgba(130, 210, 198, .12);
+        --danger: #f0a092;
+        --danger-soft: rgba(240, 160, 146, .12);
+        --shadow: 0 24px 60px rgba(0, 0, 0, .28);
+      }
+    }
 
-  /* ---------- hero ---------- */
-  .hero{padding:64px 0 40px}
-  .pill{
-    display:inline-flex;align-items:center;gap:8px;
-    border:1px solid var(--line2);border-radius:999px;
-    padding:5px 12px;font-size:12px;color:var(--muted);
-    background:rgba(255,255,255,.03);letter-spacing:.04em;
-  }
-  .pill b{color:var(--accent);font-weight:650;letter-spacing:.02em}
-  .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px rgba(239,181,98,.14)}
-  h1{
-    margin:20px 0 14px;font-size:clamp(30px,4.6vw,46px);
-    line-height:1.18;letter-spacing:-.02em;font-weight:680;
-  }
-  h1 span{color:var(--dim);font-weight:400}
-  .lede{color:var(--muted);max-width:62ch;margin:0}
-  .meta{margin-top:22px;display:flex;flex-wrap:wrap;gap:8px 22px;font-size:13px;color:var(--dim)}
-  .meta b{color:var(--text);font-weight:550}
+    * { box-sizing: border-box; }
 
-  /* ---------- sections ---------- */
-  section{padding:34px 0}
-  h2{
-    font-size:13px;letter-spacing:.14em;text-transform:uppercase;
-    color:var(--dim);font-weight:600;margin:0 0 18px;
-    display:flex;align-items:center;gap:12px;
-  }
-  h2::after{content:"";height:1px;flex:1;background:var(--line)}
+    html {
+      scroll-behavior: smooth;
+      overflow-x: clip;
+    }
 
-  /* ---------- platform cards ---------- */
-  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-  .card{
-    background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012)),var(--surface);
-    border:1px solid var(--line);border-radius:var(--radius);
-    padding:20px 20px 18px;display:flex;flex-direction:column;gap:12px;
-    min-height:212px;
-  }
-  .card.primary{border-color:rgba(239,181,98,.34);box-shadow:0 0 0 1px rgba(239,181,98,.08) inset,0 18px 40px -28px rgba(239,181,98,.5)}
-  .card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
-  .os{font-weight:620;font-size:15px}
-  .os small{display:block;color:var(--dim);font-weight:400;font-size:12px;margin-top:2px}
-  .badge{
-    font-size:11px;letter-spacing:.05em;border-radius:999px;padding:3px 9px;white-space:nowrap;
-    border:1px solid var(--line2);color:var(--muted);background:rgba(255,255,255,.03);
-  }
-  .badge.ready{color:#12210f;background:var(--accent2);border-color:transparent;font-weight:650}
-  .badge.pending{color:var(--warn);border-color:rgba(226,161,84,.4);background:rgba(226,161,84,.08)}
-  .filename{
-    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-    font-size:11.5px;color:var(--muted);word-break:break-all;
-    background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:8px;padding:8px 10px;
-  }
-  .card-note{font-size:12.5px;color:var(--dim);margin:0}
-  .ci{
-    font-size:11.5px;color:var(--warn);line-height:1.5;
-    border-left:2px solid rgba(226,161,84,.45);padding-left:8px;
-  }
-  .spacer{flex:1}
-  .btn{
-    display:inline-flex;align-items:center;justify-content:center;gap:8px;
-    height:38px;border-radius:10px;text-decoration:none;font-size:13.5px;font-weight:600;
-    border:1px solid var(--line2);color:var(--text);background:rgba(255,255,255,.04);
-    transition:transform .12s ease, background .12s ease, border-color .12s ease;
-  }
-  a.btn:hover{background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.28)}
-  a.btn:active{transform:translateY(1px)}
-  .btn.solid{background:var(--accent);border-color:transparent;color:#20160a}
-  a.btn.solid:hover{background:#f6c47c}
-  .btn.disabled{color:var(--dim);cursor:not-allowed;background:transparent}
-  .btn-ghost{font-size:12.5px;height:32px}
+    body {
+      margin: 0;
+      overflow-x: clip;
+      background:
+        radial-gradient(circle at 12% -8%, rgba(233, 184, 117, .18), transparent 34rem),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
 
-  /* ---------- checksum ---------- */
-  .panel{
-    background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
-    overflow:hidden;
-  }
-  .panel-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--muted)}
-  .panel-head .kbd{color:var(--dim)}
-  table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{text-align:left;padding:11px 16px;border-bottom:1px solid var(--line);vertical-align:top}
-  tr:last-child td{border-bottom:0}
-  th{color:var(--dim);font-weight:500;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase}
-  td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted);word-break:break-all}
-  .tbd{color:var(--warn)}
-  .hint{margin:12px 0 0;font-size:12.5px;color:var(--dim)}
-  .hint code{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+    img,
+    video,
+    svg {
+      max-width: 100%;
+    }
 
-  /* ---------- notes ---------- */
-  .cols{display:grid;grid-template-columns:1.05fr .95fr;gap:14px}
-  .box{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}
-  .box h3{margin:0 0 14px;font-size:14px;font-weight:620;letter-spacing:.01em}
-  ul.clean{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}
-  ul.clean li{padding-left:16px;position:relative;font-size:13.5px;color:var(--muted)}
-  ul.clean li::before{content:"";position:absolute;left:0;top:8px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
-  ul.clean li b{color:var(--text);font-weight:600;display:block;margin-bottom:2px;font-size:13.5px}
-  .issue li::before{background:var(--warn)}
-  .issue .tag{
-    display:inline-block;font-size:10.5px;letter-spacing:.06em;color:var(--warn);
-    border:1px solid rgba(226,161,84,.35);border-radius:999px;padding:1px 7px;margin-left:6px;
-    vertical-align:1px;font-weight:600;
-  }
-  .issue .tag.info{color:var(--muted);border-color:var(--line2)}
+    a { color: var(--accent); }
 
-  /* ---------- install ---------- */
-  details.acc{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:10px;overflow:hidden}
-  details.acc[open]{border-color:var(--line2)}
-  details.acc summary{
-    cursor:pointer;list-style:none;padding:14px 18px;font-size:13.5px;font-weight:600;
-    display:flex;align-items:center;gap:10px;
-  }
-  details.acc summary::-webkit-details-marker{display:none}
-  details.acc summary .n{color:var(--dim);font-family:ui-monospace,monospace;font-size:12px}
-  details.acc summary::after{content:"+";margin-left:auto;color:var(--dim);font-size:16px;line-height:1}
-  details.acc[open] summary::after{content:"−"}
-  .acc-body{padding:0 18px 16px;color:var(--muted);font-size:13.5px}
-  .acc-body ol{margin:0;padding-left:20px}
-  .acc-body li{margin:6px 0}
-  pre{
-    margin:10px 0 0;padding:12px 14px;background:#0b0e12;border:1px solid var(--line);
-    border-radius:10px;overflow:auto;font-size:12px;color:#cfd6de;line-height:1.6;
-  }
-  .callout{
-    margin-top:12px;border-left:2px solid var(--warn);padding:2px 0 2px 12px;
-    color:var(--muted);font-size:13px;
-  }
+    code {
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: .86em;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: .12em .38em;
+      overflow-wrap: anywhere;
+    }
 
-  /* ---------- footer ---------- */
-  footer{border-top:1px solid var(--line);margin-top:24px;padding:26px 0 46px;color:var(--dim);font-size:12.5px}
-  .foot-in{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center}
-  .foot-in .right{margin-left:auto;display:flex;gap:18px}
-  .foot-in a{color:var(--muted);text-decoration:none}
-  .foot-in a:hover{color:var(--text);text-decoration:underline}
+    .container {
+      width: min(var(--max-width), calc(100% - 40px));
+      margin: 0 auto;
+    }
 
-  @media (max-width:860px){
-    .cards{grid-template-columns:1fr}
-    .cols{grid-template-columns:1fr}
-    .hero{padding:44px 0 26px}
-    .top-right{gap:12px;font-size:12px}
-  }
-  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-</style>
+    .hero__grid > *,
+    .download-panel > *,
+    .card-grid > *,
+    .screenshot-grid > *,
+    .doc-grid > *,
+    .privacy-grid > * {
+      min-width: 0;
+    }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: color-mix(in srgb, var(--bg) 88%, transparent);
+      backdrop-filter: blur(14px);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      min-height: 66px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex: 0 0 auto;
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 800;
+      letter-spacing: -.02em;
+      white-space: nowrap;
+    }
+
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-size: .95rem;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+    }
+
+    .nav__links {
+      display: flex;
+      flex: 1 1 auto;
+      gap: 2px;
+      min-width: 0;
+      margin-left: auto;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .nav__links::-webkit-scrollbar { display: none; }
+
+    .nav__links a {
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      color: var(--muted);
+      text-decoration: none;
+      font-size: .92rem;
+      white-space: nowrap;
+    }
+
+    .nav__links a:hover,
+    .nav__links a:focus-visible {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+
+    .nav__cta { white-space: nowrap; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 42px;
+      padding: 10px 17px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: .95rem;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform .15s ease, background .15s ease, border-color .15s ease;
+    }
+
+    .btn:hover { transform: translateY(-1px); }
+
+    .btn--primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 10px 24px rgba(150, 87, 19, .22);
+    }
+
+    .btn--primary:hover { background: var(--accent-strong); }
+
+    .btn--secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--line);
+    }
+
+    .btn--secondary:hover { background: var(--surface-2); }
+
+    .btn--ghost {
+      background: transparent;
+      color: var(--accent);
+      border-color: var(--line);
+    }
+
+    .hero { padding: 72px 0 54px; }
+
+    .hero__grid {
+      display: grid;
+      grid-template-columns: 1.12fr .88fr;
+      gap: 34px;
+      align-items: start;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 16px;
+      color: var(--accent);
+      font-weight: 800;
+      font-size: .82rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .hero__title {
+      margin: 0;
+      font-size: clamp(2.05rem, 5vw, 3.35rem);
+      line-height: 1.12;
+      letter-spacing: -.045em;
+    }
+
+    .hero__lead {
+      max-width: 66ch;
+      margin: 22px 0 28px;
+      color: var(--muted);
+      font-size: 1.08rem;
+    }
+
+    .hero__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+
+    .hero__note {
+      margin: 0;
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    .status-panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+
+    .status-panel h2 {
+      margin: 0 0 14px;
+      font-size: 1rem;
+    }
+
+    .status-list {
+      display: grid;
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .status-item {
+      padding: 11px 13px;
+      border-left: 3px solid var(--line);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      background: var(--surface-2);
+      font-size: .9rem;
+    }
+
+    .status-item strong { display: block; margin-bottom: 2px; }
+    .status-item span { color: var(--muted); }
+    .status-item--ok { border-left-color: var(--teal); }
+    .status-item--warn { border-left-color: var(--accent); }
+    .status-item--danger { border-left-color: var(--danger); }
+
+    .section {
+      padding: 58px 0;
+      scroll-margin-top: 78px;
+    }
+
+    .section--tinted {
+      background: color-mix(in srgb, var(--surface-2) 58%, transparent);
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .section__head {
+      max-width: 820px;
+      margin-bottom: 28px;
+    }
+
+    .section__kicker {
+      margin: 0 0 8px;
+      color: var(--accent);
+      font-weight: 800;
+      font-size: .8rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .section__title {
+      margin: 0 0 12px;
+      font-size: clamp(1.55rem, 3vw, 2.15rem);
+      line-height: 1.22;
+      letter-spacing: -.025em;
+    }
+
+    .section__desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 1.02rem;
+    }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+
+    .feature-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 100%;
+      padding: 22px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+    }
+
+    .feature-card__index {
+      display: inline-grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 800;
+      font-size: .9rem;
+    }
+
+    .feature-card h3 {
+      margin: 0;
+      font-size: 1.08rem;
+      line-height: 1.35;
+    }
+
+    .feature-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: .94rem;
+    }
+
+    .feature-card__evidence {
+      margin-top: auto !important;
+      padding-top: 12px;
+      border-top: 1px dashed var(--line);
+      font-size: .82rem !important;
+    }
+
+    .screenshot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .shot-card {
+      margin: 0;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+    }
+
+    .shot-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: #0b0e12;
+    }
+
+    .shot-card figcaption {
+      padding: 13px 15px;
+      color: var(--muted);
+      font-size: .88rem;
+    }
+
+    .screenshot-note {
+      margin: 18px 0 0;
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    .download-panel {
+      display: grid;
+      grid-template-columns: 1.08fr .92fr;
+      gap: 22px;
+      padding: 26px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+    }
+
+    .download-panel h3 {
+      margin: 0 0 12px;
+      font-size: 1.35rem;
+    }
+
+    .download-panel p { color: var(--muted); }
+
+    .download-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 11px;
+      margin: 20px 0 14px;
+    }
+
+    .fact-list {
+      display: grid;
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .fact-list li {
+      padding: 12px 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      font-size: .9rem;
+    }
+
+    .fact-list strong { display: block; margin-bottom: 3px; }
+    .fact-list span { color: var(--muted); }
+
+    .notice {
+      margin: 16px 0 0;
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid;
+      font-size: .92rem;
+    }
+
+    .notice--warn {
+      color: var(--accent-strong);
+      background: var(--accent-soft);
+      border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    }
+
+    .notice--danger {
+      color: var(--danger);
+      background: var(--danger-soft);
+      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+
+    .notice--info {
+      color: var(--teal);
+      background: var(--teal-soft);
+      border-color: color-mix(in srgb, var(--teal) 28%, transparent);
+    }
+
+    .changelog-list {
+      display: grid;
+      gap: 12px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .changelog-item {
+      padding: 18px 20px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+    }
+
+    .changelog-item__head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .changelog-item h3 { margin: 0; font-size: 1.08rem; }
+    .changelog-item time { color: var(--muted); font-size: .86rem; }
+    .changelog-item ul { margin: 8px 0 0; padding-left: 1.2rem; color: var(--muted); }
+    .changelog-item li { margin: 5px 0; }
+
+    details.archive-details {
+      margin-top: 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+
+    details.archive-details summary {
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    details.archive-details p,
+    details.archive-details li { color: var(--muted); }
+
+    .doc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 16px;
+    }
+
+    .doc-card {
+      display: block;
+      padding: 20px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      text-decoration: none;
+      color: var(--text);
+    }
+
+    .doc-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    .doc-card h3 { margin: 0 0 8px; font-size: 1.03rem; }
+    .doc-card p { margin: 0; color: var(--muted); font-size: .9rem; }
+
+    .privacy-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 16px;
+    }
+
+    .privacy-card {
+      padding: 21px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+    }
+
+    .privacy-card h3 { margin: 0 0 9px; font-size: 1.04rem; }
+    .privacy-card p { margin: 0 0 10px; color: var(--muted); font-size: .93rem; }
+    .privacy-card p:last-child { margin-bottom: 0; }
+
+    .faq-list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .faq-item {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 16px 18px;
+    }
+
+    .faq-item summary {
+      cursor: pointer;
+      font-weight: 750;
+      font-size: 1.02rem;
+    }
+
+    .faq-item p {
+      margin: 12px 0 0;
+      color: var(--muted);
+    }
+
+    .footer {
+      padding: 34px 0 46px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    .footer__row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .footer__links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .footer a { text-decoration: none; }
+
+    @media (max-width: 900px) {
+      .hero__grid,
+      .download-panel { grid-template-columns: 1fr; }
+      .screenshot-grid { grid-template-columns: 1fr; }
+      .hero { padding-top: 48px; }
+    }
+
+    @media (max-width: 680px) {
+      .container { width: min(100% - 28px, var(--max-width)); }
+      .nav { gap: 10px; }
+      .nav__cta { display: none; }
+      .section { padding: 44px 0; }
+      .download-panel,
+      .feature-card,
+      .privacy-card,
+      .doc-card { padding: 18px; }
+    }
+  </style>
 </head>
 <body>
-
-<header class="top">
-  <div class="wrap top-in">
-    <div class="mark">M</div>
-    <div class="brand">Mediary<small>内测下载</small></div>
-    <nav class="top-right">
-      <a id="nav-notes" href="#notes">更新说明</a>
-      <a id="nav-issues" href="#issues">已知问题</a>
-      <a id="nav-install" href="#install">安装</a>
-      <a id="nav-primary" href="https://qzimk.github.io/mediary-site/" target="_blank" rel="noopener">主站</a>
-      <a id="nav-repo" href="#" target="_blank" rel="noopener">GitHub</a>
-    </nav>
-  </div>
-</header>
-
-<main class="wrap">
-
-  <div class="hero">
-    <div class="pill"><span class="dot"></span> <b id="h-version">—</b> <span id="h-channel">内测</span></div>
-    <h1>一个库，<span>装下所有格式。</span></h1>
-    <p class="lede">
-      Mediary 是本机数字媒体库：照片、视频、音频、PDF、文档统一索引，按盘浏览，
-      预览与滚动优先。全部在本机完成，不上传、不复制原文件。
-    </p>
-    <div class="meta">
-      <span>版本 <b id="h-full">—</b></span>
-      <span>发布 <b id="h-date">—</b></span>
-      <span>标签 <b id="h-tag">—</b></span>
-      <span>平台 <b id="h-platforms">—</b></span>
+  <header class="site-header">
+    <div class="container nav">
+      <a class="brand" href="#top" aria-label="Mediary 首页">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span>Mediary</span>
+      </a>
+      <nav class="nav__links" aria-label="页面导航">
+        <a href="#features">特性</a>
+        <a href="#screenshots">截图</a>
+        <a href="#download">下载</a>
+        <a href="#changelog">更新日志</a>
+        <a href="#docs">文档</a>
+        <a href="#privacy">隐私与合规</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <a class="btn btn--secondary nav__cta" href="https://github.com/qzimk/Mediary/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
     </div>
-  </div>
+  </header>
 
-  <section id="download">
-    <h2>下载</h2>
-    <div class="cards" id="cards"><!-- 由 RELEASE 常量渲染 --></div>
-  </section>
-
-  <section id="checksum">
-    <h2>校验和</h2>
-    <div class="panel">
-      <div class="panel-head">SHA-256 · 发布时填入，与 Release 资产一致</div>
-      <table>
-        <thead><tr><th>文件</th><th>SHA-256</th></tr></thead>
-        <tbody id="sums"></tbody>
-      </table>
-    </div>
-    <p class="hint">
-      Windows：<code>Get-FileHash .\&lt;文件&gt; -Algorithm SHA256</code>　
-      macOS / Linux：<code>shasum -a 256 &lt;文件&gt;</code>
-    </p>
-  </section>
-
-  <section id="notes">
-    <h2>这一版做了什么</h2>
-    <div class="cols">
-      <div class="box">
-        <h3 id="notes-title">更新摘要</h3>
-        <ul class="clean" id="highlights"></ul>
-      </div>
-      <div class="box">
-        <h3>本版概要</h3>
-        <ul class="clean" id="summary"></ul>
-      </div>
-    </div>
-  </section>
-
-  <section id="issues">
-    <h2>已知问题</h2>
-    <div class="box">
-      <ul class="clean issue" id="issues-list"></ul>
-    </div>
-  </section>
-
-  <section id="install">
-    <h2>安装</h2>
-    <div id="install-list"></div>
-  </section>
-
-</main>
-
-<footer>
-  <div class="wrap foot-in">
-    <span id="f-version">—</span>
-    <span>· 主站 <a id="f-primary" href="https://qzimk.github.io/mediary-site/" target="_blank" rel="noopener">qzimk.github.io/mediary-site</a> · 本页为镜像，无外部资源</span>
-    <div class="right">
-      <a id="f-repo" href="#" target="_blank" rel="noopener">源码仓库</a>
-      <a id="f-release" href="#" target="_blank" rel="noopener">Release</a>
-      <a href="#download">回到下载</a>
-    </div>
-  </div>
-</footer>
-
-<script>
-/* ============================================================
-   唯一数据源：改版本、改产物、改校验和都只改这一个常量。
-   注意：页面要在 file:// 下双击可开，所以数据必须内联，
-   不能用 fetch('release.json')（file:// 下会被 CORS 拦掉）。
-   ============================================================ */
-const RELEASE = {
-  name: "Mediary",
-  version: "0.1.0-alpha.1",
-  build: "1",
-  tag: "v0.1.0-alpha.1",
-  date: "2026-12-19",
-  channel: "内测",
-  repo: "https://github.com/qzimk/mediary-site",
-  releaseUrl: "https://github.com/qzimk/mediary-site/releases/tag/v0.1.0-alpha.1",
-  issuesUrl: "https://github.com/qzimk/mediary-site/issues",
-  primaryUrl: "https://qzimk.github.io/mediary-site/",
-
-  // 产物：status = ready | ci | planned
-  // ci：由 GitHub Actions 构建，附 runner 与当前状态（未触发 / 运行中 / 成功 / 失败）
-  platforms: [
-    {
-      id: "windows",
-      os: "Windows",
-      arch: "10 / 11 · x64",
-      status: "ready",
-      file: "Mediary-0.1.0-alpha.1-win-x64.zip",
-      size: "",
-      sha256: "",
-      note: "解压后双击 start-mediary.bat（会先拉起本机索引服务）。未签名，SmartScreen 可能提示未知发布者。",
-      action: "下载 Windows 版"
-    },
-    {
-      id: "linux",
-      os: "Linux",
-      arch: "x64 · GTK3",
-      status: "ci",
-      ci: { runner: "GitHub Actions · ubuntu-latest", state: "未触发" },
-      file: "Mediary-0.1.0-alpha.1-linux-x64.tar.gz",
-      size: "",
-      sha256: "",
-      note: "由 CI 构建，尚未在真机验证；视频预览依赖的平台库未随包分发。",
-      action: "产物上传后开放"
-    },
-    {
-      id: "macos",
-      os: "macOS",
-      arch: "Apple Silicon · arm64",
-      status: "ci",
-      ci: { runner: "GitHub Actions · macos-latest", state: "未触发" },
-      file: "Mediary-0.1.0-alpha.1-macos-arm64.zip",
-      size: "",
-      sha256: "",
-      note: "由 CI 构建，未签名未公证；首次打开需右键「打开」或去掉隔离属性。",
-      action: "产物上传后开放"
-    }
-  ],
-
-  summary: [
-    { k: "首个内测包", v: "Windows x64 可直接用；Linux / macOS 由 CI 构建，产物就绪后更新本页。" },
-    { k: "范围", v: "删掉压缩包直接删目录；偏好与缓存在 %APPDATA%\\Mediary。" },
-    { k: "许可", v: "仓库尚未定项目级 LICENSE（公开前必须先定）；内测期间不承诺向后兼容。" }
-  ],
-
-  highlights: [
-    { k: "盘 = scope 的加载模型", v: "侧栏按真实 OS 盘/卷枚举；选中一块盘即一个 scope，列表、计数、搜索、集合都只在该盘内算，「全部文件」仍是跨盘视图。" },
-    { k: "托盘常驻 + 单实例", v: "关窗只隐藏，索引与缩略图任务继续；再次双击把已有窗口叫到前台，不会起第二个实例抢缓存。" },
-    { k: "内容寻址磁盘缓存", v: "缩略图键为 SHA-256(路径+大小+mtime+格式版本+目标尺寸/裁剪)，文件替换或参数变化自然失效，无需清缓存。" },
-    { k: "预览与滚动性能", v: "交互期后台任务让出一帧、重活分片；列表与设置页按组虚拟化；大图解码在 isolate；PDF 走本机 pdfium。" },
-    { k: "UI 规则统一", v: "间距/圆角/字号/颜色收口到一套 design token，按钮、行、分组、状态栏只有一种写法。" }
-  ],
-
-  issues: [
-    {
-      k: "Windows：NVIDIA 驱动族偶发崩溃",
-      tag: "驱动",
-      v: "切页/快速滚动/截图时小概率进程直接退出，Dart 无异常。minidump 指向 nvwgf2umx.dll（0xC0000005、addr=0x0），崩溃发生在驱动自建线程上，属引擎+驱动层，代码侧不可规避。可换一次 GPU 偏好后重启、更新/回退驱动（优先 Studio）、关掉图形覆盖层来降低触发概率。"
-    },
-    {
-      k: "Windows：Impeller 关不掉",
-      tag: "环境",
-      v: "当前引擎在 Windows 只有 Impeller 一条 GL 路径，三种 enable-impeller=false 写法实测均无效；GPU 偏好只能试，A/B 样本不足以给出结论，默认交给系统自动选择。"
-    },
-    {
-      k: "超大库首次扫描耗时",
-      tag: "性能",
-      v: "首次全盘扫描按顺序遍历目录 + 读元数据，十万级文件需等待；扫描在后台服务进程里跑，界面可正常操作，之后走增量。"
-    },
-    {
-      k: "平台能力差异",
-      tag: "平台",
-      v: "Windows 是本版唯一实测平台；Linux / macOS 视频解码所需的平台库未随包，视频预览预计不可用；pdfium 目前只随 Windows 分发。"
-    }
-  ],
-
-  install: [
-    {
-      id: "windows",
-      title: "Windows",
-      body: [
-        "下载 zip，解压到任意目录（不要在压缩包里直接双击 exe，data\\、service\\ 与 dll 必须同级）。",
-        "双击 start-mediary.bat：先确认本机索引服务在 127.0.0.1:8790，再拉起界面。",
-        "首次启动没有索引，去「设置 → 本机扫描」触发一次扫描。",
-        "卸载 = 删目录；要彻底清干净，连同 %APPDATA%\\Mediary 一起删。"
-      ],
-      code: "Get-FileHash .\\Mediary-0.1.0-alpha.1-win-x64.zip -Algorithm SHA256",
-      callout: "未签名，SmartScreen 可能提示「未知发布者」：确认下载来源是本页的 Release 链接后再选「更多信息 → 仍要运行」。"
-    },
-    {
-      id: "macos",
-      title: "macOS（产物就绪后）",
-      body: [
-        "未签名未公证，首次打开会被 Gatekeeper 拦：右键点 Mediary.app →「打开」→ 再点「打开」。",
-        "或去掉隔离属性（二选一）。",
-        "首次打开后去「设置 → 磁盘权限」，把 Mediary 加入「完全磁盘访问权限」，再重启索引服务——授权记在负责进程的签名身份上，不重启服务等于没授权。"
-      ],
-      code: "xattr -dr com.apple.quarantine /Applications/Mediary.app",
-      callout: "不要把 app 放在只读的磁盘镜像里直接运行，先拖进「应用程序」。"
-    },
-    {
-      id: "linux",
-      title: "Linux（产物就绪后）",
-      body: [
-        "解压后进入目录，运行 start-mediary.sh。",
-        "服务二进制与主程序同目录，应用会自动拉起；若「选择文件夹」没反应，装 zenity。",
-        "被 ACL 挡住的目录（多见于 root 属主）按「设置 → 磁盘权限」里的提示加读权限。"
-      ],
-      code: "tar -xzf Mediary-0.1.0-alpha.1-linux-x64.tar.gz && ./Mediary-0.1.0-alpha.1-linux-x64/start-mediary.sh",
-      callout: "当前未在真机验证，遇到依赖缺失请带上 ldd 输出反馈。"
-    }
-  ]
-};
-
-/* ---------------- 渲染（无外部依赖） ---------------- */
-const $ = (id) => document.getElementById(id);
-const assetUrl = (p) =>
-  p.status === "ready" && p.file
-    ? `${RELEASE.repo}/releases/download/${RELEASE.tag}/${p.file}`
-    : "";
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const statusText = { ready: "可下载", ci: "CI 构建", planned: "计划中" };
-
-function renderHead() {
-  $("h-version").textContent = RELEASE.version;
-  $("h-channel").textContent = RELEASE.channel;
-  $("h-full").textContent = `${RELEASE.version}+${RELEASE.build}`;
-  $("h-date").textContent = RELEASE.date;
-  $("h-tag").textContent = RELEASE.tag;
-  $("h-platforms").textContent = RELEASE.platforms
-    .filter((p) => p.status === "ready")
-    .map((p) => p.os)
-    .join(" / ") || "待产出";
-  $("f-version").textContent = `${RELEASE.name} ${RELEASE.version}`;
-  $("nav-repo").href = RELEASE.repo;
-  $("f-repo").href = RELEASE.issuesUrl;
-  $("nav-primary").href = RELEASE.primaryUrl;
-  $("f-primary").href = RELEASE.primaryUrl;
-  $("f-release").href = RELEASE.releaseUrl;
-  $("nav-notes").href = "#notes";
-  $("nav-issues").href = "#issues";
-  $("nav-install").href = "#install";
-  document.title = `${RELEASE.name} ${RELEASE.version} 下载`;
-}
-
-function renderCards() {
-  $("cards").innerHTML = RELEASE.platforms.map((p) => {
-    const ready = p.status === "ready";
-    const url = assetUrl(p);
-    const btn = ready
-      ? `<a class="btn solid" href="${esc(url)}" target="_blank" rel="noopener">${esc(p.action)}</a>`
-      : `<span class="btn disabled">${esc(p.action)}</span>`;
-    const ciLine = p.ci
-      ? `<div class="ci">由 CI 构建 · ${esc(p.ci.runner)} · 状态：${esc(p.ci.state)}</div>`
-      : "";
-    return `
-      <article class="card${ready ? " primary" : ""}">
-        <div class="card-top">
-          <div class="os">${esc(p.os)}<small>${esc(p.arch)}</small></div>
-          <span class="badge ${ready ? "ready" : "pending"}">${statusText[p.status] || p.status}</span>
+  <main id="top">
+    <section class="hero">
+      <div class="container hero__grid">
+        <div>
+          <p class="eyebrow">Local-first · Desktop index · Preview workspace</p>
+          <h1 class="hero__title">把整台电脑的文件，变成可浏览、可定位、可预览的内容入口。</h1>
+          <p class="hero__lead">
+            Mediary 面向盘符、文件夹、存储源以及其中的媒体与文档，提供本地索引、多视图浏览、应用内预览和原文件交接。
+            它更接近“面向整台电脑与多个存储源的资源导航工作台”，而不是只围绕素材导入、标签资产库展开的 Eagle 类应用。
+          </p>
+          <div class="hero__actions">
+            <a class="btn btn--primary" href="https://github.com/qzimk/Mediary/releases/latest" target="_blank" rel="noopener noreferrer">前往 GitHub Releases</a>
+            <a class="btn btn--secondary" href="#features">查看当前能力</a>
+            <a class="btn btn--ghost" href="https://github.com/qzimk/Mediary" target="_blank" rel="noopener noreferrer">源码仓库</a>
+          </div>
+          <p class="hero__note">本页是可直接打开的静态单页草案；未开启 GitHub Pages，也不代表安装包、签名或 Release 资产已验证。</p>
         </div>
-        <div class="filename">${esc(p.file)}${p.size ? " · " + esc(p.size) : ""}</div>
-        ${ciLine}
-        <p class="card-note">${esc(p.note)}</p>
-        <div class="spacer"></div>
-        ${btn}
-      </article>`;
-  }).join("");
-}
 
-function renderSums() {
-  $("sums").innerHTML = RELEASE.platforms.map((p) => `
-    <tr>
-      <td class="mono">${esc(p.file)}</td>
-      <td class="mono">${p.sha256 ? esc(p.sha256) : '<span class="tbd">待发布时填入</span>'}</td>
-    </tr>`).join("");
-}
-
-function renderNotes() {
-  $("notes-title").textContent = `${RELEASE.version} 更新摘要`;
-  $("highlights").innerHTML = RELEASE.highlights
-    .map((h) => `<li><b>${esc(h.k)}</b>${esc(h.v)}</li>`).join("");
-  $("summary").innerHTML = RELEASE.summary
-    .map((s) => `<li><b>${esc(s.k)}</b>${esc(s.v)}</li>`).join("");
-}
-
-function renderIssues() {
-  $("issues-list").innerHTML = RELEASE.issues.map((i) => {
-    const cls = i.tag === "驱动" || i.tag === "性能" ? "" : " info";
-    return `<li><b>${esc(i.k)}<span class="tag${cls}">${esc(i.tag)}</span></b>${esc(i.v)}</li>`;
-  }).join("");
-}
-
-function renderInstall() {
-  $("install-list").innerHTML = RELEASE.install.map((s, idx) => `
-    <details class="acc"${idx === 0 ? " open" : ""}>
-      <summary><span class="n">0${idx + 1}</span>${esc(s.title)}</summary>
-      <div class="acc-body">
-        <ol>${s.body.map((b) => `<li>${esc(b)}</li>`).join("")}</ol>
-        ${s.code ? `<pre>${esc(s.code)}</pre>` : ""}
-        ${s.callout ? `<div class="callout">${esc(s.callout)}</div>` : ""}
+        <aside class="status-panel" aria-labelledby="status-title">
+          <h2 id="status-title">版本与发布状态（2026-12-29 只读核对）</h2>
+          <ul class="status-list">
+            <li class="status-item status-item--ok">
+              <strong>源码版本</strong>
+              <span><code>app/pubspec.yaml</code> 为 <code>0.3.2+9</code>，四段记法可写作 <code>0.3.2.9</code>。</span>
+            </li>
+            <li class="status-item status-item--ok">
+              <strong>远程 Release</strong>
+              <span>GitHub API 显示最新 Release 为 <a href="https://github.com/qzimk/Mediary/releases/tag/v0.3.2" target="_blank" rel="noopener noreferrer">v0.3.2</a>，发布正文标注“构建号 +9”；查询时 API 未列出安装资产。</span>
+            </li>
+            <li class="status-item status-item--warn">
+              <strong>文档与更新检查待同步</strong>
+              <span><code>docs/STATUS.md</code> 仍为 0.1.2.1 / <code>a2c4687</code>；<code>app_update.dart</code> 的 <code>kAppVersion</code> 仍为 <code>0.3.0</code>。</span>
+            </li>
+            <li class="status-item status-item--danger">
+              <strong>合规与实机验证未闭环</strong>
+              <span>仓库公开但暂无 LICENSE；v0.3.2 发布正文自述 Windows 实机未验，实际资产、校验和与系统要求以 Releases 页面为准。</span>
+            </li>
+          </ul>
+        </aside>
       </div>
-    </details>`).join("");
-}
+    </section>
 
-renderHead();
-renderCards();
-renderSums();
-renderNotes();
-renderIssues();
-renderInstall();
-</script>
+    <section id="features" class="section section--tinted">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Features</p>
+          <h2 class="section__title">围绕“找到、看懂、回到原文件”的本地工作台</h2>
+          <p class="section__desc">以下能力来自当前仓库源码与 README 的已见实现；具体格式支持、性能和发布完整性仍需以对应 Release 的实际构建与测试结果为准。</p>
+        </div>
+
+        <div class="card-grid">
+          <article class="feature-card">
+            <span class="feature-card__index">01</span>
+            <h3>盘符、文件夹与存储源</h3>
+            <p>固定盘可作为本机存储源进入；U 盘、网络位置等可由用户添加。存储源记录的是“哪一块存储接入”，而不只是一个文件夹路径；离线或拔掉的源可保留状态。</p>
+            <p class="feature-card__evidence">证据：<code>app/lib/src/core/library/storage_source.dart</code></p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-card__index">02</span>
+            <h3>本地索引，不复制源文件</h3>
+            <p>本机索引服务读取目录与文件元数据，索引过程不复制原始文件；元数据编辑是明确的写入例外，当前说明包含写入前快照与可撤销机制。</p>
+            <p class="feature-card__evidence">证据：<code>README.md</code>；索引与元数据写入实现</p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-card__index">03</span>
+            <h3>列表、文件夹、时间轴等视图</h3>
+            <p>源码登记了瀑布流、网格、时间轴、列表、表格等视图，以及按天、月、类型、文件夹、分类等分组方式，便于从不同组织线索浏览同一批本机文件。</p>
+            <p class="feature-card__evidence">证据：<code>app/lib/src/core/library/models.dart</code></p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-card__index">04</span>
+            <h3>媒体与文档预览</h3>
+            <p>已见图片、视频、音频、PDF、部分 Office/文本/网页等预览路径；没有可用渲染器时，文件仍可被索引和归类，并提示复制路径或使用熟悉软件打开。3D、Office 深度解析等能力的发布成熟度需另行验证。</p>
+            <p class="feature-card__evidence">证据：<code>app/lib/src/ui/preview.dart</code>、<code>office_peek.dart</code>、<code>preview_3d.dart</code></p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-card__index">05</span>
+            <h3>定位原文件与系统交接</h3>
+            <p>文件面板提供“在文件资源管理器中查看”“打开方式”和复制路径；右键菜单支持复制文件名、文件夹路径，减少从应用内回到系统文件操作的断点。</p>
+            <p class="feature-card__evidence">证据：<code>app/lib/src/ui/file_panel.dart</code>、<code>app/lib/src/ui/context_menu.dart</code>、<code>app/lib/src/plat/dom_io.dart</code></p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-card__index">06</span>
+            <h3>本地优先与可审计的边界</h3>
+            <p>README 与合规文档说明其无账号、无云、无遥测，索引服务仅监听本机回环地址；但更新检查会访问 GitHub API，且开源许可、第三方二进制合规仍待最终决定。</p>
+            <p class="feature-card__evidence">证据：<code>README.md</code>、<code>docs/spec/开源协议与合规.md</code>、<code>app/lib/src/app_update.dart</code></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Screenshots</p>
+          <h2 class="section__title">现有历史界面素材</h2>
+          <p class="section__desc">这些图片复制自仓库 <code>screenshots/v2/</code>，用于方案 A 的版式占位与能力说明；它们不是 0.3.2 正式发布截图，也可能不代表当前工作区 UI。</p>
+        </div>
+
+        <div class="screenshot-grid">
+          <figure class="shot-card">
+            <img src="assets/screenshots/home.png" alt="Mediary 历史界面截图：智能首页、内容分类与最近内容">
+            <figcaption>智能首页与媒体/文档分类（历史 v2 素材）</figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/screenshots/folder-view.png" alt="Mediary 历史界面截图：按文件夹分组浏览文本和代码文件">
+            <figcaption>按文件夹分组，保留目录层级（历史 v2 素材）</figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/screenshots/inspector.png" alt="Mediary 历史界面截图：文件信息面板、路径、收藏与元数据">
+            <figcaption>信息面板与路径/元数据入口（历史 v2 素材）</figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/screenshots/audio-preview.png" alt="Mediary 历史界面截图：音频卡片、波形与右侧信息面板">
+            <figcaption>音频预览与波形展示（历史 v2 素材）</figcaption>
+          </figure>
+        </div>
+        <p class="screenshot-note">发布前应替换为当前版本、真实存储源和无敏感路径的截图；若使用演示素材，需明确标注“演示数据”。</p>
+      </div>
+    </section>
+
+    <section id="download" class="section section--tinted">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Download &amp; verification</p>
+          <h2 class="section__title">下载入口与校验状态</h2>
+          <p class="section__desc">在安装资产、校验和、签名与平台支持未核实前，页面只提供 GitHub Releases 入口，不构造看似正式的直链。</p>
+        </div>
+
+        <div class="download-panel">
+          <div>
+            <h3>从 GitHub Releases 获取实际资产</h3>
+            <p>截至 2026-12-29 的只读 API 查询显示，最新 Release 为 <strong>v0.3.2</strong>，但返回的 assets 数量为 0。若 Releases 页面后续出现安装包，请以页面列出的文件名、版本、平台、签名和校验值为准。</p>
+            <div class="download-actions">
+              <a class="btn btn--primary" href="https://github.com/qzimk/Mediary/releases/latest" target="_blank" rel="noopener noreferrer">查看最新 Release</a>
+              <a class="btn btn--secondary" href="https://github.com/qzimk/Mediary/releases/tag/v0.3.2" target="_blank" rel="noopener noreferrer">查看 v0.3.2 发布页</a>
+              <a class="btn btn--ghost" href="https://github.com/qzimk/Mediary/releases" target="_blank" rel="noopener noreferrer">所有 Releases</a>
+            </div>
+            <div class="notice notice--warn">
+              <strong>发布前必须补齐：</strong>实际安装包/便携包名称、目标系统与架构、SHA-256 或其他校验值、代码签名、安装与卸载说明、已知问题，以及 Windows 实机验证结果。
+            </div>
+          </div>
+
+          <div>
+            <ul class="fact-list">
+              <li>
+                <strong>当前源码版本</strong>
+                <span><code>0.3.2+9</code> / 四段记法 <code>0.3.2.9</code></span>
+              </li>
+              <li>
+                <strong>远程 Release 状态</strong>
+                <span>API 查询为 <code>v0.3.2</code>，发布正文标注构建号 +9；查询时无资产。</span>
+              </li>
+              <li>
+                <strong>系统要求</strong>
+                <span>Windows 桌面优先；最低版本、架构、依赖与 macOS/Linux 支持以实际资产、构建配置和 Release 说明为准。</span>
+              </li>
+              <li>
+                <strong>本机索引服务</strong>
+                <span>README 记录服务仅监听 <code>127.0.0.1:8790–8799</code>；端口范围若变化，以当前实现为准。</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="changelog" class="section">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Changelog</p>
+          <h2 class="section__title">更新日志与版本同步</h2>
+          <p class="section__desc">以下摘要来自 GitHub Release 正文；仓库内 <code>docs/release/</code> 尚缺 0.3.x 说明，因此不能把历史发布文档当作当前版本日志。</p>
+        </div>
+
+        <div class="changelog-list">
+          <article class="changelog-item">
+            <div class="changelog-item__head">
+              <h3>v0.3.2（构建号 +9）</h3>
+              <time datetime="2026-12-28">GitHub Release 发布日期：2026-12-28</time>
+              <a href="https://github.com/qzimk/Mediary/releases/tag/v0.3.2" target="_blank" rel="noopener noreferrer">查看原文</a>
+            </div>
+            <ul>
+              <li>文件小卡统一组件，画面档位只认统一缩略图来源。</li>
+              <li>log/txt/md 等文本可直接透视；改进空行、UTF-16 与读取失败时的展示处理。</li>
+              <li>音频小卡波形补全；索引无包络时向服务请求 96 段峰值。</li>
+              <li>原生标题栏菜单跨窗口显示并对齐当前 UI 体系；设置页索引按钮按当前存储源限制扫描范围。</li>
+              <li>发布正文自述云端 analyze、Flutter test、service test 与 Linux release build 通过；Windows 实机未验，服务改动需重编二进制。</li>
+            </ul>
+          </article>
+        </div>
+
+        <details class="archive-details">
+          <summary>查看 0.1.2.1 历史发布说明（文档状态已滞后）</summary>
+          <p><a href="https://github.com/qzimk/Mediary/blob/main/docs/release/release-notes-0.1.2.1.md" target="_blank" rel="noopener noreferrer">docs/release/release-notes-0.1.2.1.md</a> 是当前仓库内最新的本地发布说明文件，但其内容对应旧版本，不能代表 0.3.2。</p>
+          <p><a href="https://github.com/qzimk/Mediary/blob/main/docs/STATUS.md" target="_blank" rel="noopener noreferrer">docs/STATUS.md</a> 仍记录 0.1.2.1 / <code>a2c4687</code>；页面引用前应先更新状态文档或明确标注“历史快照”。</p>
+        </details>
+
+        <div class="notice notice--danger">
+          <strong>更新检查版本不同步风险：</strong>
+          <code>app/lib/src/app_update.dart</code> 中 <code>kAppVersion</code> 仍为 <code>0.3.0</code>，而 <code>app/pubspec.yaml</code> 已为 <code>0.3.2+9</code>。在代码修复、测试和发布配置确认前，不应宣称应用内更新提示或自动更新链路已验证。
+        </div>
+      </div>
+    </section>
+
+    <section id="docs" class="section section--tinted">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Documentation &amp; support</p>
+          <h2 class="section__title">文档、反馈与支持</h2>
+          <p class="section__desc">完整文档站尚未建立。A 阶段先链接仓库内已存在的 Markdown 源文件；未核实的文档页、教程、FAQ 外链和社区入口不提前伪造。</p>
+        </div>
+
+        <div class="doc-grid">
+          <a class="doc-card" href="https://github.com/qzimk/Mediary/blob/main/docs/STATUS.md" target="_blank" rel="noopener noreferrer">
+            <h3>项目状态文档</h3>
+            <p>当前内容仍停留在旧版本快照；适合核对历史记录，不适合作为最新发布说明。</p>
+          </a>
+          <a class="doc-card" href="https://github.com/qzimk/Mediary/tree/main/docs/release" target="_blank" rel="noopener noreferrer">
+            <h3>历史发布说明目录</h3>
+            <p>查看仓库内已入库的 release notes；0.3.x 说明在本次核对时尚未入库。</p>
+          </a>
+          <a class="doc-card" href="https://github.com/qzimk/Mediary/issues" target="_blank" rel="noopener noreferrer">
+            <h3>提交问题与反馈</h3>
+            <p>可通过 GitHub Issues 反馈缺陷、安装问题或功能建议。提交时建议附版本号、操作系统、复现步骤与日志。</p>
+          </a>
+          <a class="doc-card" href="https://github.com/qzimk/Mediary" target="_blank" rel="noopener noreferrer">
+            <h3>源码仓库</h3>
+            <p>查看代码、提交记录、测试脚本与当前工作区状态；本页不代表已提交、已推送或已开启 GitHub Pages。</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="privacy" class="section">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">Privacy, requirements &amp; licensing</p>
+          <h2 class="section__title">系统要求、隐私边界与开源合规</h2>
+        </div>
+
+        <div class="privacy-grid">
+          <article class="privacy-card">
+            <h3>系统要求</h3>
+            <p>当前可确认的是 Windows 桌面 Flutter 应用形态；历史 0.1.x 说明曾记录 Windows 10/11 x64 自测，但不能自动外推到 0.3.2。</p>
+            <p>最低系统版本、CPU 架构、VC++ 运行库、显存/磁盘空间和便携包依赖，需在实际 Release 资产与安装文档中补齐。</p>
+          </article>
+
+          <article class="privacy-card">
+            <h3>本地优先与数据边界</h3>
+            <p>README 与合规文档支持“无账号、无云、无遥测”的当前口径；索引服务只监听本机回环地址，索引过程不复制源文件。</p>
+            <p>元数据编辑会写入源文件，当前说明包含快照与撤销机制；更新检查会请求 GitHub Releases API，具体联网行为以应用设置和实际版本为准。</p>
+          </article>
+
+          <article class="privacy-card">
+            <h3>开源合规现状</h3>
+            <p>GitHub API 曾返回仓库 public 且 <code>license: null</code>。无 LICENSE 时默认保留所有权利，因此“公开可见”不等于“已采用开源许可”。</p>
+            <p>第三方清单已记录 ExifTool、PDFium、libmpv 等组件；其中随包 <code>libmpv-2.dll</code> 被判定为 GPLv2+ 构建，主许可选择仍待决定。</p>
+            <p><a href="../spec/%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE%E4%B8%8E%E5%90%88%E8%A7%84.md">阅读本地开源协议与合规说明</a>；<a href="../../licenses/THIRD-PARTY-NOTICES.md">查看本地第三方组件声明</a>。</p>
+          </article>
+        </div>
+        <div class="notice notice--warn">
+          这两个文件当前仍是未提交的本地工作区文件，GitHub 远程 blob 地址暂不可访问；因此 A 页先使用仓库相对路径。若后续通过 GitHub Pages 发布，需要确认发布根目录能访问这些文件，或把必要内容复制到站点目录后再改为线上链接。
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section section--tinted">
+      <div class="container">
+        <div class="section__head">
+          <p class="section__kicker">FAQ</p>
+          <h2 class="section__title">常见问题</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>Mediary 是 Eagle 那样的素材管理应用吗？</summary>
+            <p>不完全是。Eagle、Billfish 更适合作为相邻的素材资产库参照；Mediary 当前更聚焦整台电脑、盘符、文件夹和多个存储源的内容化索引、导航、预览与原文件定位。更直接的分层对照是 Windows 资源管理器、Everything、系统预览器，以及文件交接和本机索引能力。</p>
+          </details>
+          <details class="faq-item">
+            <summary>它会复制、上传或云端同步我的文件吗？</summary>
+            <p>按当前 README 与合规文档，核心索引在本机运行，不复制源文件，也没有账号、云存储或遥测口径。元数据编辑是明确的写入例外；更新检查等联网行为需以实际版本、设置项和网络请求为准。</p>
+          </details>
+          <details class="faq-item">
+            <summary>为什么页面没有直接下载按钮和校验值？</summary>
+            <p>2026-12-29 查询 GitHub Releases API 时，v0.3.2 未列出安装资产，且本页未核实任何安装包名、直链、SHA-256 或签名。为避免发布错误文件，下载入口统一指向 Releases 页面，由实际资产决定。</p>
+          </details>
+          <details class="faq-item">
+            <summary>仓库公开是否意味着已经开源？</summary>
+            <p>不是。仓库当前公开可见但没有 LICENSE，默认保留所有权利；同时 libmpv 等第三方二进制的许可兼容性尚未完成最终决策。是否选择 GPL 系、LGPL 构建后采用 MIT/Apache，或明确保留所有权利，需要项目 owner 确认。</p>
+          </details>
+          <details class="faq-item">
+            <summary>遇到安装、扫描或预览问题应该去哪里反馈？</summary>
+            <p>可前往 <a href="https://github.com/qzimk/Mediary/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>。反馈时尽量写明应用版本、Windows 版本、存储源类型、文件格式、复现步骤和错误提示；不要上传包含个人路径、账号或密钥的日志。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <div>
+        <p>Mediary 静态落地页方案 A · 本地可直接打开的维护性骨架。</p>
+        <p>页面事实以 2026-12-29 仓库源码、本地 tag 与 GitHub API 只读查询为准；截图为历史界面素材。</p>
+      </div>
+      <nav class="footer__links" aria-label="页脚链接">
+        <a href="https://github.com/qzimk/Mediary" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/qzimk/Mediary/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/qzimk/Mediary/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="#top">返回顶部</a>
+      </nav>
+    </div>
+  </footer>
 </body>
 </html>

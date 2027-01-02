@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：3D 模型预览舞台（v0.2.0 第一条功能）。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 3D 模型预览舞台（v0.2.0 第一条功能）。
 ///
 /// 范围照 `docs/adr/0003-3d-preview-mvp.md`：静态网格 stl / obj / glb，拖动旋转、
@@ -186,9 +193,13 @@ class _ModelStageState extends State<ModelStage> {
     if (item.demoBytes != null) return item.demoBytes!;
     if (item.file != null) return item.file!.readBytes();
     if (item.absPath != null) {
+      final local = await localFileAt(item.absPath!);
+      if (local != null) return local.readBytes();
       final bytes = await LocalService.readBytes(item.absPath!);
-      if (bytes == null) throw StateError('本地索引服务不可用');
-      return bytes;
+      if (bytes != null) return bytes;
+      throw StateError(await localFileExists(item.absPath!)
+          ? '文件读不到（权限或被占用）'
+          : '文件已丢失或不可达');
     }
     throw StateError('没有可读的本地路径');
   }

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：写入引擎：把「字段 → 新值」交给 exiftool 落地。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 写入引擎：把「字段 → 新值」交给 exiftool 落地。
 ///
 /// 为什么是 exiftool 而不是自己改字节：EXIF 的 MakerNote 里有一堆**指向 IFD0

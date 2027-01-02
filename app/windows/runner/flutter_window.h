@@ -53,6 +53,10 @@ class FlutterWindow : public Win32Window {
   // 「点了没反应」，或者只弹一个「请到设置里改默认应用」的气泡。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> shell_channel_;
 
+  // Dart ⇄ 原生：mediary/title_menu（标题栏原生菜单，跨出窗口）。
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      title_menu_channel_;
+
   bool tray_added_ = false;
   bool balloon_shown_ = false;
   bool index_paused_ = false;

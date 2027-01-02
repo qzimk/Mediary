@@ -1,6 +1,15 @@
+// MED-IARY CONTRACT
+// 职责：按用户焦点与内存压力调度前后台任务。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不得绕过焦点让路、分档限流、交互静默与 RSS 降级；调并发须附同负载数据。
+// 回归：flutter test --no-pub test/task_priority_test.dart test/perf_budget_test.dart。
+// END CONTRACT
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+
+import '../plat/files.dart' show cpuCount;
 
 /// 应用内任务分级调度。
 ///
@@ -42,14 +51,15 @@ class TaskScheduler {
   /// 冷图按单路解码就是十几秒。解码本身在引擎侧异步线程上跑，4 路并发不会
   /// 占住 UI 线程；真正危险的是**纹理上传密度**，那条仍由 `ThumbPace` 按
   /// 时间闸控制，跟这里的解码并发是两件事。
-  final Map<TaskTier, int> limits = <TaskTier, int>{
+  // visible 按半核封顶 8（2026-12-30 缩略图对齐系统文件管理器）：旧值 3 路时
+  // 一屏 40 张冷图排队 4–10 秒，是「稍大一点 10 秒出不来」的主因。
+  // 解码在引擎/isolate 侧，纹理上传密度仍由 ThumbPace 时间闸单独管；
+  // 内存压力时 visible 降回 1（见 limitOf），重型条目仍走 bulk 串行。
+  late final Map<TaskTier, int> limits = <TaskTier, int>{
     TaskTier.focus: 1,
     TaskTier.interactive: 3,
-    // 预取 2 + 在屏 3（2026-12-27 视口出图慢）：冷解码在 isolate/引擎侧，
-    // 单路时一屏 40 张要串行等十几秒。重型条目仍由 _HeavyGate 限 1 路，
-    // 内存压力时 visible 降回 1（见 limitOf）。RSS 门禁明天手测复核。
-    TaskTier.prefetch: 2,
-    TaskTier.visible: 3,
+    TaskTier.prefetch: 3,
+    TaskTier.visible: (cpuCount ~/ 2).clamp(4, 8),
     TaskTier.bulk: 1,
   };
 
@@ -119,9 +129,19 @@ class TaskScheduler {
   /// 当前全部任务的只读快照（含已完成的）。
   List<TaskRecord> get taskSnapshot => List.unmodifiable(_records);
 
+  bool _publishQueued = false;
+
+  /// 发布合并：批量任务子项在同一同步段里逐个入队/登记，每次发布都让
+  /// 面板全量投影快照+重建。同一微任务段内的多次发布合并成一次；
+  /// 淘汰是记录表本身的语义，仍同步做。快照直读 [_records] 不受影响。
   void _publishTasks() {
     _pruneTerminal();
-    _tasks.value = List.unmodifiable(_records);
+    if (_publishQueued) return;
+    _publishQueued = true;
+    scheduleMicrotask(() {
+      _publishQueued = false;
+      _tasks.value = List.unmodifiable(_records);
+    });
   }
 
   /// 淘汰已结束记录：只保留最近 [terminalRecordLimit] 条，超出按最旧走。
@@ -389,6 +409,9 @@ class TaskScheduler {
       if (calm || _pressure > 0 || _prefetchHold || hasFocus || _suspended) {
         return 0;
       }
+      // 可见区还有排队时预取不开新活：预取不得饿死可见区。
+      // 滚动期可见请求是 deferred 不入队，这条不影响滚动预取。
+      if (_queue[TaskTier.visible]!.isNotEmpty) return 0;
       return base;
     }
     if (tier == TaskTier.visible) {
@@ -666,8 +689,10 @@ class TaskScheduler {
     if (_suspended) return;
     _drain(TaskTier.focus);
     _drain(TaskTier.interactive);
-    _drain(TaskTier.prefetch);
+    // 可见区永远先于预取：旧顺序先放预取，停稳后预取与可见区抢
+    // CPU/PixelGate，用户看着的那屏反而最后出（2026-12-30 实机反馈）。
     _drain(TaskTier.visible);
+    _drain(TaskTier.prefetch);
     _drainBulk();
   }
 

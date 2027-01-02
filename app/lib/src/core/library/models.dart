@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：文档模型：导航页、排序、视图、集合、首页模块
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 文档模型：导航页、排序、视图、集合、首页模块
 ///
 /// part：与宿主同处一个 library，私有成员照旧可见，拆分不改调用点。
@@ -11,6 +18,7 @@ const String _detailKey = 'mediary.detailseen.v1';
 const String _collectionsKey = 'mediary.collections.v1';
 const String _classificationKey = 'mediary.classification.v1';
 const String _activityKey = 'mediary.activity.v1';
+const String _categoriesKey = 'mediary.categories.v1';
 
 class NavPage {
   const NavPage(this.id, this.label, this.icon);
@@ -26,10 +34,11 @@ const List<NavPage> kPages = [
   NavPage('dups', '重复文件', Icons.filter_none),
   NavPage('favorites', '收藏', Icons.star_border),
   NavPage('recent', '最近浏览', Icons.access_time),
-  // 批量编辑是一条操作页，不是一种视图；放在视图之后、设置之前，
+  // 批量编辑是一条操作页，不是一种视图；放在视图之后，
   // 既在「媒体库」这一栏里找得到，也不会被当成第五种看文件的姿势。
   NavPage('batchEdit', '批量编辑', Icons.edit_outlined),
-  NavPage('settings', '设置', Icons.tune),
+  // 设置不在这里：2026-12-31 业主定突出化，入口上移左上角与更新状态、
+  // 收起按钮并列（收起态图标条保留齿轮），不再埋在媒体库列表末尾。
 ];
 
 /// Secondary navigation: the three presentation centres. This is the main
@@ -37,7 +46,7 @@ const List<NavPage> kPages = [
 const List<NavPage> kCenterPages = [
   NavPage('center:visual', '视觉', Icons.photo_library_outlined),
   NavPage('center:audio', '听觉', Icons.graphic_eq),
-  NavPage('center:other', '其它可打开', Icons.description_outlined),
+  NavPage('center:other', '其它', Icons.description_outlined),
 ];
 
 /// Legacy type filters, still reachable from the filter bar.
@@ -136,7 +145,7 @@ const List<GroupOption> kGroupModes = [
   GroupOption('month', '按月', '按修改月份分段'),
   GroupOption('type', '按类型', '图片／视频／音频／代码等各自成段'),
   GroupOption('folder', '按文件夹', '按所在目录分段'),
-  GroupOption('center', '按分类', '视觉／听觉／其它可打开，再按类型细分'),
+  GroupOption('center', '按分类', '视觉／听觉／其它，再按类型细分'),
 ];
 
 enum CropMode { original, smart, fill }
@@ -187,6 +196,39 @@ class Collection {
 
   /// 按标签生成的集合：标签增删即时反映进来，属于「标签 × 集合」整合机制。
   final bool tag;
+}
+
+/// 用户自建分类：保存的筛选规则（扩展名 / 目录包含），与默认三分类
+/// （视觉/听觉/其它）同在左栏「分类」模块。命中按 AND：写了的
+/// 条件都要满足；至少写一个条件才成立。
+class UserCategory {
+  UserCategory({required this.id, required this.name, this.exts = const [],
+      this.dirContains = ''});
+  final String id;
+  String name;
+  List<String> exts;
+  String dirContains;
+  bool get valid => exts.isNotEmpty || dirContains.isNotEmpty;
+  bool matches(MediaItem i) {
+    if (exts.isNotEmpty && !exts.contains(i.ext)) return false;
+    if (dirContains.isNotEmpty &&
+        !i.dir.toLowerCase().contains(dirContains.toLowerCase())) {
+      return false;
+    }
+    return valid;
+  }
+  String get ruleLabel => [
+        if (exts.isNotEmpty) exts.map((e) => '.$e').join(' '),
+        if (dirContains.isNotEmpty) '目录含「$dirContains」',
+      ].join(' · ');
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'exts': exts, 'dir': dirContains};
+  static UserCategory fromJson(Map<String, dynamic> m) => UserCategory(
+        id: m['id'] as String,
+        name: m['name'] as String,
+        exts: ((m['exts'] as List?) ?? []).cast<String>(),
+        dirContains: (m['dir'] as String?) ?? '',
+      );
 }
 
 class CollectionView {
