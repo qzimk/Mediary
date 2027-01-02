@@ -586,6 +586,11 @@ class MetaEditController extends ChangeNotifier {
 
   /// 给界面的一句话说明：为什么这个文件不能改。
   String? blockReason(MediaItem item) {
+    // 云端占位先于格式判定（0.4 设计 §筛选/批量，2027-01-02 功能坡）：
+    // 内容不在本机，写元数据要先整文件取回，批量写入不许静默触发下载；
+    // 先报占位，预检才能按占位数与下载量把账讲清。占位条目在索引里，
+    // 不能再误报「不在本机索引里」。
+    if (item.cloudPlaceholder) return '云端占位，内容不在本机';
     final fmt = formatOfName(item.name);
     if (!fmt.writable) return unsupportedReason(fmt);
     if (item.absPath == null) return '这个文件不在本机索引里，改不了';

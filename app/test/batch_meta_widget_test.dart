@@ -71,15 +71,23 @@ class FakeWriter implements MetaWriter {
   bool get lastReadFellBack => false;
 }
 
-MediaItem _item(String name, {String? absPath, String? rel}) => MediaItem(
+MediaItem _item(
+  String name, {
+  String? absPath,
+  String? rel,
+  int size = 100,
+  bool cloudPlaceholder = false,
+}) =>
+    MediaItem(
       sourceId: 'machine',
       rel: rel ?? 'a/$name',
       name: name,
       dir: 'a',
       kind: MediaKind.image,
-      size: 100,
+      size: size,
       modified: DateTime(2023, 1, 1),
       absPath: absPath,
+      cloudPlaceholder: cloudPlaceholder,
     );
 
 Library _lib(List<MediaItem> items) {
@@ -164,6 +172,45 @@ void main() {
     final box = t.widget<Checkbox>(find.byType(Checkbox));
     expect(box.value, isTrue);
     ThumbPace.reset(); // 缩略图节流定时器不带出测试
+  });
+
+  testWidgets('云端占位预检报数报下载量，确认卡明示不写入不下载', (t) async {
+    final a = _item('a.jpg', absPath: r'C:\media\a.jpg');
+    // 占位条目在索引里、内容在云端：absPath 为空不是「不在索引」。
+    final p1 = _item('p1.jpg', size: 3 * 1024 * 1024, cloudPlaceholder: true);
+    final p2 = _item('p2.jpg', size: 1 * 1024 * 1024, cloudPlaceholder: true);
+    final lib = _lib([a, p1, p2]);
+    final fake = FakeWriter(values: {});
+    final ctl = MetaEditController(
+      writer: fake,
+      refreshIndex: (p) async => null,
+      capture: (p, id) async => null,
+      fileSize: (p) async => null,
+    );
+    await _pump(t, lib, ctl);
+
+    // 只有本地 a 可勾；占位不给复选框，原因就地写明且不误报不在索引。
+    expect(find.byType(Checkbox), findsOneWidget);
+    expect(find.textContaining('云端占位，内容不在本机'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('不在本机索引里'), findsNothing);
+    // 预检报占位数与将触发的下载量（3 MB + 1 MB）。
+    expect(find.textContaining('云端占位，跳过'), findsOneWidget);
+    expect(find.textContaining('2 个 · 内容共 4 MB，写入需先下载'), findsOneWidget);
+
+    await t.enterText(find.byKey(const ValueKey('batch:title')), '新标题');
+    await t.pump();
+    await t.tap(find.text('提交 1 个文件'));
+    await t.pump();
+    // 确认卡把占位账摊开：不写入、不触发下载。
+    expect(find.textContaining('本批不写入、不触发下载'), findsOneWidget);
+
+    await t.ensureVisible(find.text('确认写入'));
+    await t.tap(find.text('确认写入'));
+    await t.pumpAndSettle();
+    // 只写本地那一个，占位零写入、零下载动作。
+    expect(fake.writes, hasLength(1));
+    expect(fake.writes.single.path, endsWith('a.jpg'));
+    ThumbPace.reset();
   });
 
   testWidgets('提交只走 apply，一个文件写一次', (t) async {

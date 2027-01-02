@@ -268,17 +268,23 @@ class _BatchEditPageState extends State<BatchEditPage> {
   }
 
   /// 提交前预检：哪些会写、哪些跳过、跳过的原因是什么。
+  /// [placeholders] 是 [blocked] 里云端占位的子集（0.4 设计 §筛选/批量）：
+  /// 单独拎出来，预检与确认卡才能报占位数和「写入将触发的下载量」，
+  /// 不让占位混在不可写里静默跳过。
   ({
     List<_Row> willWrite,
     List<_Row> noChange,
     List<_Row> blocked,
+    List<_Row> placeholders,
   }) get _precheck {
     final willWrite = <_Row>[];
     final noChange = <_Row>[];
     final blocked = <_Row>[];
+    final placeholders = <_Row>[];
     for (final row in _rows) {
       if (row.blockReason != null) {
         blocked.add(row);
+        if (row.item.cloudPlaceholder) placeholders.add(row);
         continue;
       }
       if (!row.checked) continue;
@@ -289,7 +295,12 @@ class _BatchEditPageState extends State<BatchEditPage> {
         willWrite.add(row);
       }
     }
-    return (willWrite: willWrite, noChange: noChange, blocked: blocked);
+    return (
+      willWrite: willWrite,
+      noChange: noChange,
+      blocked: blocked,
+      placeholders: placeholders,
+    );
   }
 
   bool _validate() {
@@ -609,10 +620,15 @@ class _BatchEditPageState extends State<BatchEditPage> {
     );
   }
 
+  /// 占位内容总量：若逐个取回再写，将触发的下载量就是这个数。
+  int _placeholderBytes(List<_Row> placeholders) =>
+      placeholders.fold(0, (sum, r) => sum + r.item.size);
+
   Widget _precheckCard() {
     final pre = _precheck;
     final blocked = pre.blocked;
     final noChange = pre.noChange;
+    final placeholders = pre.placeholders;
     return Container(
       padding: const EdgeInsets.all(Insets.md),
       decoration: BoxDecoration(
@@ -628,9 +644,18 @@ class _BatchEditPageState extends State<BatchEditPage> {
           _precheckLine('将写入', '${pre.willWrite.length} 个', Pal.text),
           if (noChange.isNotEmpty)
             _precheckLine('无改动，跳过', '${noChange.length} 个', Pal.text3),
+          // 占位警告（0.4 设计 §筛选/批量）：报数也报量——这批若要写，
+          // 得先把这么多内容下载到本机；本批跳过，不触发下载。
+          if (placeholders.isNotEmpty)
+            _precheckLine(
+              '云端占位，跳过',
+              '${placeholders.length} 个 · 内容共 '
+              '${humanSize(_placeholderBytes(placeholders))}，写入需先下载',
+              Pal.warn,
+            ),
           if (blocked.isNotEmpty) ...[
             const SizedBox(height: Insets.xs),
-            Text('不可写 / 不在索引里（不参与勾选）',
+            Text('不可写 / 不在本机（不参与勾选）',
                 style: Tx.faint.copyWith(color: Pal.text3)),
             for (final row in blocked)
               Padding(
@@ -650,10 +675,19 @@ class _BatchEditPageState extends State<BatchEditPage> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label, style: Tx.faint.copyWith(color: Pal.text3)),
-          const Spacer(),
-          Text(value, style: Tx.dim.copyWith(color: color)),
+          const SizedBox(width: Insets.sm),
+          // 值可长可短（占位行带下载量说明）：占满剩余宽度右对齐并允许
+          // 换行，窄卡下不溢出（2027-01-02 占位行落地时实测溢出 47px）。
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: Tx.dim.copyWith(color: color, height: 1.5),
+            ),
+          ),
         ],
       ),
     );
@@ -679,7 +713,7 @@ class _BatchEditPageState extends State<BatchEditPage> {
             accent: true,
             onTap: canCommit ? () => setState(() => _confirmOpen = true) : null,
           ),
-        if (_confirmOpen) _confirmCard(pre.willWrite.length),
+        if (_confirmOpen) _confirmCard(pre.willWrite.length, pre.placeholders),
         if (_undoTargets.isNotEmpty) ...[
           const SizedBox(height: Insets.sm),
           _PillButton(
@@ -726,7 +760,8 @@ class _BatchEditPageState extends State<BatchEditPage> {
   }
 
   /// 确认卡：写盘前必须把账摊开。数字全部来自当前真实勾选与填写结果。
-  Widget _confirmCard(int willWrite) {
+  /// 占位项也进账：明示本批不写入、不触发下载，不让用户以为全批都写了。
+  Widget _confirmCard(int willWrite, List<_Row> placeholders) {
     final fieldLabels = _activeSpecs.map((s) => s.label).join('、');
     return Container(
       padding: const EdgeInsets.all(Insets.md),
@@ -741,6 +776,13 @@ class _BatchEditPageState extends State<BatchEditPage> {
           Text('确认写入这批文件？', style: Tx.h2),
           const SizedBox(height: Insets.sm),
           _confirmLine('文件数', '$willWrite 个文件'),
+          if (placeholders.isNotEmpty)
+            _confirmLine(
+              '云端占位',
+              '${placeholders.length} 个内容不在本机（共 '
+              '${humanSize(_placeholderBytes(placeholders))}），'
+              '本批不写入、不触发下载',
+            ),
           _confirmLine('涉及字段', fieldLabels),
           _confirmLine('可撤销', '写入前为每个文件留段快照，可逐项撤销；快照没拍成的项不出现撤销入口'),
           _confirmLine('预计耗时',
