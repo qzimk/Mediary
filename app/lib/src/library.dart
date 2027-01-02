@@ -98,6 +98,8 @@ class Library extends ChangeNotifier {
 
   /// Presentation-layer cache owned by the app shell. Library only needs it
   /// for cache statistics and explicit invalidation; rendering stays in UI.
+  /// 另：切页动作的 trace 起点也经它递给缩略图批次账
+  /// （[ThumbEngine.notePageAction]，trace-only），不参与渲染。
   final ThumbEngine thumbs;
 
   /// Internal IMPS state. Not part of the user-facing vocabulary.
@@ -4042,6 +4044,11 @@ class Library extends ChangeNotifier {
         return;
       _pageFlipId = id;
       _pageFlipAt = now;
+      // 切页动作起点递给缩略图批次账（trace-only，见
+      // ThumbEngine.notePageAction）：业主口径「切页动作即
+      // 计时起点」，放在防手抖闸门之后、构视图之前，动作到
+      // 批首请求的等待才量得全；同页连点不算新动作不登记。
+      thumbs.notePageAction(id);
     }
     // scope 变了（切到另一个盘 / 离开盘）：计数与视图都按新的一份算。
     // 注意这里**只动世代号，不动数据版本**——数据本体没变，切回来要能命中缓存。
@@ -4202,6 +4209,10 @@ class Library extends ChangeNotifier {
     }
     if (_nav.isEmpty) return false;
     final p = _nav.removeLast();
+    // 回退落页同样是切页动作：起点递给缩略图批次账
+    // （trace-only），与 setPage 同口径，不让返回那一屏
+    // 只能拿批首请求当起点。
+    thumbs.notePageAction(p.page);
     page = p.page;
     view = p.view;
     query = p.query;

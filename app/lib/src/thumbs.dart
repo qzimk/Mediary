@@ -212,6 +212,17 @@ String _decodeUtf16(Uint8List bytes,
 /// 记账不混算。未停稳就被下一批顶掉的批 settled=0 落账，
 /// 不静默丢。时钟与落账注入，纯逻辑可单测；trace 关闭时
 /// 引擎根本不建本对象，正式版零开销。
+///
+/// 2027-01-02 续：切页动作信号已由 Library.setPage / goBack
+/// 递到这里（见 [ThumbEngine.notePageAction]），不再只能拿
+/// 批首请求冒充起点。动作先把旧批结账（全终态 settled=1、
+/// 未完 settled=0），下一批网格请求在有效窗内到达时以动作
+/// 时刻为 _startMs，firstMs/settleMs 于是真从切页动作起算，
+/// actionLagMs 单列「动作到批首请求」的构视图/数据等待，
+/// origin=page 明说口径。动作后迟迟没有网格请求（切到设置
+/// 页、或数据层卡过有效窗）则不硬认亲：下一批回落
+/// origin=batch、actionLagMs=-1。pageKind 只记页面种类
+/// （path/center/col/all…），path 页的真实路径不进日志。
 class ThumbScreenTrace {
   ThumbScreenTrace({required this.log, required this.nowMs});
 
@@ -226,6 +237,13 @@ class ThumbScreenTrace {
   /// 的卡片切成两批。
   static const int settleQuietMs = 600;
 
+  /// 切页动作后多久内的首个网格请求还认这个动作是起点。
+  /// 大库切页要过镜像/计数/构视图，批首请求晚到一两秒并不
+  /// 稀奇；但切到无网格页停留后再回来滚动，旧动作不能冒充
+  /// 新一屏的起点。5 秒是「慢切页还算数、停留后不认账」的
+  /// 折中，超窗回落批首口径并在日志里明说 origin=batch。
+  static const int pageActionWindowMs = 5000;
+
   int _seq = 0;
   int _id = 0;
   int _startMs = 0;
@@ -234,9 +252,32 @@ class ThumbScreenTrace {
   int _n = 0;
   int _done = 0;
   int _firstMs = -1;
+  // 本批起点口径：batch=批首请求（旧口径），page=切页动作。
+  // _actionLagMs 只在 origin=page 时有值，量动作到批首请求
+  // 之间花在数据/构视图上的时间，与出图本身分开看。
+  String _origin = 'batch';
+  String _pageKind = '-';
+  int _actionLagMs = -1;
+  // 待认领的切页动作：动作先到、网格请求后到，中间隔着
+  // notifyListeners 构视图。连切多页只认最后一页——前面
+  // 几页根本没发出网格请求，没有一屏可记，不造空批。
+  String? _pendingPageKind;
+  int? _pendingPageActionMs;
   final Map<String, int> _srcCounts = <String, int>{};
 
   bool get _active => _id != 0;
+
+  /// 登记一次切页动作（Library.setPage 真换页 / goBack 回退
+  /// 落页时调用）。旧批先结账：切页后旧页卡片的迟到请求不
+  /// 许混进新页的批，旧批未完就 settled=0 明说。页面 id 只
+  /// 留种类段（冒号前），path 页的真实路径不进 trace 日志。
+  void notePageAction(String page) {
+    if (_active) _close(settled: _done >= _n);
+    final kind = page.contains(':') ? page.split(':').first : page;
+    _pendingPageKind = kind.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    if (_pendingPageKind!.isEmpty) _pendingPageKind = '-';
+    _pendingPageActionMs = nowMs();
+  }
 
   /// 网格请求入口登记，返回批号；终态时凭批号回 [done]，
   /// 迟到终态（批已被顶掉）按批号对不上直接忽略，不串账。
@@ -249,7 +290,24 @@ class ThumbScreenTrace {
     }
     if (!_active) {
       _id = ++_seq;
-      _startMs = now;
+      // 认领待定的切页动作：有效窗内以动作时刻为起点，
+      // firstMs/settleMs 从切页起算；超窗或无动作回落批首
+      // 请求口径，origin 字段把两种口径分开，不混算中位。
+      final actionMs = _pendingPageActionMs;
+      final lag = actionMs == null ? -1 : now - actionMs;
+      if (lag >= 0 && lag <= pageActionWindowMs) {
+        _startMs = actionMs!;
+        _origin = 'page';
+        _pageKind = _pendingPageKind ?? '-';
+        _actionLagMs = lag;
+      } else {
+        _startMs = now;
+        _origin = 'batch';
+        _pageKind = '-';
+        _actionLagMs = -1;
+      }
+      _pendingPageKind = null;
+      _pendingPageActionMs = null;
       _n = 0;
       _done = 0;
       _firstMs = -1;
@@ -295,7 +353,9 @@ class ThumbScreenTrace {
         ' firstMs=$_firstMs settleMs=${_lastDoneMs - _startMs}'
         ' mem=${c('mem')} disk=${c('disk')} cold=${c('cold')}'
         ' pending=${c('pending')} deferred=${c('deferred')}'
-        ' failed=${c('failed')} settled=${settled ? 1 : 0}');
+        ' failed=${c('failed')} origin=$_origin'
+        ' pageKind=$_pageKind actionLagMs=$_actionLagMs'
+        ' settled=${settled ? 1 : 0}');
     _id = 0;
   }
 }
@@ -378,6 +438,21 @@ class ThumbEngine {
   // 根 zone，与请求终态超时同口径，不被测试 fake-async 误杀。
   ThumbScreenTrace? _screenTrace;
   Timer? _screenSettleTimer;
+
+  /// 切页动作递入口（Library.setPage 真换页 / goBack 落页时
+  /// 调用，2027-01-02 UI/UX 爬坡）：trace 关闭时直接返回，
+  /// 正式版零开销、行为不变；开启时把动作时刻交给批次账，
+  /// 下一批网格请求的 firstMs/settleMs 从动作起算（口径与
+  /// 有效窗见 ThumbScreenTrace）。旧批已在登记时结账，停稳
+  /// 定时器一并取消，免得它对着新批空转一次。
+  void notePageAction(String page) {
+    if (!traceEnabled) return;
+    (_screenTrace ??= ThumbScreenTrace(
+      log: traceLog,
+      nowMs: () => DateTime.now().millisecondsSinceEpoch,
+    )).notePageAction(page);
+    _screenSettleTimer?.cancel();
+  }
 
   void _armScreenSettleCheck() {
     _screenSettleTimer?.cancel();

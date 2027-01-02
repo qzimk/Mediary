@@ -81,4 +81,81 @@ void main() {
     expect(lines.single, contains('firstMs=40'));
     expect(lines.single, contains('settled=1'));
   });
+
+  test('切页动作是起点：actionLag 与首张/停稳分开记，路径不进日志', () {
+    trace.notePageAction(r'path:C:/Users/someone/Pictures');
+    // 动作后 250ms 批首请求才到（数据/构视图等待），
+    // 首张真图在动作后 400ms、最后一张 900ms。
+    now += 250;
+    final a = trace.join();
+    trace.join();
+    now += 150;
+    trace.done(a, 'disk');
+    now += 500;
+    trace.done(a, 'cold');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines.single, contains('origin=page'));
+    expect(lines.single, contains('pageKind=path'));
+    expect(lines.single, isNot(contains('someone')));
+    expect(lines.single, contains('actionLagMs=250'));
+    expect(lines.single, contains('firstMs=400'));
+    expect(lines.single, contains('settleMs=900'));
+    expect(lines.single, contains('settled=1'));
+  });
+
+  test('切页先结旧批：未完 settled=0，新批认新动作不串账', () {
+    final old = trace.join();
+    trace.join();
+    now += 100;
+    trace.done(old, 'mem');
+    // 旧批还有一张未终态就切页：旧批立刻落账明说未停稳。
+    trace.notePageAction('center:visual');
+    expect(lines, hasLength(1));
+    expect(lines.single, contains('cohort=$old'));
+    expect(lines.single, contains('origin=batch'));
+    expect(lines.single, contains('settled=0'));
+    // 新页请求 80ms 后到，认新动作；旧批迟到终态不串入。
+    now += 80;
+    final next = trace.join();
+    trace.done(old, 'cold');
+    now += 120;
+    trace.done(next, 'cold');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines, hasLength(2));
+    expect(lines.last, contains('n=1 done=1'));
+    expect(lines.last, contains('origin=page'));
+    expect(lines.last, contains('pageKind=center'));
+    expect(lines.last, contains('actionLagMs=80'));
+    expect(lines.last, contains('firstMs=200'));
+  });
+
+  test('动作过期不认亲、连切只认最后一页', () {
+    trace.notePageAction('settings');
+    now += ThumbScreenTrace.pageActionWindowMs + 1;
+    final stale = trace.join();
+    trace.done(stale, 'mem');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines.single, contains('origin=batch'));
+    expect(lines.single, contains('pageKind=-'));
+    expect(lines.single, contains('actionLagMs=-1'));
+    expect(lines.single, contains('firstMs=0'));
+
+    // 连切两页、第一页没发出网格请求：只认最后一页，
+    // 且不为第一页造空批。
+    trace.notePageAction('all');
+    now += 30;
+    trace.notePageAction('col:abc');
+    now += 70;
+    final a = trace.join();
+    trace.done(a, 'pending');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines, hasLength(2));
+    expect(lines.last, contains('pageKind=col'));
+    expect(lines.last, contains('actionLagMs=70'));
+    expect(lines.last, contains('firstMs=70'));
+  });
 }
