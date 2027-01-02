@@ -2908,7 +2908,7 @@ class _VideoStageState extends State<_VideoStage> {
             // core/playback_rate.dart，音频菜单共用同一套。
             _VBtn(
               label: formatPlaybackRate(_speed),
-              onTap: () => _showPlaybackRateDialog(
+              onTap: () => showPlaybackRateDialog(
                 context,
                 initial: _speed,
                 onChanged: (rate) {
@@ -3234,7 +3234,12 @@ class _VBtn extends StatelessWidget {
 /// （docs/research/音频均衡器冻结诊断-20261227-1540.md），速率下发
 /// 虽便宜也不重蹈。面板形态沿「画面」面板（AlertDialog + 滑杆行），
 /// 不另发明一套浮层。
-void _showPlaybackRateDialog(
+///
+/// 函数名公开（2027-01-02 功能坡补测）：此前私有导致面板零 widget
+/// 覆盖，吸附去重/预设/重置/窄窗溢出全靠手测；公开后由
+/// test/playback_rate_dialog_test.dart 钉住，调用方仍只有视频
+/// 控制条与音频菜单两处。
+void showPlaybackRateDialog(
   BuildContext context, {
   required double initial,
   required ValueChanged<double> onChanged,
@@ -5553,7 +5558,7 @@ class _AudioStageState extends State<_AudioStage> {
           label: '自由调节…',
           hint: label,
           width: 140,
-          onPressed: () => _showPlaybackRateDialog(
+          onPressed: () => showPlaybackRateDialog(
             context,
             initial: _rate,
             onChanged: _setRate,
