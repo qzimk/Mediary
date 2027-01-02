@@ -34,6 +34,7 @@ superseded_by: null
 | 功能设计文档怎么写、外部系统状态怎么适配 | [`docs/spec/功能设计文档规范.md`](spec/功能设计文档规范.md) | 生效中 |
 | 版本号怎么编 | [`docs/VERSIONING.md`](VERSIONING.md) + [ADR-0002](adr/0002-four-part-version.md) | 生效中（工具链读） |
 | 有几个工作区、哪条分支在哪、哪些能删 | [`docs/工作区与分支.md`](工作区与分支.md) | 生效中（快照，以 `git worktree list` 为准） |
+| 远程开发怎么连、SSH/组网的坑 | [`docs/远程开发-SSH与组网.md`](远程开发-SSH与组网.md) | 生效中（通用流程，不含本机地址） |
 | 某个决定当初为什么这么定 | [`docs/adr/`](adr/) | 生效中（永久，不复用编号） |
 | 某个版本发了什么 | [`docs/release/release-notes-<四段>.md`](release/) + `git tag` | 生效中（tag 是权威） |
 | 跨平台现状 | [`docs/跨平台.md`](跨平台.md) | 生效中（2026-12-06 快照） |
