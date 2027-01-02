@@ -158,4 +158,46 @@ void main() {
     expect(lines.last, contains('actionLagMs=70'));
     expect(lines.last, contains('firstMs=70'));
   });
+
+  test('视口全部上屏：只认冻结分母，预取带先完成不冒充', () {
+    // 严格视口 2 张（a/b），预取带另有 1 张（tail）。
+    trace.noteViewport(<String>{'a', 'b'});
+    final id = trace.join();
+    trace.join();
+    trace.join();
+    now += 50;
+    trace.done(id, 'cold', 'tail');
+    now += 50;
+    trace.done(id, 'disk', 'a');
+    // b 先 deferred：视口没齐，vpMs 不许记。
+    trace.done(id, 'deferred-paused', 'b');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines.single, contains('vp=2 vpDone=1'));
+    expect(lines.single, contains('vpMs=-1'));
+    expect(lines.single, isNot(contains('tail')));
+  });
+
+  test('视口集齐记 vpMs；无视口报告 vp=-1 不拿 n 冒充', () {
+    trace.noteViewport(<String>{'a', 'b'});
+    final id = trace.join();
+    trace.join();
+    now += 120;
+    trace.done(id, 'mem', 'a');
+    now += 180;
+    trace.done(id, 'cold', 'b');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(trace.checkSettle(), isTrue);
+    expect(lines.single, contains('vp=2 vpDone=2'));
+    expect(lines.single, contains('vpMs=300'));
+
+    // 新账从未收到视口报告：分母明说 -1。
+    final bare = ThumbScreenTrace(log: lines.add, nowMs: () => now);
+    final b = bare.join();
+    bare.done(b, 'mem', 'x');
+    now += ThumbScreenTrace.settleQuietMs;
+    expect(bare.checkSettle(), isTrue);
+    expect(lines.last, contains('vp=-1 vpDone=0'));
+    expect(lines.last, contains('vpMs=-1'));
+  });
 }

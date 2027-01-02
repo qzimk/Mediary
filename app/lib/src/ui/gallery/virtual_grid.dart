@@ -920,6 +920,24 @@ class _VirtualGridState extends State<VirtualGrid> {
         : minY + (tailY - minY) * ((_revealStep + 1) / _revealSteps);
     final headers = geometry.visibleHeaders(minY, maxY).toList();
     final indices = geometry.visibleIndices(minY, maxY).toList();
+    // 视口分母递给缩略图批次账（仅 MEDIARY_TRACE，2027-01-02
+    // UI/UX 爬坡）：严格视口内（不含上下预取带 lead/tail）的
+    // 条目键集合，THUMBSCREEN 的 vpMs 以它为分母判「视口全部
+    // 上屏」，预取带先完成不冒充。必须在建卡片之前报，卡片
+    // 请求开批时分母才已就位；trace 关闭时整段跳过、零开销。
+    // 键只在引擎内对账不进日志（见 ThumbScreenTrace）。
+    if (traceEnabled) {
+      final vpBottom = offset + math.max(viewportHeight, 1.0);
+      final vpKeys = <String>{};
+      for (final index in indices) {
+        if (index >= _geometryItems.length) continue;
+        final top = geometry.top[index];
+        if (top < vpBottom && top + geometry.height[index] > offset) {
+          vpKeys.add(_geometryItems[index].cacheKey);
+        }
+      }
+      widget.thumbs.noteViewportKeys(vpKeys);
+    }
     final sig = (
       indices.isEmpty ? -1 : indices.first,
       indices.isEmpty ? -1 : indices.last,

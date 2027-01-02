@@ -223,6 +223,18 @@ String _decodeUtf16(Uint8List bytes,
 /// 页、或数据层卡过有效窗）则不硬认亲：下一批回落
 /// origin=batch、actionLagMs=-1。pageKind 只记页面种类
 /// （path/center/col/all…），path 页的真实路径不进日志。
+///
+/// 2027-01-02 再续：视口分母信号已由 VirtualGrid 递到这里
+/// （见 [ThumbEngine.noteViewportKeys]）。网格每帧把严格视口
+/// 内（不含上下预取带）条目的 cacheKey 集合报上来，本账在
+/// 批首冻结一份作为分母，vpMs=冻结集合里每张都落真图终态
+/// 的时刻——预取带卡片先完成不许冒充「视口全部上屏」，
+/// deferred/failed 的视口卡片没补齐 vpMs 就保持 -1 并同行
+/// 报 vpDone/vp 明说差几张。键只在内存里对账、永不进日志，
+/// 日志只落计数。批首还没有视口报告（非网格面先行之类）
+/// 时 vp=-1，不拿批内请求数 n 冒充分母。滚动中视口集合
+/// 持续变化，但分母冻结在批首：这一批量的就是「停手这一
+/// 屏全部上屏要多久」，中途滚走的屏由下一批另记。
 class ThumbScreenTrace {
   ThumbScreenTrace({required this.log, required this.nowMs});
 
@@ -264,6 +276,16 @@ class ThumbScreenTrace {
   String? _pendingPageKind;
   int? _pendingPageActionMs;
   final Map<String, int> _srcCounts = <String, int>{};
+  // 视口分母：_lastViewportKeys 是网格最近一帧报的严格视口
+  // 键集合，批首冻结进 _vpKeys（null=批首尚无报告，日志
+  // vp=-1 明说没分母）；_realKeys 收本批全部落真图终态的
+  // 键（分母补认时靠它回算已完成数），与冻结集合的交集
+  // 集齐那一刻记 _vpMs。键永不进日志。
+  Set<String> _lastViewportKeys = const <String>{};
+  bool _hasViewportReport = false;
+  Set<String>? _vpKeys;
+  final Set<String> _realKeys = <String>{};
+  int _vpMs = -1;
 
   bool get _active => _id != 0;
 
@@ -277,6 +299,30 @@ class ThumbScreenTrace {
     _pendingPageKind = kind.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     if (_pendingPageKind!.isEmpty) _pendingPageKind = '-';
     _pendingPageActionMs = nowMs();
+  }
+
+  /// 登记一帧严格视口的条目键集合（VirtualGrid 调用）。
+  /// 只更新「最近一帧」供下一批冻结；已开批且批首没分母
+  /// 时补认这一份（首帧卡片请求可能抢在报告前面一拍），
+  /// 已有分母的批不许中途换分母，滚动换屏归下一批。
+  void noteViewport(Set<String> keys) {
+    _lastViewportKeys = keys;
+    _hasViewportReport = true;
+    if (_active && _vpKeys == null) {
+      _vpKeys = Set<String>.of(keys);
+      _checkViewportDone();
+    }
+  }
+
+  int get _vpDoneCount =>
+      _vpKeys?.where(_realKeys.contains).length ?? 0;
+
+  void _checkViewportDone() {
+    final vp = _vpKeys;
+    if (vp == null || vp.isEmpty || _vpMs >= 0) return;
+    if (_vpDoneCount >= vp.length) {
+      _vpMs = nowMs() - _startMs;
+    }
   }
 
   /// 网格请求入口登记，返回批号；终态时凭批号回 [done]，
@@ -308,6 +354,12 @@ class ThumbScreenTrace {
       }
       _pendingPageKind = null;
       _pendingPageActionMs = null;
+      // 冻结视口分母：批首最近一帧的严格视口集合。还没
+      // 收到过报告就留 null，日志 vp=-1，不拿 n 冒充。
+      _vpKeys =
+          _hasViewportReport ? Set<String>.of(_lastViewportKeys) : null;
+      _realKeys.clear();
+      _vpMs = -1;
       _n = 0;
       _done = 0;
       _firstMs = -1;
@@ -318,7 +370,7 @@ class ThumbScreenTrace {
     return _id;
   }
 
-  void done(int id, String src) {
+  void done(int id, String src, [String? key]) {
     if (!_active || id != _id) return;
     final now = nowMs();
     _done++;
@@ -335,6 +387,13 @@ class ThumbScreenTrace {
     // 图标，都不许把 firstMs 提前记成「图出来了」。
     if (_firstMs < 0 && bucket != 'deferred' && bucket != 'failed') {
       _firstMs = now - _startMs;
+    }
+    // 视口全部上屏只认冻结集合内的真图终态：预取带卡片
+    // 完成再多也不许把 vpMs 提前，视口卡片 deferred 时
+    // 必须等它停手补取落真图才集齐。
+    if (key != null && bucket != 'deferred' && bucket != 'failed') {
+      _realKeys.add(key);
+      _checkViewportDone();
     }
   }
 
@@ -355,7 +414,8 @@ class ThumbScreenTrace {
         ' pending=${c('pending')} deferred=${c('deferred')}'
         ' failed=${c('failed')} origin=$_origin'
         ' pageKind=$_pageKind actionLagMs=$_actionLagMs'
-        ' settled=${settled ? 1 : 0}');
+        ' vp=${_vpKeys?.length ?? -1} vpDone=$_vpDoneCount'
+        ' vpMs=$_vpMs settled=${settled ? 1 : 0}');
     _id = 0;
   }
 }
@@ -452,6 +512,18 @@ class ThumbEngine {
       nowMs: () => DateTime.now().millisecondsSinceEpoch,
     )).notePageAction(page);
     _screenSettleTimer?.cancel();
+  }
+
+  /// 视口分母递入口（VirtualGrid 每帧调用，2027-01-02
+  /// UI/UX 爬坡）：trace 关闭时直接返回，正式版零开销；
+  /// 开启时把严格视口键集合交给批次账冻结为分母，口径
+  /// 见 ThumbScreenTrace。键只对账不进日志。
+  void noteViewportKeys(Set<String> keys) {
+    if (!traceEnabled) return;
+    (_screenTrace ??= ThumbScreenTrace(
+      log: traceLog,
+      nowMs: () => DateTime.now().millisecondsSinceEpoch,
+    )).noteViewport(keys);
   }
 
   void _armScreenSettleCheck() {
@@ -755,7 +827,7 @@ class ThumbEngine {
         traceLog('THUMBREQ surface=$surface ext=${item.ext}'
             ' src=$src ms=${reqSw.elapsedMilliseconds}');
         if (screenCohort != 0) {
-          _screenTrace?.done(screenCohort, src);
+          _screenTrace?.done(screenCohort, src, item.cacheKey);
           _armScreenSettleCheck();
         }
       }
