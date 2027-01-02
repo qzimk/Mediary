@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 scroll_memory.dart 已声明的公开接口及其现有单一职责。
+// 边界：构建层只装配与呈现；重活进调度器/isolate，监听与控制器随生命周期释放。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -1120,6 +1127,14 @@ class _SlimScrollbarState extends State<SlimScrollbar>
   int _scrubMoves = 0;
   int _scrubJumps = 0;
 
+  /// 拖动落点误差诊断（仅 MEDIARY_TRACE=1，2027-01-01 UI/UX 爬坡补打点）：
+  /// 业主定「精准定位用户拉滚动条」为关键问题，先实测再改。记录整段拖动里
+  /// 「目标像素 _dragTarget 与实际偏移 pixels」差的最大值；松手时在
+  /// [_finishDrag] 落一行 SBDRAG（终点误差、最大误差、冻结/实时 max 对照），
+  /// 用来判误差来自冻结比例、实时夹停还是估算抖动。正式版只多一次比较，
+  /// 不改任何落地行为。
+  double _scrubMaxErr = 0;
+
   /// 这次拖动是否已进入「大跨度」降级态（跨过一屏半才置位）。
   /// 微调式的短拖动保持原样：真卡、真缩略图、实时解码。
   bool _scrubArmed = false;
@@ -1351,6 +1366,20 @@ class _SlimScrollbarState extends State<SlimScrollbar>
       'jumps': _scrubJumps,
       'armed': _scrubArmed
     });
+    // 落点误差一行账（trace-only，见 _scrubMaxErr 注释）：终点误差判
+    // 「松手落在哪」，maxErr 判整段最偏的一帧，frozen/live max 对照判
+    // 误差是否来自拖动期间 maxScrollExtent 估算漂移。
+    if (traceEnabled && widget.controller.hasClients) {
+      final p = widget.controller.position;
+      traceLog('SBDRAG moves=$_scrubMoves jumps=$_scrubJumps'
+          ' armed=$_scrubArmed target=${_dragTarget.round()}'
+          ' actual=${p.pixels.round()}'
+          ' err=${(_dragTarget - p.pixels).abs().round()}'
+          ' maxErr=${_scrubMaxErr.round()}'
+          ' frozenMax=${(_dragMaxExtent ?? -1).round()}'
+          ' liveMax=${p.maxScrollExtent.round()}'
+          ' scale=${_scale.toStringAsFixed(1)}');
+    }
     if (_scrubArmed) {
       _scrubArmed = false;
       // 松手后不立刻挂回真卡：连续拖拽的间隙里，下一次拖动优先。
@@ -1474,6 +1503,7 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           // 重置本轮的诊断计数与降级状态（轨道命中分支可能马上把它置位）。
           _scrubMoves = 0;
           _scrubJumps = 0;
+          _scrubMaxErr = 0;
           _scrubArmed = false;
           _revealY = null;
           _hold?.cancel();
@@ -1554,6 +1584,12 @@ class _SlimScrollbarState extends State<SlimScrollbar>
           // 立即落地，不延帧：jumpTo 只标脏、重建由框架按帧合并，
           // 延到下一帧起始回调只会多一帧延迟，就是「不跟手」。
           seekNow(_dragTarget);
+          // 落点误差采样（trace-only，见 _scrubMaxErr 注释）：seekNow 内
+          // 按实时 max 夹停，目标与实际的差就是这一帧没落准的量。
+          if (traceEnabled) {
+            final err = (_dragTarget - pos.pixels).abs();
+            if (err > _scrubMaxErr) _scrubMaxErr = err;
+          }
         }
 
         /// 滑块本体：颜色与圆角只在这里写一次，两个方向共用。

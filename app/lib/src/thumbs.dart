@@ -1057,7 +1057,16 @@ class ThumbEngine {
             : (_isHeavy(item) && surface != thumbSurfaceCollection
                 ? TaskTier.bulk
                 : TaskTier.visible);
+    // 队列等待分段（仅 MEDIARY_TRACE=1，2027-01-01 UI/UX 爬坡补打点）：
+    // 「请求到上屏」里排队等调度档名额的时间此前无账，THUMB 行只量到
+    // 解码段内部。等待 ≥16ms（一帧预算）才打一行，避免刷屏；trace 关闭
+    // 时连秒表都不建，正式版零开销、行为不变。
+    final queueSw = traceEnabled ? (Stopwatch()..start()) : null;
     return TaskScheduler.instance.run(tier, () async {
+      if (queueSw != null && queueSw.elapsedMilliseconds >= 16) {
+        traceLog('THUMBQUEUE tier=${tier.name} surface=$surface'
+            ' ext=${item.ext} wait=${queueSw.elapsedMilliseconds}');
+      }
       // 磁盘缓存：命中就直接出图——不读原图、不解码、不重编码、不起 ffmpeg。
       // 键是内容寻址的（路径+大小+mtime+格式版本+目标参数），所以文件被替换
       // 会自然失效，被搬家会自然命中。
@@ -1391,11 +1400,14 @@ class ThumbEngine {
         }
       }
     }
-    final bytes = await _bytesOf(item);
-    _sniff(item, bytes);
     // 分段计时（仅 MEDIARY_TRACE=1）：慢在「读盘 / 解码 / 像素分析 / 重编码」
     // 的哪一段，直接决定该改哪里——这一行就是判据，不靠猜。
+    // 秒表必须在读盘之前启动（2027-01-01 UI/UX 爬坡修正）：此前启动点在
+    // _bytesOf 之后，THUMB 行的 read= 恒约 0，读盘耗时被记进 decode 段，
+    // 分段账失真、会把优化方向指错。
     final sw = traceEnabled ? (Stopwatch()..start()) : null;
+    final bytes = await _bytesOf(item);
+    _sniff(item, bytes);
     final tRead = sw?.elapsedMilliseconds ?? 0;
     // 方向不用管：解码链（Skia/Impeller）已经按 EXIF 摆正。这里再转一次就是
     // 多转 90°，样张上表现为「转了 180°」。见 imps/orient.dart 的说明。

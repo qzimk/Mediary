@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 view_worker.dart 已声明的公开接口及其现有单一职责。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -410,6 +417,15 @@ class _MirrorEncoder {
   int _i = 0;
   TransferableTypedData? _out;
 
+  // UI/UX 爬坡 trace 账（2027-01-01，只计数不改编码行为）：实机
+  // `MIRROR rows=402590 wall=976ms` 只有总墙钟，分不清是增量失效整表
+  // 重拼（rewritten 接近 rows）、构造期整表拷贝，还是 _finish 未分片的
+  // 整块 blob 拷贝。rewritten/finishMs/poolBytes 三个数把这三段分开，
+  // 下一小步对着最大那段改，不凭感觉动增量口径。
+  int rewritten = 0;
+  int finishMs = 0;
+  int get poolBytes => pool.length;
+
   /// 干到 [budgetMs] 用满（或干完）为止；返回是否已编完。
   ///
   /// 每 [_kRowsPerSlice] 行看一次表：单行是微秒级，256 行远小于 1ms，
@@ -422,6 +438,7 @@ class _MirrorEncoder {
       final i = _i;
       final r = rows[i];
       if (i >= carried || !ViewMirror._sameRow(r, old![i])) {
+        rewritten++;
         _writeMirrorRow(
             fd, _kHeader + i * _kRecord, r, sources, srcIndex, doms, domIndex,
             pool);
@@ -436,6 +453,9 @@ class _MirrorEncoder {
   }
 
   void _finish() {
+    // trace 账：这一段是未分片的同步活（整块 blob 拷贝 + 行快照），
+    // 单独计时，免得它藏在分片墙钟里冒充编码慢（见 rewritten 注释）。
+    final finishWatch = Stopwatch()..start();
     final strBytes = pool.take();
     final srcBytes = ViewMirror._packStrings(sources);
     final domBytes = ViewMirror._packStrings(doms);
@@ -460,6 +480,7 @@ class _MirrorEncoder {
     ViewMirror._base = _MirrorBase(List<MediaItem>.of(rows), fixed,
         pool.rawBuffer, pool.length, sources, doms);
     _out = TransferableTypedData.fromList([blob]);
+    finishMs = finishWatch.elapsedMilliseconds;
   }
 
   /// 编完之后的镜子；没编完时是 null。
@@ -895,6 +916,9 @@ class ViewWorkerHost {
     if (!await _ensureSpawned()) return false;
     final t0 = DateTime.now().millisecondsSinceEpoch;
     final enc = ViewMirror.begin(rows);
+    // trace 账：begin 是同步构造（定长表分配 + 上一份整表 setRange），
+    // 不在分片预算内，单独报，免得藏进 wall 里（见 _MirrorEncoder 账）。
+    final beginMs = DateTime.now().millisecondsSinceEpoch - t0;
     var slices = 0;
     while (!enc.step(_encodeSliceMs)) {
       slices++;
@@ -908,7 +932,9 @@ class ViewWorkerHost {
     _lastEncodeMs = _lastEncodeAt - t0;
     if (traceEnabled) {
       traceLog('MIRROR rows=${rows.length} slices=$slices '
-          'wall=${_lastEncodeMs}ms');
+          'wall=${_lastEncodeMs}ms begin=${beginMs}ms '
+          'carried=${enc.carried} rewritten=${enc.rewritten} '
+          'finish=${enc.finishMs}ms poolKB=${enc.poolBytes ~/ 1024}');
     }
     _mirrorVersion = version;
     _mirrorCount = rows.length;
