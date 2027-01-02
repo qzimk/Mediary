@@ -196,6 +196,110 @@ String _decodeUtf16(Uint8List bytes,
   return String.fromCharCodes(units);
 }
 
+/// 一屏缩略图的批次里程碑账（仅 MEDIARY_TRACE，2027-01-02 UI/UX 爬坡）。
+///
+/// THUMBREQ 是单请求账：能算单张中位/p95，却回答不了业主定的
+/// 「切页动作即计时起点，首张上屏 / 视口全部上屏 / 停稳补齐」。
+/// 真正的切页动作在 shell 层、视口分母在 VirtualGrid 层，两处
+/// 都还没把信号递到这里；硬把 PAGE 签名变化当起点会把条数流式
+/// 增长也算成切页，数字是假的。本账先退一步用可证伪的口径：
+/// 网格面请求突发成批（与上一请求间隔超过 1 秒即新批，批首
+/// 请求为起点），批内全部请求落终态且 600ms 无新请求加入即
+/// 「停稳」，落一行 THUMBSCREEN：firstMs=批内首张真图终态
+/// （mem/disk/cold/pending/disk-*，deferred/failed 不算上屏），
+/// settleMs=最后一张终态，n/done 与各来源计数同行。deferred
+/// 占多数的批是滚动掠过屏、停稳补齐看停手后那一批，两批分开
+/// 记账不混算。未停稳就被下一批顶掉的批 settled=0 落账，
+/// 不静默丢。时钟与落账注入，纯逻辑可单测；trace 关闭时
+/// 引擎根本不建本对象，正式版零开销。
+class ThumbScreenTrace {
+  ThumbScreenTrace({required this.log, required this.nowMs});
+
+  final void Function(String line) log;
+  final int Function() nowMs;
+
+  /// 与上一网格请求间隔超过此值视为新一批（切页/停手补取的
+  /// 突发都在几帧内发出，1 秒足够把两批分开又不误切慢批）。
+  static const int newBatchGapMs = 1000;
+
+  /// 批内全终态后还要安静这么久才算停稳，避免把陆续实体化
+  /// 的卡片切成两批。
+  static const int settleQuietMs = 600;
+
+  int _seq = 0;
+  int _id = 0;
+  int _startMs = 0;
+  int _lastJoinMs = 0;
+  int _lastDoneMs = 0;
+  int _n = 0;
+  int _done = 0;
+  int _firstMs = -1;
+  final Map<String, int> _srcCounts = <String, int>{};
+
+  bool get _active => _id != 0;
+
+  /// 网格请求入口登记，返回批号；终态时凭批号回 [done]，
+  /// 迟到终态（批已被顶掉）按批号对不上直接忽略，不串账。
+  int join() {
+    final now = nowMs();
+    if (_active && now - _lastJoinMs > newBatchGapMs) {
+      // 先给旧批结账机会：已全终态的按停稳落账，未完的
+      // settled=0 明说被顶掉，两者都不许静默消失。
+      if (!checkSettle()) _close(settled: false);
+    }
+    if (!_active) {
+      _id = ++_seq;
+      _startMs = now;
+      _n = 0;
+      _done = 0;
+      _firstMs = -1;
+      _srcCounts.clear();
+    }
+    _n++;
+    _lastJoinMs = now;
+    return _id;
+  }
+
+  void done(int id, String src) {
+    if (!_active || id != _id) return;
+    final now = nowMs();
+    _done++;
+    _lastDoneMs = now;
+    final bucket = src.startsWith('deferred')
+        ? 'deferred'
+        : src.startsWith('failed')
+            ? 'failed'
+            : src.startsWith('disk')
+                ? 'disk'
+                : src;
+    _srcCounts[bucket] = (_srcCounts[bucket] ?? 0) + 1;
+    // 首张上屏只认真图终态：deferred 是占位、failed 是落
+    // 图标，都不许把 firstMs 提前记成「图出来了」。
+    if (_firstMs < 0 && bucket != 'deferred' && bucket != 'failed') {
+      _firstMs = now - _startMs;
+    }
+  }
+
+  /// 停稳判据：批内全终态且安静够久。引擎用定时器周期调用，
+  /// 单测直接推进假时钟调用。
+  bool checkSettle() {
+    if (!_active || _done < _n) return false;
+    if (nowMs() - _lastJoinMs < settleQuietMs) return false;
+    _close(settled: true);
+    return true;
+  }
+
+  void _close({required bool settled}) {
+    int c(String k) => _srcCounts[k] ?? 0;
+    log('THUMBSCREEN cohort=$_id n=$_n done=$_done'
+        ' firstMs=$_firstMs settleMs=${_lastDoneMs - _startMs}'
+        ' mem=${c('mem')} disk=${c('disk')} cold=${c('cold')}'
+        ' pending=${c('pending')} deferred=${c('deferred')}'
+        ' failed=${c('failed')} settled=${settled ? 1 : 0}');
+    _id = 0;
+  }
+}
+
 /// Thumbnail pipeline: decode once, keep a small JPEG/PNG, cache in memory.
 class ThumbEngine {
   // Dart Map 保插入序：命中时删后重插即刷新到队尾，淘汰删队首，
@@ -268,6 +372,23 @@ class ThumbEngine {
   int _failCount = 0;
   int _hitCount = 0;
   int _missCount = 0;
+
+  // 一屏批次里程碑账（见 ThumbScreenTrace）：trace 开启才建，
+  // 网格面请求登记/终态各喂一次，定时器查停稳。定时器建在
+  // 根 zone，与请求终态超时同口径，不被测试 fake-async 误杀。
+  ThumbScreenTrace? _screenTrace;
+  Timer? _screenSettleTimer;
+
+  void _armScreenSettleCheck() {
+    _screenSettleTimer?.cancel();
+    _screenSettleTimer = Zone.root.run(
+      () => Timer(
+        const Duration(
+            milliseconds: ThumbScreenTrace.settleQuietMs + 50),
+        () => _screenTrace?.checkSettle(),
+      ),
+    );
+  }
 
   /// 冷解码启动次数（累计，供取证用）：静止界面里它必须停止增长。
   static int decodeStarts = 0;
@@ -545,10 +666,23 @@ class ThumbEngine {
     // ms 是该请求从入口到终态的总耗时。trace 关闭时不建秒表、
     // 不挂监听，正式版零开销、行为不变。
     final reqSw = traceEnabled ? (Stopwatch()..start()) : null;
+    // 批次里程碑只记网格面：切页/停手补齐看的正是这一屏，
+    // 胶片栏/检视/集合封面混进来会把 n 与 firstMs 搅浑。
+    final screenCohort = (reqSw != null && surface == thumbSurfaceGrid)
+        ? (_screenTrace ??= ThumbScreenTrace(
+            log: traceLog,
+            nowMs: () => DateTime.now().millisecondsSinceEpoch,
+          )).join()
+        : 0;
+    if (screenCohort != 0) _armScreenSettleCheck();
     void logReq(String src) {
       if (reqSw != null) {
         traceLog('THUMBREQ surface=$surface ext=${item.ext}'
             ' src=$src ms=${reqSw.elapsedMilliseconds}');
+        if (screenCohort != 0) {
+          _screenTrace?.done(screenCohort, src);
+          _armScreenSettleCheck();
+        }
       }
     }
 
