@@ -21,6 +21,7 @@ import 'package:mediary/src/ui/settings.dart';
 MediaItem _item({
   String name = 'a.jpg',
   String? absPath = r'C:\tmp\a.jpg',
+  bool cloudPlaceholder = false,
 }) {
   return MediaItem(
     sourceId: 'machine',
@@ -31,6 +32,7 @@ MediaItem _item({
     size: 100,
     modified: DateTime(2020, 1, 1),
     absPath: absPath,
+    cloudPlaceholder: cloudPlaceholder,
   );
 }
 
@@ -327,6 +329,40 @@ void main() {
     expect(parent.skippedCount, 1);
     expect(parent.children.where((c) => c.state == TaskState.skipped), hasLength(1));
     expect(parent.state, TaskState.ok, reason: '跳过不拖累成功态');
+  });
+
+  // 云端占位进批量写队列（2027-01-02 功能坡，表格批量栏核查）：计跳过
+  // 不计失败，原因报占位本身，不误报「不在本机索引里」，且绝不触发写入
+  // （不下载）。单条 apply 同口径在控制器层兜底，不只靠界面先问。
+  test('云端占位批量写入计跳过不计失败，单条 apply 同口径拦截', () async {
+    TaskScheduler.instance.clearTasks();
+    final w = _BatchWriter(const {});
+    final c = _ctl(w);
+    final local = _item(name: 'local.jpg', absPath: r'C:\tmp\local.jpg');
+    final cloud = _item(
+        name: 'cloud.jpg', absPath: null, cloudPlaceholder: true);
+    final outcome = await c.runBatch(
+      label: '写入：标题',
+      items: [local, cloud],
+      changes: {MetaField.title: 'x'},
+    );
+    expect(outcome.ok, 1);
+    expect(outcome.failed, 0, reason: '占位不写入是既定口径，不是失败');
+    expect(outcome.skipped, 1);
+    expect(w.writes, hasLength(1), reason: '占位不触发写入/下载');
+    final parent = TaskScheduler.instance.taskSnapshot
+        .where((r) => r.fileName == '批量写入')
+        .last;
+    final skippedChild =
+        parent.children.where((c) => c.state == TaskState.skipped).single;
+    expect(skippedChild.fileName, 'cloud.jpg');
+    expect(skippedChild.skipReason, contains('云端占位'));
+    expect(skippedChild.skipReason, isNot(contains('不在本机索引')));
+
+    final single = await c.apply(cloud, {MetaField.title: 'y'});
+    expect(single.ok, isFalse);
+    expect(single.error, contains('云端占位'));
+    expect(w.writes, hasLength(1), reason: '单条占位同样不触发写入');
   });
 
   test('批量子项在飞期间持有同一把按 id 的锁，结束后释放', () async {

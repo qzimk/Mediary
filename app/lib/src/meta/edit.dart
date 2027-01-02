@@ -110,6 +110,15 @@ class MetaEditController extends ChangeNotifier {
   /// 只在字段真有变化时调用；这里不判断"值是否相同"，那是调用方的事——
   /// 界面知道原来的值是什么，控制器不知道（它读不到所有 tag）。
   Future<MetaEditResult> apply(MediaItem item, Map<MetaField, Object?> changes) async {
+    // 云端占位在控制器层兜底拦截（2027-01-02 功能坡，表格批量栏核查）：
+    // 界面入口都先问 blockReason，但写路径不能只靠界面自觉——占位条目
+    // absPath 为空时旧口径误报「不在本机索引里」，若将来占位带本地缓存
+    // 路径更不能静默写缓存副本。内容不在本机，写入须先整文件取回，
+    // 本层不触发下载，与 blockReason 同一句话。
+    if (item.cloudPlaceholder) {
+      return _remember(
+          item.id, const MetaEditResult(ok: false, error: '云端占位，内容不在本机'));
+    }
     final path = item.absPath;
     if (path == null || path.isEmpty) {
       return _remember(item.id, const MetaEditResult(ok: false, error: '这个文件不在本机索引里，改不了'));
@@ -185,6 +194,20 @@ class MetaEditController extends ChangeNotifier {
       );
     }
     for (final item in items) {
+      // 云端占位计跳过不计失败（2027-01-02 功能坡）：占位是「本批不写入、
+      // 不触发下载」的既定口径（批量页预检同），不是写坏了；原因报占位
+      // 本身，不再借道下面 absPath 为空的「不在本机索引里」误报。
+      if (item.cloudPlaceholder) {
+        scheduler.registerSkipped(
+          label: label,
+          fileName: item.name,
+          parentId: parentId,
+          itemKey: item.id,
+          reason: '云端占位，内容不在本机',
+        );
+        skippedCount++;
+        continue;
+      }
       final path = item.absPath;
       if (path == null || path.isEmpty) {
         scheduler.registerSkipped(

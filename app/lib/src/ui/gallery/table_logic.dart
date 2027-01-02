@@ -628,8 +628,23 @@ extension on _TableViewState {
     _barError.clear();
     final dirty = _barDirty.toList()..sort();
     if (dirty.isEmpty) return;
-    final items = _selItems();
-    if (items.isEmpty) return;
+    final selected = _selItems();
+    if (selected.isEmpty) return;
+    // 云端占位先分出来（2027-01-02 功能坡，0.4 设计 §筛选/批量）：表格
+    // 批量栏此前不查 blockReason，占位行混进写队列后在控制器层被记成
+    // 「不在本机索引里」的失败，账讲不清。占位口径与批量页预检一致：
+    // 本批不写入、不触发下载，先报占位数与内容总量再写本地行。
+    final placeholders = selected.where((i) => i.cloudPlaceholder).toList();
+    final items = selected.where((i) => !i.cloudPlaceholder).toList();
+    final placeholderNote = placeholders.isEmpty
+        ? ''
+        : ' · ${placeholders.length} 个云端占位未写入（内容共 '
+            '${humanSize(placeholders.fold(0, (s, i) => s + i.size))}，'
+            '写入需先下载）';
+    if (items.isEmpty) {
+      widget.lib.toast('选中的都是云端占位$placeholderNote，本批不写入、不触发下载');
+      return;
+    }
 
     // 字段 → 这一批行。同一列在不同容器里对应的 tag 不同（标题：JPG 是
     // XMP:Title、MP3 是 ID3:Title），必须分成两条写命令，不能混成一条。
@@ -701,9 +716,10 @@ extension on _TableViewState {
     widget.lib.notifyItemsChanged();
     if (failed > 0) {
       // 失败属 R25 的例外：原因要直出，动作是去任务面板看逐项明细。
-      widget.lib.toast('写入 $ok 项 · 失败 $failed 项（逐项原因见任务面板）');
+      widget.lib
+          .toast('写入 $ok 项 · 失败 $failed 项（逐项原因见任务面板）$placeholderNote');
     } else {
-      widget.lib.toast('已写入 $ok 项');
+      widget.lib.toast('已写入 $ok 项$placeholderNote');
     }
   }
 
