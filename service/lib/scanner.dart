@@ -310,6 +310,10 @@ class Scanner {
   /// 上次真正落盘的时刻：两次之间至少隔 30 秒（见 [saveCacheSoon]）。
   DateTime? _lastSaveAt;
 
+  /// 正在落盘的那一次（见 [saveCache] 防重入）：并发调用排队等它完成
+  /// 再重新判断内容版本，不许两次同时写同一个 .tmp 互相覆盖。
+  Future<void>? _saveFuture;
+
   /// 单条改写不立刻落盘。
   ///
   /// 20 万条目压缩一次要几百毫秒；批量改 300 个文件就会连着压 300 次，
@@ -1204,7 +1208,21 @@ class Scanner {
     return '$dir${Platform.pathSeparator}.cache${Platform.pathSeparator}index.json.gz';
   }
 
-  Future<void> saveCache() async {
+  Future<void> saveCache() {
+    // 防重入（2027-01-02 索引坡长跑观察）：定时落盘、扫描收尾与关机
+    // 路径都可能同时调进来，两次并发会写同一个 .tmp 互相覆盖。已在
+    // 落盘时排队等它完成再重走一遍：内容版本没变就早退，期间又有
+    // 新改动就补写一次；关机路径 await 本方法，语义不变、不被吞。
+    final inFlight = _saveFuture;
+    if (inFlight != null) return inFlight.then((_) => saveCache());
+    final future = _saveCacheOnce();
+    _saveFuture = future;
+    return future.whenComplete(() {
+      if (identical(_saveFuture, future)) _saveFuture = null;
+    });
+  }
+
+  Future<void> _saveCacheOnce() async {
     // 分段打点（2027-01-01 索引坡）：落盘耗时随 cache saved 行一起报，
     // finalizing 阶段等多久不再靠猜；内容未变早退不打点、不改变原行为。
     final saveWatch = Stopwatch()..start();
@@ -1212,6 +1230,15 @@ class Scanner {
       // 内容没变就不写。「重算 → 落缓存 → 缓存文件自己触发事件 → 重算」这条
       // 回路里，最省事的一刀是别写：写一次就是一次事件源。
       if (_savedRev == store.rev && _savedTotal == store.total) return;
+      // 快照（2027-01-02 索引坡长跑观察）：编码按批 await 让出调度，
+      // 期间脏目录增量会增删 store.entries，直接迭代原 Map 会抛
+      // Concurrent modification（实机日志 13 次 cache save failed）。
+      // 先同步拷一份条目列表并捕获当时的 (rev, total)，之后只编码
+      // 快照；落盘期间的新改动 rev 不同，下一次落盘自然补写，
+      // 不会被误记为已保存。
+      final snapshotRev = store.rev;
+      final snapshotTotal = store.total;
+      final snapshotEntries = store.entries.values.toList(growable: false);
       final file = File(cachePath);
       await file.parent.create(recursive: true);
       // 20 万条目一次性 jsonEncode + gzip 会把事件循环占死一两秒。
@@ -1219,9 +1246,9 @@ class Scanner {
       final sb = StringBuffer();
       sb.write('{"tag":${jsonEncode(kTag)},"version":$kIndexVersion,'
           '"generatedAt":${jsonEncode((store.generatedAt ?? DateTime.now()).toIso8601String())},'
-          '"roots":${jsonEncode(config.roots)},"stats":{"total":${store.total}},"files":[');
+          '"roots":${jsonEncode(config.roots)},"stats":{"total":$snapshotTotal},"files":[');
       var i = 0;
-      for (final e in store.entries.values) {
+      for (final e in snapshotEntries) {
         if (i > 0) sb.write(',');
         sb.write(jsonEncode(e.toJson()));
         if (++i % 5000 == 0) await Future<void>.delayed(Duration.zero);
@@ -1232,8 +1259,8 @@ class Scanner {
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsBytes(gz, flush: true);
       await tmp.rename(file.path);
-      _savedRev = store.rev;
-      _savedTotal = store.total;
+      _savedRev = snapshotRev;
+      _savedTotal = snapshotTotal;
       _lastSaveAt = DateTime.now();
       log('cache saved · ${(gz.length / 1024 / 1024).toStringAsFixed(1)} MB'
           ' · ${(saveWatch.elapsedMilliseconds / 1000).toStringAsFixed(1)}s');
