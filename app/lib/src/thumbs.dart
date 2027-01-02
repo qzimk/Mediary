@@ -536,16 +536,46 @@ class ThumbEngine {
     MediaItem item, {
     String surface = thumbSurfaceGrid,
   }) {
+    // 请求总账（仅 MEDIARY_TRACE=1，2027-01-02 UI/UX 爬坡补打点）：
+    // 此前 THUMB/THUMBQUEUE 只量冷解码内部与队列等待，内存/磁盘命中
+    // 静默无账，「切页到上屏」算不出中位/p95、冷热缓存也分不开。
+    // 这里在请求入口起表，终态落一行 THUMBREQ：src 标明成品来源
+    // （mem 内存热命中 / disk 磁盘热命中 / cold 冷解码 / pending
+    // 等同键在途请求 / deferred-* 本轮延后 / failed-* 终态失败），
+    // ms 是该请求从入口到终态的总耗时。trace 关闭时不建秒表、
+    // 不挂监听，正式版零开销、行为不变。
+    final reqSw = traceEnabled ? (Stopwatch()..start()) : null;
+    void logReq(String src) {
+      if (reqSw != null) {
+        traceLog('THUMBREQ surface=$surface ext=${item.ext}'
+            ' src=$src ms=${reqSw.elapsedMilliseconds}');
+      }
+    }
+
     final key = _memKey(item, surface);
     final cached = _lookupCached(item, surface);
     if (cached != null) {
       _hitCount++;
       _touch(cached.$1);
       final hit = cached.$2;
+      logReq('mem');
       return Future.value(hit.cached ? hit : hit.cachedCopy());
     }
     final pending = _pending[key];
-    if (pending != null) return pending;
+    if (pending != null) {
+      // 等在途请求的上屏时间同样算数：监听只记账不改结果，
+      // 失败也落一行（不吞原 future 的错误给调用方）。
+      if (reqSw != null) {
+        unawaited(pending.then((r) {
+          logReq(r.failed
+              ? 'failed-pending'
+              : r.deferred
+                  ? 'deferred-pending'
+                  : 'pending');
+        }, onError: (Object _) => logReq('failed-pending')));
+      }
+      return pending;
+    }
     // 焦点期（用户在预览里）：卡片没人看。连队都不排——排进去再被取消，
     // 白占一次队列和一次状态回调。焦点结束由关闭预览那边发一次 scrollSignal
     // 叫在屏卡片重新请求。必须放在滚动分支前面：预览里手也可能在动。
@@ -566,6 +596,7 @@ class ThumbEngine {
       pinItems([item]);
     }
     if (TaskScheduler.instance.hasFocus && !prioritySurface) {
+      logReq('deferred-focus');
       return Future.value(ThumbResult(
         aspect: item.aspect ?? _defaultAspect(item.kind, item.ext),
         color: _hueColor(item),
@@ -577,7 +608,13 @@ class ThumbEngine {
     // 拖滚动条：中间那些屏用户根本不停，只查磁盘成品，不做冷解码。
     if (_scrubbing && !prioritySurface) {
       _scrubDecodeStarts++; // 拖动期间被挡下的冷解码次数
-      return _pausedResult(item, surface);
+      // 暂停路径的终态也要记账（磁盘命中出图 / 延后占位），
+      // 否则拖滚动条那一屏的出图账整段缺失。trace 关闭时不包装。
+      if (reqSw == null) return _pausedResult(item, surface);
+      return _pausedResult(item, surface).then((r) {
+        logReq(r.deferred ? 'deferred-scrub' : 'disk-scrub');
+        return r;
+      });
     }
     // 手在滚/拖时只查磁盘成品，不做冷解码。S1 实测：交互期冷解码会把
     // 帧预算从基线的 0.45% 顶到 8.7%（buildMax 46ms）——跟手指抢的就是
@@ -585,12 +622,25 @@ class ThumbEngine {
     // 不是滚动中临场解码。
     final handBusy = scrollPaused || TaskScheduler.instance.interacting;
     _missCount++;
-    if (handBusy && !prioritySurface) return _pausedResult(item, surface);
+    if (handBusy && !prioritySurface) {
+      // 同上：手忙暂停路径记账，trace 关闭时不包装。
+      if (reqSw == null) return _pausedResult(item, surface);
+      return _pausedResult(item, surface).then((r) {
+        logReq(r.deferred ? 'deferred-paused' : 'disk-paused');
+        return r;
+      });
+    }
 
     // 磁盘成品不排冷解码队（2026-12-27 视口出图慢）：此前停手后缓存命中
     // 也要排在 visible 单路队列里等前面冷图解完。先查盘，命中直接出。
+    // 主路径来源分类（见入口 THUMBREQ 注释）：先按冷解码记，
+    // 磁盘命中时改记 disk；终态失败在下面拼 failed- 前缀。
+    var reqSrc = 'cold';
     final build = _diskHit(item, surface).then((hit) async {
-      if (hit != null) return hit;
+      if (hit != null) {
+        reqSrc = 'disk';
+        return hit;
+      }
       // 在屏请求走 urgent：PixelGate 里插到预取前面（旧代码从没传过
       // true，urgent 队列是死代码，预取与可见区同等排队）。
       return _build(item, surface, urgent: true, diskChecked: true)
@@ -622,6 +672,13 @@ class ThumbEngine {
 
     _pending[key] = future;
     ThumbGauge.add(1);
+    // 主路径终态记账（见入口 THUMBREQ 注释）：监听只记账，
+    // 超时失败记 failed-cold / failed-disk，不改调用方结果。
+    if (reqSw != null) {
+      unawaited(future.then((r) {
+        logReq(r.failed ? 'failed-$reqSrc' : reqSrc);
+      }, onError: (Object _) => logReq('failed-$reqSrc')));
+    }
     return future;
   }
 
