@@ -1,0 +1,11 @@
+Paste into build_installer.ps1 right after the flutter build block's
+"finally { Pop-Location }" and before the [4/5] compile index service line.
+Pure ASCII, keep as is.
+
+# LGPL compliance: third-party notices + license texts ship beside the exe
+# (libmpv-2.dll is an LGPL build; see docs/spec compliance doc).
+$Licenses = Join-Path $Root "licenses"
+if (-not (Test-Path (Join-Path $Licenses "THIRD_PARTY_NOTICES.md"))) {
+  throw "licenses\THIRD_PARTY_NOTICES.md missing, refusing to package"
+}
+Copy-Item $Licenses (Join-Path $Release "licenses") -Recurse -Force
