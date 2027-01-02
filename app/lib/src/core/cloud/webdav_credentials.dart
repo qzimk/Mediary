@@ -15,6 +15,10 @@
 /// Credential Manager / macOS Keychain / libsecret 后迁移，届时
 /// prefs 里只留引用。同意门文案必须把这一条讲给用户（阻挡层口径），
 /// 密码永不进日志/文档/异常文案。
+///
+/// 2027-01-01 补记：系统凭据库抽象已落 credential_vault.dart
+/// （三态接口 + 迁移顺序），但后端未接、选型未拍板；接通前
+/// 本文件仍是唯一实际存放路径，上面明文口径不变。
 library;
 
 import 'dart:convert';
