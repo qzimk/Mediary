@@ -76,7 +76,7 @@ void main() {
           as RenderRepaintBoundary;
       final img = await rb.toImage(pixelRatio: 2);
       final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
-      final f = File('/tmp/edit-align-verify.png');
+      final f = File('${Directory.systemTemp.path}/edit-align-verify.png');
       await f.writeAsBytes(bytes!.buffer.asUint8List());
       return f.path;
     });

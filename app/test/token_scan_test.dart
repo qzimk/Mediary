@@ -8,7 +8,10 @@ void main() {
     final bad = <String>[];
     for (final f in Directory('lib').listSync(recursive: true).whereType<File>()) {
       if (!f.path.endsWith('.dart')) continue;
-      if (f.path.contains('design/palette.dart') || f.path.endsWith('theme.dart')) continue;
+      // 2027-01-02：Windows 路径分隔符为反斜杠，先归一再比对白名单，
+      // 否则 palette 误报写死颜色。
+      final path = f.path.replaceAll('\\', '/');
+      if (path.contains('design/palette.dart') || path.endsWith('theme.dart')) continue;
       for (final (i, line) in f.readAsLinesSync().indexed) {
         // ui.Color 是 dart:ui 内容画布色（幻灯片白底/深字），不是 UI 表面色。
         if (line.contains('Color(0x') && !line.contains('ui.Color(0x')) {

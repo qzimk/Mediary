@@ -75,7 +75,7 @@ void main() {
           as RenderRepaintBoundary;
       final img = await rb.toImage(pixelRatio: 2);
       final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
-      await File('/tmp/wmv-flv-verify.png')
+      await File('${Directory.systemTemp.path}/wmv-flv-verify.png')
           .writeAsBytes(bytes!.buffer.asUint8List());
     });
     expect(tester.takeException(), isNull);

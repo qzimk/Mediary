@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/src/app/title_bar.dart';
 import 'package:mediary/src/plat/dom.dart';
@@ -175,7 +176,17 @@ void main() {
   });
 
   group('标题菜单逐项置出（2027-01-01）', () {
-    setUpAll(loadTestFonts);
+    setUpAll(() async {
+      await loadTestFonts();
+    // 2027-01-02：Windows 优先原生标题菜单通道，测试环境无 runner
+    // 时通道返回 null 会把菜单吞掉；mock 抛 MissingPluginException
+    // 走既有回退窗口内菜单，断言口径不变。
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('mediary/title_menu'),
+      (call) async => throw MissingPluginException(),
+    );
+    });
 
     Future<Map<String, int>> pumpBar(WidgetTester tester) async {
       lsSet('mediary.titlePins.v1', '');

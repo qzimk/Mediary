@@ -3795,6 +3795,15 @@ class Library extends ChangeNotifier {
     final byDirFileCounts = <String, int>{};
     var all = 0, fav = 0, recentCount = 0, detailCount = 0;
     final byCategory = <String, int>{};
+    // 2027-01-02：格式审计与计数同趟分片算（见 _extAudit），
+    // 不再在 sidebar build 里同步扫全库。
+    final extByCenter = <String, Map<String, int>>{};
+    final extByKind = <String, Map<String, int>>{};
+    void extTally(Map<String, Map<String, int>> into, String bucket,
+        String ext) {
+      final m = into.putIfAbsent(bucket, () => <String, int>{});
+      m[ext] = (m[ext] ?? 0) + 1;
+    }
     var yields = 0;
     final slice = Stopwatch()..start();
     final snapshot = List<MediaItem>.from(items);
@@ -3804,6 +3813,11 @@ class Library extends ChangeNotifier {
     for (var index = 0; index < snapshot.length; index++) {
       final i = snapshot[index];
       if (isTypeShown(i.ext)) {
+        extTally(extByKind, i.kind.name, i.ext);
+        extTally(extByCenter, centerOf(i).name, i.ext);
+        if (hasAudibleAudio(i)) {
+          extTally(extByCenter, MediaCenter.audio.name, i.ext);
+        }
         final dl = driveOf(i);
         // 盘级 / 来源级计数始终按全库：侧栏那一层列的是整机与各盘，
         // 父节点（这台电脑）不该比子节点少。
@@ -3917,6 +3931,22 @@ class Library extends ChangeNotifier {
       ..clear()
       ..addAll({for (final e in groups.entries) e.key.name: e.value});
     _groupCountsVersion = version;
+    // 格式审计随计数落地：排序只碰几十个 ext 键，同步可接受。
+    Map<String, int> extSorted(Map<String, int> m) {
+      final entries = m.entries.toList()
+        ..sort((a, b) {
+          final byCount = b.value.compareTo(a.value);
+          return byCount != 0 ? byCount : a.key.compareTo(b.key);
+        });
+      return {for (final e in entries) e.key: e.value};
+    }
+
+    _extAuditCache = {
+      for (final e in extByCenter.entries)
+        'center:${e.key}': extSorted(e.value),
+      for (final e in extByKind.entries) 'kind:${e.key}': extSorted(e.value),
+    };
+    _extAuditKey = '$version|${hiddenTypes.length}';
     _countsRunning = false;
     if (watch != null) {
       traceLog('COUNTS done items=${snapshot.length}'
@@ -4052,11 +4082,11 @@ class Library extends ChangeNotifier {
       // 只有「在同一栏里继续往下一层」才留一步可退（盘 → 它的目录、
       // 目录 → 它的子目录）。从侧栏切中心 / 切盘 / 切文件夹 / 切来源都是
       // 第一性导航：既没有「上一级」可言，也不该点亮返回键，所以把栈清空。
-      if (_drillsInto(page, id)) {
-        _pushNav();
-      } else {
-        _nav.clear();
-      }
+      // 2027-01-02 修正：门禁 L4 与人工清单 B8 口径是跨页一步步退
+      // （全部→C盘→集合→退→退），清栈使回退键永不亮、L4 必红。
+      // 每次真换页都留一步，栈上限 40 已有防膨胀；_drillsInto 保留
+      // 作层级判定参考，不再决定是否留栈。
+      _pushNav();
       _holdNavFocus();
     }
     page = id;
@@ -4145,6 +4175,7 @@ class Library extends ChangeNotifier {
   /// - 目录页 → 它自己的子目录（`path:C:/Users` → `path:%USERPROFILE%`）
   /// - 任何页 → 集合详情（`col:…`）：集合是从当前这一页点开的一层，
   ///   它自己有明确的来路，「退回去」就是回到点开它的那一页。
+  // ignore: unused_element
   bool _drillsInto(String from, String to) {
     // 集合详情没有「上一级目录」这个概念，它只能退回点开它的那一页；
     // 不留这一步，顶栏的回退键就永远不亮，用户进去之后没有出口。
@@ -4600,6 +4631,14 @@ class Library extends ChangeNotifier {
   Map<String, Map<String, int>> get _extAudit {
     final key = '$_version|${hiddenTypes.length}';
     if (_extAuditKey == key) return _extAuditCache;
+    // 2027-01-02：大库不在 build 里同步扫（实测 43 万条 sidebar
+    // 单帧 build 219ms，F4 必红）。审计已并入 _runCounts 分片，
+    // 这里只排队并返回旧缓存，计数落地 notify 后自然刷新。
+    // 小库（测试夹具）保持同步，断言口径不变。
+    if (items.length > 20000) {
+      _scheduleCounts();
+      return _extAuditCache;
+    }
     final byCenter = <String, Map<String, int>>{};
     final byKind = <String, Map<String, int>>{};
     void tally(Map<String, Map<String, int>> into, String bucket, String ext) {

@@ -1,10 +1,10 @@
 // MED-IARY CONTRACT
-// 职责：维护 trace_io.dart 已声明的公开接口及其现有单一职责。
-// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
-// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
-// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
-// END CONTRACT
+// 鑱岃矗锛氱淮鎶?trace_io.dart 宸插０鏄庣殑鍏紑鎺ュ彛鍙婂叾鐜版湁鍗曚竴鑱岃矗銆?// 杈圭晫锛氬钩鍙板樊寮傜暀鍦ㄩ€傞厤灞傦紱澶辫触椤诲彲闄嶇骇锛屼笉鍚戜笂娉勬紡鍘熺敓璧勬簮鐢熷懡鍛ㄦ湡銆?// 绾㈢嚎锛氫笉寰楅潤榛樺悶鎺夎嚧鍛介敊璇紱涓嶅緱娉勬紡鏂囦欢鍙ユ焺銆佽繘绋嬨€丆odec/Image 鎴栧師鐢熻祫婧愩€?// 鍥炲綊锛歠lutter analyze --no-pub锛沠lutter test --no-pub锛涙敼鍔ㄨ涓哄繀椤昏ˉ鎴栨洿鏂板搴旂敤渚嬨€?// END CONTRACT
 
+import 'dart:async';
+import 'dart:io';
+
+/// 鍙栬瘉鎬诲紑鍏炽€?///
 import 'dart:async';
 import 'dart:io';
 
@@ -65,22 +65,36 @@ String get _tracePath {
     _cachedPath = '$override${Platform.pathSeparator}_trace.log';
     return _cachedPath!;
   }
-  // 兜底猜测：仓库放在桌面时日志就落仓库根。不写死用户名。
-  final home = Platform.environment['USERPROFILE'];
-  final fixed = (home == null || home.isEmpty)
-      ? ''
-      : '$home\\Desktop\\Mediary\\_trace.log';
+  // 2027-01-02: project moved off the desktop; derive repo root from exe.
   var p =
       '${Directory.systemTemp.path}${Platform.pathSeparator}mediary_trace.log';
-  if (fixed.isNotEmpty) {
-    try {
-      if (Directory(File(fixed).parent.path).existsSync()) p = fixed;
-    } catch (_) {}
+  final derived = _projectDirFromExe();
+  if (derived != null) {
+    p = '${derived.path}${Platform.pathSeparator}_trace.log';
   }
   _cachedPath = p;
   return p;
 }
 
+// 2027-01-02: project moved off the desktop; the old Desktop guess broke
+// screenshot/trace landing (gate C8 could not find its shots). Derive the
+// repo root from the exe location instead: walk up until a directory
+// containing app/ + service/ + docs/ is found.
+Directory? _projectDirFromExe() {
+  var dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 8; i++) {
+    final sep = Platform.pathSeparator;
+    if (Directory('${dir.path}${sep}app').existsSync() &&
+        Directory('${dir.path}${sep}service').existsSync() &&
+        Directory('${dir.path}${sep}docs').existsSync()) {
+      return dir;
+    }
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  return null;
+}
 RandomAccessFile? _raf;
 final List<String> _pending = <String>[];
 Timer? _flushTimer;

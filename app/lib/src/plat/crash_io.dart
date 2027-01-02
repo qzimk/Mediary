@@ -4,6 +4,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+/// 宕╂簝鏃ュ織鍥哄畾鐨勮惤鐐广€傞」鐩洰褰曢噷鏂逛究鐩存帴鐪嬶紱鐩綍涓嶅湪灏遍€€鍒颁复鏃剁洰褰曘€?File _logFile(String name) {
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+
 /// 崩溃日志固定的落点。项目目录里方便直接看；目录不在就退到临时目录。
 File _logFile(String name) {
   final override = Platform.environment['MEDIARY_PROJECT_DIR'];
