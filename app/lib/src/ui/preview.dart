@@ -35,6 +35,7 @@ import '../library.dart';
 import '../playback_engine.dart';
 import '../play_queue.dart';
 import '../core/errors/mediary_error.dart';
+import '../core/playback_rate.dart';
 import '../models.dart';
 import '../perf/frames.dart';
 import '../perf/tasks.dart';
@@ -2901,19 +2902,21 @@ class _VideoStageState extends State<_VideoStage> {
             const SizedBox(width: 12),
             Expanded(child: _seek(player, dur, frac)),
             const SizedBox(width: 12),
+            // 自由倍速（2027-01-02 业主 backlog）：此前点击在四档里循环，
+            // 停不到中间值；现在点开自由调节面板，滑杆 0.25–3× 步进
+            // 0.05，预设档保留在面板里一键到。范围/步进口径见
+            // core/playback_rate.dart，音频菜单共用同一套。
             _VBtn(
-              label: _speed == 1.0
-                  ? '1×'
-                  : (_speed == 0.5
-                      ? '0.5×'
-                      : '${_speed.toStringAsFixed(_speed % 1 == 0 ? 0 : 1)}×'),
-              onTap: () {
-                const seq = [1.0, 1.5, 2.0, 0.5];
-                final i = seq.indexOf(_speed);
-                final next = seq[(i < 0 ? 0 : i + 1) % seq.length];
-                setState(() => _speed = next);
-                player.setRate(next);
-              },
+              label: formatPlaybackRate(_speed),
+              onTap: () => _showPlaybackRateDialog(
+                context,
+                initial: _speed,
+                onChanged: (rate) {
+                  if (!mounted) return;
+                  setState(() => _speed = rate);
+                  player.setRate(rate);
+                },
+              ),
             ),
             const SizedBox(width: 6),
             _VBtn(
@@ -3221,6 +3224,82 @@ class _VBtn extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 自由倍速面板：视频控制条与音频速率菜单共用（2027-01-02）。
+///
+/// 滑杆范围/步进/预设口径全在 core/playback_rate.dart，这里只呈现：
+/// 拖动吸附到 0.05 网格，吸附值真正变化时才回调 [onChanged] 下发——
+/// 滑杆每秒上百次 onChanged 全量下发正是均衡器冻结的教训
+/// （docs/research/音频均衡器冻结诊断-20261227-1540.md），速率下发
+/// 虽便宜也不重蹈。面板形态沿「画面」面板（AlertDialog + 滑杆行），
+/// 不另发明一套浮层。
+void _showPlaybackRateDialog(
+  BuildContext context, {
+  required double initial,
+  required ValueChanged<double> onChanged,
+}) {
+  var rate = snapPlaybackRate(initial);
+  void apply(double value, StateSetter setLocal) {
+    final next = snapPlaybackRate(value);
+    if (next == rate) return;
+    setLocal(() => rate = next);
+    onChanged(next);
+  }
+
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) => AlertDialog(
+        backgroundColor: Pal.bg2,
+        title: const Text('播放速率'),
+        content: SizedBox(
+          width: 340,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              SizedBox(
+                  width: 52,
+                  child: Text(formatPlaybackRate(rate),
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Pal.text2,
+                          fontFeatures: const [
+                            FontFeature.tabularFigures()
+                          ]))),
+              Expanded(
+                  child: Slider(
+                value: rate,
+                min: kPlaybackRateMin,
+                max: kPlaybackRateMax,
+                divisions: kPlaybackRateDivisions,
+                onChanged: (v) => apply(v, setLocal),
+              )),
+            ]),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final preset in kPlaybackRatePresets)
+                  _VBtn(
+                    label: formatPlaybackRate(preset),
+                    strong: rate == preset,
+                    onTap: () => apply(preset, setLocal),
+                  ),
+              ],
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => apply(1.0, setLocal),
+              child: const Text('重置')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+        ],
+      ),
+    ),
+  );
 }
 
 /* ---------------- pdf ---------------- */
@@ -5451,21 +5530,35 @@ class _AudioStageState extends State<_AudioStage> {
   }
 
   Widget _speedButton() {
-    const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-    final label =
-        '${_rate == _rate.roundToDouble() ? _rate.toStringAsFixed(1) : _rate.toStringAsFixed(2)}×';
+    // 预设档保留一键到，自由调节走共用面板（2027-01-02 业主 backlog：
+    // 音频调速与视频一并改进）。预设/范围/步进/文案口径见
+    // core/playback_rate.dart；当前速率不在预设上时菜单无勾选，
+    // 按钮文案如实显示实际值，不假装落在某一档。
+    final label = formatPlaybackRate(_rate);
     return MenuAnchor(
       style: _menuStyle(),
       menuChildren: [
-        for (final r in rates)
+        for (final r in kPlaybackRatePresets)
           appMenuItem(
             icon: r == 1.0 ? Icons.play_arrow_rounded : Icons.speed,
-            label: '${r.toStringAsFixed(r == r.roundToDouble() ? 1 : 2)}×',
+            label: formatPlaybackRate(r),
             hint: r == 1.0 ? '正常' : null,
-            checked: _rate == r,
+            checked: snapPlaybackRate(_rate) == r,
             width: 140,
             onPressed: () => _setRate(r),
           ),
+        appMenuDivider(),
+        appMenuItem(
+          icon: Icons.tune_rounded,
+          label: '自由调节…',
+          hint: label,
+          width: 140,
+          onPressed: () => _showPlaybackRateDialog(
+            context,
+            initial: _rate,
+            onChanged: _setRate,
+          ),
+        ),
       ],
       builder: (context, controller, child) => HoverBuilder(
         builder: (context, hover) => Tooltip(

@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'core/errors/mediary_error.dart';
+import 'core/playback_rate.dart';
 import 'imps/local_service.dart';
 import 'models.dart';
 import 'plat/dom.dart';
@@ -351,8 +352,11 @@ class PlaybackEngine extends ChangeNotifier with SafeNotify {
   }
 
   void setRate(double r) {
-    rate = r;
-    _clip?.setRate?.call(r);
+    // 引擎层兜底吸附（2027-01-02 自由倍速）：调用方传什么都先落到
+    // core/playback_rate.dart 的范围/步进网格再下发，越界值与浮点
+    // 毛边不进解码器，也不进 rate 的相等判定。
+    rate = snapPlaybackRate(r);
+    _clip?.setRate?.call(rate);
     notifyListeners();
   }
 
