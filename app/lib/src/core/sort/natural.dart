@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：文件名自然排序：把连续数字当数字比，而不是当字符比。
+// 边界：保持纯数据/纯逻辑，不引入 dart:io、网络、平台通道或 Flutter UI。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 文件名自然排序：把连续数字当数字比，而不是当字符比。
 ///
 /// 为什么需要：`img2.jpg` 与 `img10.jpg` 用 `compareTo` 会排成

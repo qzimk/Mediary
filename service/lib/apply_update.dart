@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Mediary · 静默更新 helper
+// 边界：保持服务接口向后兼容；重 I/O 与解码通过 isolate/批处理隔离。
+// 红线：不得阻塞服务事件循环，不得因单个坏文件中断全库索引，不得改动用户原文件。
+// 回归：dart analyze；dart test；改动接口时补对应协议/探针回归用例。
+// END CONTRACT
+
 // Mediary · 静默更新 helper
 //
 // 更新体验口径（2026-12-28 业主定）：软件关闭 → 知道更新完成 → 软件重启，

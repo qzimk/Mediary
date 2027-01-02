@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 theme_controller.dart 已声明的公开接口及其现有单一职责。
+// 边界：只放设计令牌与通用视觉原语，不承载业务状态或文件访问。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'package:flutter/material.dart';
 
 import '../plat/dom.dart';

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：重复图片页
+// 边界：仅维护当前 part 分片，不改成独立 library，不新增跨层或循环依赖。
+// 红线：不删除既有降级、取消、释放与回归护栏；行为变更必须同步测试。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// 重复图片页
 ///
 /// 数据全部来自本机索引服务：它在扫描时把每张图解到 9×8，算 64 位 dHash，

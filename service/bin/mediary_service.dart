@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：索引服务入口组装。
+// 边界：只组装配置、扫描器与 API 并启动；业务逻辑留在 lib。
+// 红线：入口不得新增业务逻辑，新逻辑进对应模块。
+// 回归：dart analyze；dart test。
+// END CONTRACT
+
 // Mediary · 本机文件索引服务
 //
 // 目的：让 Mediary 在桌面端启动后就能“后台静默读取”本机文件，

@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：缩略图生成。
+// 边界：只做图片解码缩放；缓存策略留在调用方。
+// 红线：坏文件返回空，不抛到扫描主线。
+// 回归：dart analyze；dart test。
+// END CONTRACT
+
 import 'dart:io';
 import 'dart:typed_data';
 

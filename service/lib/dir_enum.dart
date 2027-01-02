@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：目录批量枚举。
+// 边界：只做只读枚举；索引合并留在 scanner。
+// 红线：占位文件只记录不触发下载；失败返回空由调用方降级。
+// 回归：dart analyze；dart test。
+// END CONTRACT
+
 /// 目录批量枚举：一次拿回名字/大小/修改时间/是否目录，消灭逐文件 stat。
 ///
 /// Windows 走 FindFirstFileExW（FindExInfoBasic 跳过 8.3 短名查询 +

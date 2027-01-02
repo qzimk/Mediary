@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：按用户焦点与内存压力调度前后台任务。
+// 边界：只修改本文件职责内逻辑；跨文件行为变化须同步调用方、实现与测试。
+// 红线：不得绕过焦点让路、分档限流、交互静默与 RSS 降级；调并发须附同负载数据。
+// 回归：flutter test --no-pub test/task_priority_test.dart test/perf_budget_test.dart。
+// END CONTRACT
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;

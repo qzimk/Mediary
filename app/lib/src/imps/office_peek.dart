@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：Office/ODF 内容图解析（缩略图第一档补充，2026-12-28 业主定）：
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 /// Office/ODF 内容图解析（缩略图第一档补充，2026-12-28 业主定）：
 /// 包内 preview 没有时，能截到表格/文档内图就截——xlsx/ods 解析首表
 /// 前几行、docx/odt 解析首段文字，卡面画成内容图；解析不出才落

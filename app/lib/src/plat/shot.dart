@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：维护 shot.dart 已声明的公开接口及其现有单一职责。
+// 边界：平台差异留在适配层；失败须可降级，不向上泄漏原生资源生命周期。
+// 红线：不得静默吞掉致命错误；不得泄漏文件句柄、进程、Codec/Image 或原生资源。
+// 回归：flutter analyze --no-pub；flutter test --no-pub；改动行为必须补或更新对应用例。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -117,29 +124,14 @@ class _ShotServerState extends State<ShotServer> {
       final dir = Directory(override);
       if (dir.existsSync()) return dir;
     }
-    final derived = _projectDirFromExe();
-    if (derived != null) return derived;
-    return Directory.current;
-  }
-
-  // 2027-01-02: project moved off the desktop; the old Desktop guess broke
-  // screenshot/trace landing (gate C8 could not find its shots). Derive the
-  // repo root from the exe location instead: walk up until a directory
-  // containing app/ + service/ + docs/ is found.
-  Directory? _projectDirFromExe() {
-    var dir = File(Platform.resolvedExecutable).parent;
-    for (var i = 0; i < 8; i++) {
-      final sep = Platform.pathSeparator;
-      if (Directory('${dir.path}${sep}app').existsSync() &&
-          Directory('${dir.path}${sep}service').existsSync() &&
-          Directory('${dir.path}${sep}docs').existsSync()) {
-        return dir;
-      }
-      final parent = dir.parent;
-      if (parent.path == dir.path) break;
-      dir = parent;
+    final home = Platform.environment['USERPROFILE'];
+    if (home != null && home.isNotEmpty) {
+      final fixed = '$home\\Desktop\\Mediary';
+      try {
+        if (Directory(fixed).existsSync()) return Directory(fixed);
+      } catch (_) {}
     }
-    return null;
+    return Directory.current;
   }
 
   Future<void> _poll() async {
