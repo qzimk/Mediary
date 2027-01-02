@@ -113,3 +113,20 @@ desktop.ini
 
 # 本地测试素材（不入库）
 /test-assets/
+
+# 本机工具路径配置（2027-01-02：写死路径改动态解析，机器路径只放这里，不入库）
+/mediary.local.json
+
+# 索引服务运行缓存（2027-01-02 迁移审计补齐：波形缓存含本机媒体指纹、
+# 网页快照含本机浏览内容，均可再生、永不入库；此前未被覆盖，add -A 即污染）
+/service/.waves/
+/service/.websnaps/
+
+# 本机内容截图目录（同 /shots/ 铁律，永不入库；此前仅忽略其中单个文件）
+/screenshots/
+
+# 编辑器临时文件（源码旧副本类 tmp，永不入库，避免形成第二真源）
+*.tmp
+
+# 搬迁前旧构建目录留置（CMakeCache 指向旧路径，可恢复后删除）
+/app/build-pre-migration-backup-*/
