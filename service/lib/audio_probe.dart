@@ -176,6 +176,27 @@ class AudioMeta {
   );
 }
 
+/// 时长缺失时是否值得为这个文件起一次 ffprobe 进程（2027-01-01
+/// 索引坡冷路径合成树实测：补算等待几乎全在内容补算，音频段串行
+/// 83ms/个，根源是时长缺失逐文件起 ffprobe 进程、单次约 67ms）。
+/// 闸门只关一种情况：非 WAV/AIFF、标签已给码率（≥8kbps）与采样率
+/// ——时长可由下方「字节×8÷码率」估算补齐（误差几秒量级，注释
+/// 原已接受），ffprobe 再跑也只多补声道数；而时长正常的同格式
+/// 文件本就不走 ffprobe、声道恒为空，为这一小撮文件单独起进程
+/// 换一个口径不一致的字段不划算。其余情况（标签库不认的格式
+/// meta 为空、码率/采样率缺失、WAV/AIFF 的 PCM 探针没给出时长）
+/// 一律照旧走 ffprobe，不丢任何已有字段。
+bool audioFfprobeFallbackNeeded(String ext, AudioMeta? meta) {
+  if ((meta?.durationMs ?? 0) > 0) return false;
+  final estimable =
+      ext != 'wav' &&
+      ext != 'aiff' &&
+      ext != 'aif' &&
+      (meta?.bitrateKbps ?? 0) >= 8 &&
+      meta?.sampleRate != null;
+  return !estimable;
+}
+
 /// 探测一个音频文件。失败一律返回 null——扫描不该因为一个坏文件停下。
 Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
@@ -233,7 +254,8 @@ Future<AudioMeta?> probeAudio(String path, {int? size}) async {
   // 标签库不认的格式（FFmpeg 全格式包揽后新增的 ape/shn/tta/wv/mpc/
   // dsf/caf/amr/ac3/dts 等，2027-01-01 业主定其它包能力完全发挥）：
   // ffprobe 解容器头补时长/采样率/声道/码率，不让它们只有名字没有数。
-  if ((meta?.durationMs ?? 0) <= 0) {
+  // 闸门见 audioFfprobeFallbackNeeded：可估算时不起进程，估算在下方。
+  if (audioFfprobeFallbackNeeded(ext, meta)) {
     final probed = await _probeVideoFfprobe(path);
     if (probed != null) {
       meta = AudioMeta(

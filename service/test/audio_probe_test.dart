@@ -61,6 +61,7 @@ void main() {
   aiffTests();
   videoContainerTests();
   avFormatsTests();
+  ffprobeGateTests();
   test('MKV 音频 CodecID 头扫描', () async {
     final f = File('${dir.path}/c.mkv');
     await f.writeAsBytes([...'....A_OPUS....'.codeUnits]);
@@ -203,5 +204,38 @@ void avFormatsTests() {
     }
     // 本机有 ffmpeg 时至少大半真生成并探到；无 ffmpeg 全跳过不假绿。
     if (made > 0) expect(made, greaterThanOrEqualTo(8));
+  });
+}
+
+// ffprobe 兜底闸门回归（2027-01-01 索引坡）：时长可由码率估算且
+// 采样率已有时不起进程；其余缺失情况照旧走 ffprobe，不丢字段。
+void ffprobeGateTests() {
+  test('ffprobe 闸门：可估算关闸，缺字段/PCM 格式/无标签开闸', () {
+    const estimable = AudioMeta(sampleRate: 44100, bitrateKbps: 128);
+    expect(audioFfprobeFallbackNeeded('mp3', estimable), isFalse);
+    expect(audioFfprobeFallbackNeeded('flac', estimable), isFalse);
+    // 时长已有：本来就不走 ffprobe。
+    expect(
+      audioFfprobeFallbackNeeded(
+        'mp3',
+        const AudioMeta(durationMs: 3000, sampleRate: 44100, bitrateKbps: 128),
+      ),
+      isFalse,
+    );
+    // 缺码率或缺采样率：估算不了/字段不全，照旧开闸。
+    expect(
+      audioFfprobeFallbackNeeded('mp3', const AudioMeta(sampleRate: 44100)),
+      isTrue,
+    );
+    expect(
+      audioFfprobeFallbackNeeded('mp3', const AudioMeta(bitrateKbps: 128)),
+      isTrue,
+    );
+    // WAV/AIFF 不走码率估算，PCM 探针没给时长时照旧开闸。
+    expect(audioFfprobeFallbackNeeded('wav', estimable), isTrue);
+    expect(audioFfprobeFallbackNeeded('aiff', estimable), isTrue);
+    // 标签库不认的格式 meta 为空：照旧开闸补数。
+    expect(audioFfprobeFallbackNeeded('dsf', null), isTrue);
+    expect(audioFfprobeFallbackNeeded('ape', null), isTrue);
   });
 }
