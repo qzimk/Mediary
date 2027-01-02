@@ -186,6 +186,55 @@ const Set<String> skipDirNames = {
   'temp', 'tmp',
 };
 
+/// 判断一条路径是不是 Mediary 自己的产物（索引/封面/波形/网页快照缓存、
+/// 回归报告、服务自身目录），位置无关版。
+///
+/// 2027-01-02 索引坡长跑定位：旧口径只有写死旧桌面位置的
+/// [Scanner._selfPathPrefixes]，且 `%USERPROFILE%` 字面量与真实事件路径
+/// 对不上、盘符门槛又把 `%USERPROFILE%` 形态挡在门外，等于从未生效；
+/// 项目搬到 E:\Workspace 后 worktree 的 test/reports、service/.waves、
+/// service/.websnaps 全在监听内被当用户文档/图片收纳，写一份报告就
+/// dirty rescan 一次、rev 涨一次，30 秒节流下仍每约 30 秒重写 10 MB
+/// 级索引缓存（实机 12:46 基线 dirty rescan 784 次、cache saved
+/// 273 次）。本函数按「产物段名 + mediary 祖先下的产物子树 + 展开后的
+/// USERPROFILE 前缀」三路判定，不依赖项目放在哪块盘哪个目录；代价是
+/// 用户自建 `mediary/test/reports`、`mediary/service` 里放的照片也会被
+/// 排除——范围窄且与自家产物同名同构，接受并在此明说。
+bool isSelfArtifactPath(String norm, {String? userProfile}) {
+  final lower = norm.replaceAll('\\', '/').toLowerCase();
+  final parts = lower.split('/');
+  for (final name in parts) {
+    if (Scanner._selfSegmentNames.contains(name)) return true;
+  }
+  // USERPROFILE 前缀模板：真实路径与 %USERPROFILE% 字面形态都认。
+  final home = userProfile?.replaceAll('\\', '/').toLowerCase();
+  for (final rawTemplate in Scanner._selfPathPrefixes) {
+    // 模板原文是 %USERPROFILE% 大写形态，比对与展开都先转小写。
+    final template = rawTemplate.toLowerCase();
+    if (lower.startsWith(template)) return true;
+    if (home != null && home.isNotEmpty) {
+      final expanded = template.replaceFirst('%userprofile%', home);
+      if (lower.startsWith(expanded)) return true;
+    }
+  }
+  // mediary 祖先下的产物子树：test/reports、test/artifacts，以及紧邻
+  // 其下（至多隔一层 worktree 名）的 service 整棵。
+  for (var i = 0; i < parts.length; i++) {
+    final seg = parts[i];
+    if (seg != 'mediary' && !seg.startsWith('mediary-')) continue;
+    for (var j = i + 1; j + 1 < parts.length; j++) {
+      if (parts[j] == 'test' &&
+          (parts[j + 1] == 'reports' || parts[j + 1] == 'artifacts')) {
+        return true;
+      }
+    }
+    for (var j = i + 1; j < parts.length && j <= i + 2; j++) {
+      if (parts[j] == 'service') return true;
+    }
+  }
+  return false;
+}
+
 /// 解码池。`package:image` 是纯 Dart，一个核跑几十万次解码是浪费，
 /// 而扫描的主干（列目录、stat）几乎不吃 CPU——正好可以把解码甩到别的核上。
 ///
@@ -1109,6 +1158,15 @@ class Scanner {
     final gone = <String>[];
     var seen = 0;
     for (final path in store.entries.keys) {
+      // 自家产物历史条目一并清（2027-01-02）：test/reports 报告、
+      // .waves/.websnaps 缓存此前被当用户文件收纳过，启动清一次，
+      // 之后由 isSelfArtifactPath 在入口挡住，不再回来。
+      if (isSelfArtifactPath(path,
+          userProfile: Platform.environment['USERPROFILE'])) {
+        gone.add(path);
+        if (++seen % 20000 == 0) await Future<void>.delayed(Duration.zero);
+        continue;
+      }
       final segs = path.split('/');
       // 最后一段是文件名，只看中间那些目录名。
       for (var i = 1; i < segs.length - 1; i++) {
@@ -1136,7 +1194,29 @@ class Scanner {
   /// 这些都在监听范围内（盘＝scope，C:/ 是根），而它们**每写一次就产生事件**：
   /// 落缓存 → `.cache` 变脏 → 重算 → 再落缓存，用户看到的就是
   /// 「dirty rescan / cache saved」来回刷。自身产物不该被自己当成用户文件。
-  static const Set<String> _selfSegmentNames = {'.cache', '.covers', '.thumbs'};
+  // 2027-01-02 补 .waves（波形缓存）与 .websnaps（网页快照）：两者与
+  // .thumbs 同为服务自产缓存，此前不在名单内，写入即触发脏目录重算。
+  static const Set<String> _selfSegmentNames = {
+    '.cache',
+    '.covers',
+    '.thumbs',
+    '.waves',
+    '.websnaps',
+  };
+
+  /// 本进程服务目录与仓库根（与 [cachePath] 同一推导口径）：无论装到
+  /// 哪里、目录叫什么，自身 service 整棵与仓库 test 产物都不收纳。
+  static final String _ownServiceDir =
+      File(Platform.script.toFilePath()).parent.parent.path
+          .replaceAll('\\', '/')
+          .toLowerCase();
+  static final String _ownRepoRoot = File(Platform.script.toFilePath())
+      .parent
+      .parent
+      .parent
+      .path
+      .replaceAll('\\', '/')
+      .toLowerCase();
 
   static const List<String> _selfPathPrefixes = [
     '%USERPROFILE%/appdata/local/mediary/',
@@ -1160,10 +1240,20 @@ class Scanner {
     for (final p in config.autoExcludes) {
       if (lower == p || lower.startsWith('$p/')) return true;
     }
-    if (lower.startsWith('c:/') || lower.startsWith('e:/')) {
-      for (final p in _selfPathPrefixes) {
-        if (lower.startsWith(p)) return true;
-      }
+    // 自家产物位置无关判定（见 isSelfArtifactPath）：旧的盘符门槛 +
+    // %USERPROFILE% 字面量前缀从未命中真实事件路径，2027-01-02 改此。
+    if (isSelfArtifactPath(norm,
+        userProfile: Platform.environment['USERPROFILE'])) {
+      return true;
+    }
+    if (lower == _ownServiceDir || lower.startsWith('$_ownServiceDir/')) {
+      return true;
+    }
+    if (lower.startsWith('$_ownRepoRoot/test/reports/') ||
+        lower == '$_ownRepoRoot/test/reports' ||
+        lower.startsWith('$_ownRepoRoot/test/artifacts/') ||
+        lower == '$_ownRepoRoot/test/artifacts') {
+      return true;
     }
     final parts = norm.split('/');
     // parts[0] 是盘符（C:），从 1 开始看目录名。
@@ -1180,6 +1270,12 @@ class Scanner {
   bool _skipDir(String name, String path) {
     final lower = name.toLowerCase();
     if (skipDirNames.contains(lower)) return true;
+    // 全量扫描与脏目录同一口径挡自家产物（2027-01-02）：只挡事件入口
+    // 不挡枚举入口，下一次全量扫描又会把报告/缓存收回来。
+    if (isSelfArtifactPath(path,
+        userProfile: Platform.environment['USERPROFILE'])) {
+      return true;
+    }
     if (config.extraExcludes.contains(lower)) return true;
     if (config.autoExcludes
         .contains(path.replaceAll('\\', '/').toLowerCase())) {
