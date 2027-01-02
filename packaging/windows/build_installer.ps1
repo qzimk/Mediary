@@ -11,6 +11,11 @@
 # NOTE: keep this file pure ASCII. Windows PowerShell 5.1 reads BOM-less
 # UTF-8 as ANSI, which garbles non-ASCII text and breaks parsing.
 
+param(
+  [string]$FlutterExe,
+  [string]$DartExe
+)
+
 $ErrorActionPreference = "Stop"
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $App = Join-Path $Root "app"
@@ -27,12 +32,59 @@ $Version = $Matches[1]
 $Build = $Matches[2]
 Write-Host "[1/4] Mediary $Version+$Build"
 
-$flutter = (Get-Command flutter -ErrorAction SilentlyContinue).Source
-if (-not $flutter) { $flutter = "C:\Users\qq_25\flutter\bin\flutter.bat" }
-if (-not (Test-Path $flutter)) { throw "flutter not found: $flutter" }
-# 2027-01-01 fix: dart lives under flutter\bin\cache, not flutter\cache (fallback path was untested)
-$dart = Join-Path (Split-Path $flutter) "cache\dart-sdk\bin\dart.exe"
-if (-not (Test-Path $dart)) { throw "dart not found: $dart" }
+# 2027-01-02 dynamic paths: tool lookup order is explicit parameter,
+# MEDIARY_FLUTTER / MEDIARY_DART environment variable, mediary.local.json at
+# the repo root (copy mediary.local.example.json), then PATH. No absolute
+# machine path is baked into this script any more. Candidates whose SDK
+# reports version 0.0.0-unknown are skipped when a usable alternative exists:
+# pub rejects such a FLUTTER_ROOT.
+function Get-MediaryLocalConfig([string]$repoRoot) {
+  $cfgPath = Join-Path $repoRoot 'mediary.local.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Test-FlutterSdkUsable([string]$flutterBat) {
+  $verFile = Join-Path (Split-Path -Parent $flutterBat) 'cache\flutter.version.json'
+  if (Test-Path -LiteralPath $verFile) {
+    try {
+      $v = (Get-Content -LiteralPath $verFile -Raw | ConvertFrom-Json).frameworkVersion
+      if ($v -eq '0.0.0-unknown') { return $false }
+    } catch {}
+  }
+  return $true
+}
+function Resolve-MediaryFlutter([string]$explicit, [string]$repoRoot) {
+  $cfg = Get-MediaryLocalConfig $repoRoot
+  $cands = @()
+  if ($explicit) { $cands += $explicit }
+  if ($env:MEDIARY_FLUTTER) { $cands += $env:MEDIARY_FLUTTER }
+  if ($cfg -and $cfg.flutter) { $cands += [string]$cfg.flutter }
+  $onPath = Get-Command flutter -ErrorAction SilentlyContinue
+  if ($onPath) { $cands += $onPath.Source }
+  $existing = @($cands | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+  foreach ($c in $existing) {
+    if (Test-FlutterSdkUsable $c) { return (Resolve-Path -LiteralPath $c).Path }
+  }
+  if ($existing.Count -gt 0) { return (Resolve-Path -LiteralPath $existing[0]).Path }
+  return $null
+}
+$flutter = Resolve-MediaryFlutter $FlutterExe $Root
+if (-not $flutter) { throw 'flutter not found. Pass -FlutterExe <path to flutter.bat>, set MEDIARY_FLUTTER, or copy mediary.local.example.json to mediary.local.json and fill in flutter.' }
+# dart: -DartExe, then MEDIARY_DART, then mediary.local.json, then the dart
+# shipped inside the same SDK (flutter\bin\cache\dart-sdk; 2027-01-01 fix:
+# dart lives under flutter\bin\cache, not flutter\cache).
+$dart = $null
+$cfgDart = Get-MediaryLocalConfig $Root
+foreach ($c in @($DartExe, $env:MEDIARY_DART, $(if ($cfgDart) { [string]$cfgDart.dart }))) {
+  if ($c -and (Test-Path -LiteralPath $c)) { $dart = (Resolve-Path -LiteralPath $c).Path; break }
+}
+if (-not $dart) {
+  $beside = Join-Path (Split-Path $flutter) "cache\dart-sdk\bin\dart.exe"
+  if (Test-Path $beside) { $dart = $beside }
+}
+if (-not $dart) { throw 'dart not found. Pass -DartExe <path>, set MEDIARY_DART, or fill in dart in mediary.local.json.' }
 
 Write-Host "[2/4] flutter build windows --release"
 Push-Location $App

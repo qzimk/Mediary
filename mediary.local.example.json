@@ -1,0 +1,5 @@
+{
+  "_comment": "Copy to mediary.local.json (git-ignored) and fill in this machine's tool paths. Lookup order in scripts: parameter > MEDIARY_FLUTTER/MEDIARY_DART env > this file > PATH. Both fields optional; delete a field to fall through to PATH.",
+  "flutter": "C:\\path\\to\\flutter\\bin\\flutter.bat",
+  "dart": "C:\\path\\to\\flutter\\bin\\cache\\dart-sdk\\bin\\dart.exe"
+}

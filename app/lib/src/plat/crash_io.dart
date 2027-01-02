@@ -13,19 +13,33 @@ File _logFile(String name) {
       return File('${dir.path}${Platform.pathSeparator}$name');
     }
   }
-  // 兜底猜测：仓库放在桌面时就用仓库根。不写死用户名，换机器也不用改。
-  final home = Platform.environment['USERPROFILE'];
-  if (home != null && home.isNotEmpty) {
-    final root = '$home\\Desktop\\Mediary';
-    try {
-      if (Directory(root).existsSync()) {
-        return File('$root\\$name');
-      }
-    } catch (_) {}
+  // 2027-01-02: project moved off the desktop; derive repo root from exe.
+  final derived = _projectDirFromExe();
+  if (derived != null) {
+    return File('${derived.path}${Platform.pathSeparator}$name');
   }
   return File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
 }
 
+// 2027-01-02: project moved off the desktop; the old Desktop guess broke
+// screenshot/trace landing (gate C8 could not find its shots). Derive the
+// repo root from the exe location instead: walk up until a directory
+// containing app/ + service/ + docs/ is found.
+Directory? _projectDirFromExe() {
+  var dir = File(Platform.resolvedExecutable).parent;
+  for (var i = 0; i < 8; i++) {
+    final sep = Platform.pathSeparator;
+    if (Directory('${dir.path}${sep}app').existsSync() &&
+        Directory('${dir.path}${sep}service').existsSync() &&
+        Directory('${dir.path}${sep}docs').existsSync()) {
+      return dir;
+    }
+    final parent = dir.parent;
+    if (parent.path == dir.path) break;
+    dir = parent;
+  }
+  return null;
+}
 const int _maxBytes = 512 * 1024;
 
 void _append(String file, String line) {

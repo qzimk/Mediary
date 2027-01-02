@@ -21,7 +21,9 @@ param(
   # Web 调试服务监听端口。
   [int]$WebPort = 8891,
   # Web 调试宿主浏览器：edge / chrome。
-  [string]$Device = 'edge'
+  [string]$Device = 'edge',
+  # 2027-01-02: explicit flutter path wins over env/config/PATH.
+  [string]$FlutterExe
 )
 
 $ErrorActionPreference = 'Continue'
@@ -34,12 +36,38 @@ if ([string]::IsNullOrWhiteSpace($root)) {
   $cmdPath = $MyInvocation.MyCommand.Path
   if (-not [string]::IsNullOrWhiteSpace($cmdPath)) { $root = Split-Path -Parent $cmdPath }
 }
-if ([string]::IsNullOrWhiteSpace($root)) { $root = 'C:\Users\qq_25\Desktop\Mediary' }
+# 2027-01-02: the old hardcoded absolute root fallback is gone; the repo
+# root is derived from this script location only. If neither script root
+# nor invocation path is known, fail loudly instead of guessing a machine path.
+if ([string]::IsNullOrWhiteSpace($root)) { throw 'Cannot locate Mediary repo root from script path; run debug-launcher.ps1 from the repo root.' }
 
 $appDir = Join-Path $root 'app'
 $serviceScript = Join-Path $root 'service\run_service.ps1'
-$flutter = 'C:\Users\qq_25\flutter\flutter\bin\flutter.bat'
-if (-not (Test-Path $flutter)) { $flutter = 'flutter' }
+# 2027-01-02 dynamic paths: tool lookup order is explicit parameter,
+# MEDIARY_FLUTTER / MEDIARY_DART environment variable, mediary.local.json at
+# the repo root (copy mediary.local.example.json), then PATH. No absolute
+# machine path is baked into this script any more.
+function Get-MediaryLocalConfig([string]$repoRoot) {
+  $cfgPath = Join-Path $repoRoot 'mediary.local.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Resolve-MediaryTool([string]$name, [string]$explicit, [string]$envValue, $config) {
+  $cands = @()
+  if ($explicit) { $cands += $explicit }
+  if ($envValue) { $cands += $envValue }
+  if ($config -and $config.$name) { $cands += [string]$config.$name }
+  foreach ($c in $cands) {
+    if ($c -and (Test-Path -LiteralPath $c)) { return (Resolve-Path -LiteralPath $c).Path }
+  }
+  $onPath = Get-Command $name -ErrorAction SilentlyContinue
+  if ($onPath) { return $onPath.Source }
+  return $null
+}
+$flutter = Resolve-MediaryTool 'flutter' $FlutterExe $env:MEDIARY_FLUTTER (Get-MediaryLocalConfig $root)
+if (-not $flutter) { throw 'flutter not found. Pass -FlutterExe <path>, set MEDIARY_FLUTTER, or copy mediary.local.example.json to mediary.local.json and fill in flutter.' }
 
 Write-Host ''
 Write-Host '  Mediary · Debug' -ForegroundColor Yellow
@@ -48,7 +76,7 @@ Write-Host "  项目目录  $root"
 if ($Web) {
   Write-Host '  运行形态  Web 调试（已边缘化，仅留作界面预览）' -ForegroundColor DarkYellow
   Write-Host '            Web 下没有整机文件、内嵌视频与音频播放，倍速跟随浏览器；' -ForegroundColor DarkYellow
-  Write-Host '            产品形态只有原生 desktop，见 WEB-LEGACY.md' -ForegroundColor DarkYellow
+  Write-Host '            产品形态只有原生 desktop，见 docs/adr/0004-web-legacy-retired.md' -ForegroundColor DarkYellow
 } else {
   Write-Host '  运行形态  原生 Windows 调试（Flutter Windows）' -ForegroundColor Green
 }

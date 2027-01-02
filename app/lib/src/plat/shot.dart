@@ -117,14 +117,29 @@ class _ShotServerState extends State<ShotServer> {
       final dir = Directory(override);
       if (dir.existsSync()) return dir;
     }
-    final home = Platform.environment['USERPROFILE'];
-    if (home != null && home.isNotEmpty) {
-      final fixed = '$home\\Desktop\\Mediary';
-      try {
-        if (Directory(fixed).existsSync()) return Directory(fixed);
-      } catch (_) {}
-    }
+    final derived = _projectDirFromExe();
+    if (derived != null) return derived;
     return Directory.current;
+  }
+
+  // 2027-01-02: project moved off the desktop; the old Desktop guess broke
+  // screenshot/trace landing (gate C8 could not find its shots). Derive the
+  // repo root from the exe location instead: walk up until a directory
+  // containing app/ + service/ + docs/ is found.
+  Directory? _projectDirFromExe() {
+    var dir = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 8; i++) {
+      final sep = Platform.pathSeparator;
+      if (Directory('${dir.path}${sep}app').existsSync() &&
+          Directory('${dir.path}${sep}service').existsSync() &&
+          Directory('${dir.path}${sep}docs').existsSync()) {
+        return dir;
+      }
+      final parent = dir.parent;
+      if (parent.path == dir.path) break;
+      dir = parent;
+    }
+    return null;
   }
 
   Future<void> _poll() async {

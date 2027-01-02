@@ -16,7 +16,9 @@
 param(
   [switch]$SkipBuild,
   [string]$Only = '',
-  [switch]$KeepApp
+  [switch]$KeepApp,
+  # 2027-01-02: explicit flutter path wins over env/config/PATH.
+  [string]$FlutterExe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +28,47 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $project 'app'
 $rel = Join-Path $app 'build\windows\x64\runner\Release'
 $exe = Join-Path $rel 'mediary.exe'
-$flutter = 'C:\Users\qq_25\flutter\flutter\bin\flutter.bat'
+# 2027-01-02 dynamic paths: tool lookup order is explicit parameter,
+# MEDIARY_FLUTTER / MEDIARY_DART environment variable, mediary.local.json at
+# the repo root (copy mediary.local.example.json), then PATH. No absolute
+# machine path is baked into this script any more. Candidates whose SDK
+# reports version 0.0.0-unknown are skipped when a usable alternative exists:
+# pub rejects such a FLUTTER_ROOT.
+function Get-MediaryLocalConfig([string]$repoRoot) {
+  $cfgPath = Join-Path $repoRoot 'mediary.local.json'
+  if (Test-Path -LiteralPath $cfgPath) {
+    try { return (Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Test-FlutterSdkUsable([string]$flutterBat) {
+  $verFile = Join-Path (Split-Path -Parent $flutterBat) 'cache\flutter.version.json'
+  if (Test-Path -LiteralPath $verFile) {
+    try {
+      $v = (Get-Content -LiteralPath $verFile -Raw | ConvertFrom-Json).frameworkVersion
+      if ($v -eq '0.0.0-unknown') { return $false }
+    } catch {}
+  }
+  return $true
+}
+function Resolve-MediaryFlutter([string]$explicit, [string]$repoRoot) {
+  $cfg = Get-MediaryLocalConfig $repoRoot
+  $cands = @()
+  if ($explicit) { $cands += $explicit }
+  if ($env:MEDIARY_FLUTTER) { $cands += $env:MEDIARY_FLUTTER }
+  if ($cfg -and $cfg.flutter) { $cands += [string]$cfg.flutter }
+  $onPath = Get-Command flutter -ErrorAction SilentlyContinue
+  if ($onPath) { $cands += $onPath.Source }
+  $existing = @($cands | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+  foreach ($c in $existing) {
+    if (Test-FlutterSdkUsable $c) { return (Resolve-Path -LiteralPath $c).Path }
+  }
+  if ($existing.Count -gt 0) { return (Resolve-Path -LiteralPath $existing[0]).Path }
+  return $null
+}
+$flutter = Resolve-MediaryFlutter $FlutterExe $project
+if (-not $flutter) { throw 'flutter not found. Pass -FlutterExe <path>, set MEDIARY_FLUTTER, or copy mediary.local.example.json to mediary.local.json and fill in flutter.' }
+$env:FLUTTER_ROOT = Split-Path -Parent (Split-Path -Parent $flutter)
 $trace = Join-Path $project '_trace.log'
 $crash = Join-Path $project '_crash.log'
 
