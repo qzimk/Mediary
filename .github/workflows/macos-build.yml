@@ -1,0 +1,103 @@
+# Mediary macOS 构建验证（2027-01-02 业主拍板：先上 GitHub macOS CI 验证构建）
+#
+# 背景：此前无 Mac 机器，macOS 包从未在真实 macOS 上编过（docs/跨平台.md §4
+# 诚实清单）。本 workflow 用 GitHub 标准 macos runner（公开仓库免费）验证
+# 「macOS 上真能构建」，不替代本地全量门禁（test/README.md），也不出正式包。
+# 与 release.yml 分工：release.yml 是手动触发的发包矩阵（2026-12-29 业主定
+# 不用 Actions 打包、仅留手动备用），本文件只做构建验证，不碰 Release。
+#
+# 验证范围：
+# - app：flutter pub get → flutter analyze（口径同本地门禁：只判 error，
+#   info/warning 不拦，见 test/README.md 断言表与 docs/COMMITS.md）→
+#   flutter build macos --release（未签名；签名/公证需 Apple 开发者账号，
+#   不在本批范围，产物首次打开会被 Gatekeeper 拦，右键打开可绕过）。
+# - service：dart pub get → dart analyze → dart test → dart compile exe，
+#   再用 service/tool/bundle_macos_helper.sh 把服务二进制塞进
+#   .app/Contents/Helpers 并 ad-hoc 签名（TCC 完全磁盘访问权限记在负责
+#   进程签名身份上，见 docs/跨平台.md §6），验证打包路径在 macOS 上成立。
+# - app 的 flutter test 不纳入本批：golden/字体基线以 Windows 渲染为准，
+#   macOS 渲染差异会制造与构建无关的假红；本批目标是构建验证，analyze
+#   已覆盖编译级错误。macOS 上跑 app 测试另开批次，先定 golden 口径。
+#
+# Flutter 版本沿用 release.yml 现行口径：stable 渠道不钉版（本机 3.50.3，
+# 2027-01-02 核对）。日志首步打印 flutter/Xcode/macOS 版本，漂移可追溯；
+# 若 stable 升级引入构建差异，再按 docs/COMMITS.md 示例钉 flutter-version。
+#
+# 触发：push 到 ci/macos-build 分支自动跑；合入 main 后用 workflow_dispatch
+# 手动跑（手动触发只认默认分支上的 workflow 文件）。权限最小化只读，
+# 不写任何密钥，产物 artifact 保留 7 天。
+
+name: macos-build
+
+on:
+  push:
+    branches:
+      - ci/macos-build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: 环境版本（证据留痕）
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          flutter --version
+
+      - name: app pub get + analyze（门禁口径：只判 error）
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: app 构建 macOS release（未签名）
+        working-directory: app
+        run: flutter build macos --release
+
+      - name: service analyze + test + 编译
+        working-directory: service
+        run: |
+          dart pub get
+          dart analyze lib bin test
+          dart test
+          mkdir -p build
+          dart compile exe bin/mediary_service.dart -o build/mediary_service
+
+      - name: 服务二进制入包（Contents/Helpers + ad-hoc 签名）
+        run: |
+          bash service/tool/bundle_macos_helper.sh service/build/mediary_service
+          APP="app/build/macos/Build/Products/Release/mediary.app"
+          test -x "$APP/Contents/Helpers/mediary_service"
+          file "$APP/Contents/Helpers/mediary_service"
+          codesign -dv "$APP" 2>&1 | head -5 || true
+          du -sh "$APP"
+
+      - name: 打包未签名 .app 并上传 artifact（保留 7 天）
+        run: |
+          APP="app/build/macos/Build/Products/Release/mediary.app"
+          ditto -c -k --keepParent "$APP" "mediary-macos-unsigned-${{ github.sha }}.zip"
+          ls -lh mediary-macos-unsigned-*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mediary-macos-unsigned-${{ github.sha }}
+          path: mediary-macos-unsigned-*.zip
+          retention-days: 7
+          if-no-files-found: error
