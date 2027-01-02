@@ -420,6 +420,21 @@ class MediaSmallCard extends StatelessWidget {
     if (overlay != null) {
       card = Stack(fit: StackFit.expand, children: [card, overlay!]);
     }
+    // 云端占位角标（0.4 状态可见，设计文档 §4/§9 未接完项）：
+    // 占位条目只有元数据、内容在远端，小卡此前与本地文件长得一模
+    // 一样，用户无从预判打开要拉取。角标压在 overlay 之上（选中
+    // 暗纱不许盖掉它），右上云图标+描边胶囊走设计 token，语义
+    // 标签明说打开时拉取；本地条目不叠这一层，首帧成本不变。
+    if (item.cloudPlaceholder) {
+      card = Stack(fit: StackFit.expand, children: [
+        card,
+        const Positioned(
+          top: Insets.xs,
+          right: Insets.xs,
+          child: _CloudPlaceholderBadge(),
+        ),
+      ]);
+    }
     card = radius > 0
         ? DecoratedBox(
             decoration: BoxDecoration(
@@ -449,6 +464,32 @@ class MediaSmallCard extends StatelessWidget {
       );
     }
     return card;
+  }
+}
+
+/// 云端占位角标本体：云图标单信号不够（小尺寸下与装饰图标难分），
+/// 描边胶囊底衬把它从画面里托出来；不加文字——小卡槽位最小 44px，
+/// 文字会挤占画面，含义由语义标签与信息栏可用性行（后续批次）承担。
+/// （2027-01-01 后续批次已落地：信息栏可用性行在 file_panel 的
+/// _PlaceStatus，云端占位显示「内容在远端，打开时拉取」。）
+class _CloudPlaceholderBadge extends StatelessWidget {
+  const _CloudPlaceholderBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: '云端占位，打开时从云端拉取',
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+            horizontal: Insets.xs, vertical: Insets.xxs),
+        decoration: BoxDecoration(
+          color: Pal.accentSoft,
+          border: Border.all(color: Pal.accentLine),
+          borderRadius: BorderRadius.circular(Radii.pill),
+        ),
+        child: Icon(Icons.cloud_outlined, size: 12, color: Pal.text2),
+      ),
+    );
   }
 }
 

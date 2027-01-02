@@ -196,6 +196,13 @@ const Map<String, String> kQuickFilters = {
   'dark': '暗调',
   'lossless': '无损音频',
   'longform': '长时 ≥10 分钟',
+  // 可用性维度（0.4 设计 §筛选/批量，2027-01-01 功能坡落地）：
+  // 只看本地 / 只看云端占位。两者互斥，切换口径在
+  // Library.toggleQuickFilter；判定只看 cloudPlaceholder 身份，
+  // 本次会话已取回（demoBytes 已填）仍算占位——与信息栏
+  // 「云端占位 · 本次会话已取回」同一口径，不冒充本地文件。
+  'localOnly': '只看本地',
+  'placeholderOnly': '只看云端占位',
 };
 
 // 无损音频全集（2027-01-01 全系统审计扩）：此前只有 6 个，新格式
@@ -218,6 +225,10 @@ bool matchQuick(MediaItem i, String id, {required List<String> ownTags}) {
     'dark' => (i.luma ?? 100) < 35,
     'lossless' => _losslessExts.contains(i.ext),
     'longform' => (i.duration ?? 0) >= 600,
+    // 可用性判定（2027-01-01）：只认 cloudPlaceholder 身份，
+    // 已取回字节不改判本地，理由见 kQuickFilters 处注释。
+    'localOnly' => !i.cloudPlaceholder,
+    'placeholderOnly' => i.cloudPlaceholder,
     _ => true,
   };
 }

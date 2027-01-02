@@ -6,7 +6,8 @@ import 'package:mediary/src/design/placeholder.dart';
 import 'package:mediary/src/ui/common.dart';
 import 'package:mediary/src/ui/content_thumb.dart';
 
-MediaItem _item(String name, MediaKind kind, {String? peek}) {
+MediaItem _item(String name, MediaKind kind,
+    {String? peek, bool cloudPlaceholder = false}) {
   final it = MediaItem(
     sourceId: 's',
     rel: name,
@@ -16,6 +17,7 @@ MediaItem _item(String name, MediaKind kind, {String? peek}) {
     size: 2048,
     modified: DateTime(2026),
     createdAt: DateTime(2026),
+    cloudPlaceholder: cloudPlaceholder,
   );
   it.textPeek = peek;
   return it;
@@ -123,5 +125,31 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(ContentThumb), findsOneWidget);
     expect(find.byType(BundledAppIcon), findsNothing);
+  });
+
+  // 0.4 状态可见：占位小卡必须带云角标，本地小卡不许误标。
+  testWidgets('小卡云占位角标：占位出角标、本地不出', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Row(children: [
+          MediaSmallCard(
+              item: _item('远端记录.txt', MediaKind.text,
+                  cloudPlaceholder: true),
+              thumbs: ThumbEngine(),
+              width: 64,
+              height: 64),
+          MediaSmallCard(
+              item: _item('本地记录.txt', MediaKind.text),
+              thumbs: ThumbEngine(),
+              width: 64,
+              height: 64),
+        ]),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
+    expect(find.bySemanticsLabel('云端占位，打开时从云端拉取'),
+        findsOneWidget);
   });
 }

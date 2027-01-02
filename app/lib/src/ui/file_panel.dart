@@ -1256,6 +1256,12 @@ class _PlaceBlock extends StatelessWidget {
 /// 一致」，不是「文件还在」。所以这里：
 ///   · 有 `mismatch` → 如实显示那句话（危险色）；
 ///   · 没有 → 明确标「需要 文件存在性检查 数据」，不画一个总是绿的假状态。
+///
+/// 2027-01-01 补云端可用性行（0.4 状态可见，设计文档 §4/§9 未接完项，
+/// 小卡角标之后第二步）：云端占位条目的可用性是**已知事实**，不是缺数据——
+/// 内容在远端、打开时拉取，取回字节只活本次会话（`demoBytes`，见 models
+/// 注释）。这一行把角标的语义标签落成可见文字；本地条目口径不变，
+/// 仍标缺文件存在性检查数据，不借云端分支冒充本地已就绪。
 class _PlaceStatus extends StatelessWidget {
   const _PlaceStatus({required this.item});
   final MediaItem item;
@@ -1263,15 +1269,27 @@ class _PlaceStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bad = item.mismatch != null;
-    final color = bad ? Pal.danger : Pal.text4;
+    final cloud = !bad && item.cloudPlaceholder;
+    final color = bad ? Pal.danger : (cloud ? Pal.text2 : Pal.text4);
     return Flexible(
       child: Row(
         children: [
-          Icon(bad ? Icons.report_gmailerrorred : Icons.info_outline, size: 13, color: color),
+          Icon(
+            bad
+                ? Icons.report_gmailerrorred
+                : (cloud ? Icons.cloud_outlined : Icons.info_outline),
+            size: 13,
+            color: color,
+          ),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              item.mismatch ?? '需要 文件存在性检查 数据',
+              item.mismatch ??
+                  (cloud
+                      ? (item.demoBytes != null
+                          ? '云端占位 · 本次会话已取回'
+                          : '云端占位 · 内容在远端，打开时拉取')
+                      : '需要 文件存在性检查 数据'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: Tx.faint.copyWith(color: color),

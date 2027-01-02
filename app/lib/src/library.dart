@@ -4506,7 +4506,14 @@ class Library extends ChangeNotifier {
 
   void toggleQuickFilter(String id) {
     if (!kQuickFilters.containsKey(id)) return;
-    if (!filterQuick.remove(id)) filterQuick.add(id);
+    if (!filterQuick.remove(id)) {
+      // 可用性两项互斥（2027-01-01 功能坡）：快捷多选为与，
+      // 「只看本地」与「只看云端占位」同勾必然筛空且无提示，
+      // 故新勾一项自动撤另一项；撤勾不牵连对方。
+      if (id == 'localOnly') filterQuick.remove('placeholderOnly');
+      if (id == 'placeholderOnly') filterQuick.remove('localOnly');
+      filterQuick.add(id);
+    }
     notifyListeners();
   }
 

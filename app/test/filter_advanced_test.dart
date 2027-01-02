@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mediary/main.dart';
@@ -19,6 +21,7 @@ MediaItem _item(
   int? pixelWidth,
   int? pixelHeight,
   AudioInfo? audio,
+  bool cloudPlaceholder = false,
 }) =>
     MediaItem(
       sourceId: 'test',
@@ -32,6 +35,7 @@ MediaItem _item(
       pixelWidth: pixelWidth,
       pixelHeight: pixelHeight,
       audio: audio,
+      cloudPlaceholder: cloudPlaceholder,
     );
 
 void main() {
@@ -119,6 +123,38 @@ void main() {
     expect(matchQuick(flac, 'lossless', ownTags: const []), isTrue);
     final gif = _item('a.gif');
     expect(matchQuick(gif, 'animated', ownTags: const []), isTrue);
+  });
+
+  // 可用性维度（0.4 设计 §筛选/批量，2027-01-01 功能坡）：
+  // 只看本地 / 只看云端占位，判定认 cloudPlaceholder 身份；
+  // 已取回（demoBytes 已填）仍算占位；两项切换互斥不筛空。
+  test('可用性筛选：本地/占位判定与互斥切换', () {
+    final local = _item('a.jpg');
+    final placeholder = _item('b.jpg', cloudPlaceholder: true);
+    expect(matchQuick(local, 'localOnly', ownTags: const []), isTrue);
+    expect(matchQuick(local, 'placeholderOnly', ownTags: const []), isFalse);
+    expect(matchQuick(placeholder, 'localOnly', ownTags: const []), isFalse);
+    expect(
+        matchQuick(placeholder, 'placeholderOnly', ownTags: const []), isTrue);
+    // 本次会话已取回字节，身份仍是占位，不改判本地。
+    placeholder.demoBytes = Uint8List.fromList([1, 2, 3]);
+    expect(matchQuick(placeholder, 'localOnly', ownTags: const []), isFalse);
+    expect(
+        matchQuick(placeholder, 'placeholderOnly', ownTags: const []), isTrue);
+
+    final lib = Library(ThumbEngine());
+    addTearDown(lib.dispose);
+    lib.toggleQuickFilter('localOnly');
+    expect(lib.filterQuick, {'localOnly'});
+    lib.toggleQuickFilter('placeholderOnly');
+    expect(lib.filterQuick, {'placeholderOnly'},
+        reason: '新勾占位自动撤本地，不许同勾筛空');
+    lib.toggleQuickFilter('placeholderOnly');
+    expect(lib.filterQuick, isEmpty, reason: '撤勾不牵连对方');
+    lib.toggleQuickFilter('hires');
+    lib.toggleQuickFilter('localOnly');
+    expect(lib.filterQuick, {'hires', 'localOnly'},
+        reason: '互斥只管可用性两项，不误伤其它快捷');
   });
 
   testWidgets('筛选面板无文件类型/格式组，有快捷/高级条件', (tester) async {
