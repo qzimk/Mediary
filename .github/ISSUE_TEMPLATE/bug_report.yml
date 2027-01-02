@@ -1,0 +1,85 @@
+name: Bug 报告
+description: 界面错乱、崩溃、索引或缩略图不对、预览打不开
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认：**没有粘贴本机用户名路径、私人文件名、未脱敏截图**。
+        安全问题请走 SECURITY.md 的私密入口，不要发在这里。
+  - type: input
+    id: version
+    attributes:
+      label: Mediary 版本
+      description: 设置页可见，或 `app/pubspec.yaml` 的 version 字段
+      placeholder: 例如 0.3.7.14
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: 运行方式
+      options:
+        - Release 包（下载的 exe）
+        - 本地 flutter run -d windows
+        - 自己构建的 release
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 系统
+      placeholder: 例如 Windows 11 23H2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从启动开始，按顺序写到问题出现为止
+      placeholder: |
+        1. 打开 Mediary
+        2. 切到「全部文件」，按类型分组
+        3. 滚动到第 3 屏，缩略图变成灰块
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      placeholder: |
+        期望：缩略图正常显示
+        实际：全部变灰，重启后恢复
+    validations:
+      required: true
+  - type: input
+    id: scale
+    attributes:
+      label: 素材规模与所在盘
+      description: 索引总条数（设置页可见）、问题所在目录的大致文件数、是否网络盘或移动硬盘
+      placeholder: 例如 索引 12 万条；E:\素材 下 3000 个文件；机械盘
+  - type: dropdown
+    id: ffmpeg
+    attributes:
+      label: 是否装了 ffmpeg
+      description: 视频封面依赖它
+      options:
+        - 装了，在 PATH 里
+        - 装了，但不确定在不在 PATH
+        - 没装
+        - 不知道
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志片段（可选）
+      description: 程序目录下的 `_exit.log` 或 `_trace.log` 末尾若干行。提交前删掉本机路径与文件名
+      render: text
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已检索过现有 issue，没有重复
+          required: true

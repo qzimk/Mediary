@@ -1,0 +1,57 @@
+name: 功能或格式建议
+description: 希望支持的格式、视图、检索条件，或某个流程太麻烦
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        建议先看一眼 `docs/roadmap.md` 与已有 issue，避免重复。
+        **本项目的取舍标准**：补短板只补到"不被判定为不懂我的文件"，余量优先压长板（视图、预览、零配置）。
+  - type: textarea
+    id: scene
+    attributes:
+      label: 你现在的实际场景
+      description: 具体到一次真实操作，比"希望能更好用"有用得多
+      placeholder: |
+        我有 3 个项目的素材混在 D 盘，每次要找"那个蓝底的产品图"，
+        得先回忆是哪个项目、哪个月，再翻文件夹。
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: 现在怎么绕过
+      description: 用资源管理器 / 别的软件 / 手动记，怎么做的
+    validations:
+      required: true
+  - type: textarea
+    id: want
+    attributes:
+      label: 你希望 Mediary 做到哪一步
+      description: 只要出封面？要能内嵌播放？要能批量处理？说清"到哪一步才算够"
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: 涉及的文件类型与体量
+      placeholder: 例如 .psd / .ai（单文件 200MB 以上）；或 .mov 4K 素材
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 你判断这属于
+      options:
+        - 我这类文件现在根本看不见（索引不收）
+        - 能看见，但没有封面/缩略图
+        - 有封面，但预览要跳出到别的软件
+        - 都能看，只是操作太麻烦
+        - 与格式无关，是视图或检索的问题
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: 参与意愿
+      options:
+        - label: 我可以提供样本文件用于测试
+        - label: 我可以帮忙验证修复（愿意装构建版）
+        - label: 我有能力提代码，但希望先讨论方案
