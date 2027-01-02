@@ -1,3 +1,10 @@
+// MED-IARY CONTRACT
+// 职责：服务单例锁。
+// 边界：只管单例判定；业务启动留在入口。
+// 红线：抢不到锁必须明确退出，不双开服务。
+// 回归：dart analyze；dart test。
+// END CONTRACT
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
