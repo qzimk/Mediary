@@ -879,7 +879,10 @@ class PanelActionRow extends StatelessWidget {
   }
 
   static Future<void> _reveal(Library lib, MediaItem item) async {
-    final result = await revealInFileManager(item.displayPath);
+    // 2027-01-01 业主报「打开位置没定位」：displayPath 是展示用相对拼法
+    // （dir/name 去前导斜杠），不是磁盘绝对路径，explorer /select 收到
+    // 相对路径只开默认位置不选中。定位与打开方式必须用 absPath。
+    final result = await revealInFileManager(item.absPath);
     lib.toast(switch (result) {
       ExternalOpenResult.ok => '已在资源管理器里显示',
       ExternalOpenResult.missing => '文件不存在，可能已移动或删除',
@@ -889,7 +892,7 @@ class PanelActionRow extends StatelessWidget {
   }
 
   static Future<void> _openWith(Library lib, MediaItem item) async {
-    final result = await openWithOtherApp(item.displayPath);
+    final result = await openWithOtherApp(item.absPath); // 同上，绝对路径
     lib.toast(switch (result) {
       ExternalOpenResult.ok => '已打开「打开方式」',
       ExternalOpenResult.missing => '文件不存在，可能已移动或删除',

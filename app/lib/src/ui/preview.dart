@@ -5503,7 +5503,7 @@ class _AudioStageState extends State<_AudioStage> {
   Widget _externalButton() {
     return HoverBuilder(builder: (context, hover) {
       return GestureDetector(
-        onTap: () => openItemExternally(widget.item.displayPath),
+        onTap: () => openItemExternally(widget.item.absPath), // 2027-01-01 同 file_panel：外部打开必须绝对路径，displayPath 是展示拼法
         child: Container(
           height: 30,
           padding: const EdgeInsets.symmetric(horizontal: 12),
